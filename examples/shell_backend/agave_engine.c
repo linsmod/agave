@@ -136,6 +136,10 @@ typedef struct AgEngineCallback {
     void (*on_command_dropped)(AgaveWebView*, const char*, const char*, void*);
 } AgEngineCallback;
 
+/* agave's AwgCommandStatus (include/agave_webview.h): queued is 0, not 1. */
+#define AGW_CMD_OK 0
+#define AGW_CMD_ERR_BAD_ARGS 1
+
 __declspec(dllimport) AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int height, const AgEngineCallback* callbacks, void* user);
 __declspec(dllimport) void agave_webview_destroy(AgaveWebView* view);
 __declspec(dllimport) AgaveWebView* agave_webview_create_popup(AgaveWebView* from, const char* url);
@@ -185,6 +189,8 @@ typedef struct AeView {
 
 /* The host exports its log file through AGB_LOG_FILE; write there so one file
  * tells the whole story (the engine logs to its own place). */
+static int g_viewCount;
+
 static void ae_log(const char* fmt, ...)
 {
     char text[512];
@@ -226,11 +232,41 @@ static void ae_url(AgaveWebView* v, const char* url, void* user)
     if (ae && ae->cb.on_url) ae->cb.on_url((AgaveWebView*)ae, url, ae->user);
 }
 
+/* Page-side bridge. The engine exposes __agbPostMessage() and friends, but not
+ * the friendly agavePostMessage() that embedder pages are written against -
+ * agave's own shell injects a prelude.js for that. A backend DLL has to do the
+ * same for its host, otherwise every page script that reports to the shell
+ * throws ReferenceError (silently: the eval "ran"). Idempotent, safe to call
+ * more than once per document. */
+static const char kPageBridge[] =
+    "(function(){"
+    " var g = window;"
+    " if (typeof g.agavePostMessage !== 'function') {"
+    "   g.agavePostMessage = function(m){"
+    "     try { __agbPostMessage(m == null ? '' : String(m)); } catch (e) {}"
+    "   };"
+    " }"
+    " if (typeof g.alert !== 'function') {"
+    "   g.alert = function(m){"
+    "     try { __agbDialog(0, String(m == null ? '' : m), ''); } catch (e) {}"
+    "   };"
+    " }"
+    "})();";
+
+static void ae_install_bridge(AeView* ae)
+{
+    if (ae && ae->inner)
+        agave_webview_eval(ae->inner, kPageBridge);
+}
+
 static void ae_progress(AgaveWebView* v, int percent, int finished, void* user)
 {
     AeView* ae = (AeView*)user;
     if (!ae) return;
-    if (finished) ae->docReady = 1;
+    if (finished) {
+        ae->docReady = 1;
+        ae_install_bridge(ae);
+    }
     if (ae->cb.on_progress) ae->cb.on_progress((AgaveWebView*)ae, percent, finished, ae->user);
 }
 
@@ -268,6 +304,7 @@ static void ae_download(AgaveWebView* v, const void* info, void* user)
 static void ae_message(AgaveWebView* v, const char* message, void* user)
 {
     AeView* ae = (AeView*)user;
+    ae_log("message: %.80s", message ? message : "");
     if (ae && ae->cb.on_message) ae->cb.on_message((AgaveWebView*)ae, message, ae->user);
 }
 
@@ -308,6 +345,7 @@ static void ae_activate(AgaveWebView* v, void* user)
 static void ae_dropped(AgaveWebView* v, const char* kind, const char* reason, void* user)
 {
     AeView* ae = (AeView*)user;
+    ae_log("dropped %s: %s", kind ? kind : "", reason ? reason : "");
     if (ae && ae->cb.on_command_dropped) ae->cb.on_command_dropped((AgaveWebView*)ae, kind, reason, ae->user);
 }
 
@@ -343,6 +381,7 @@ static AgaveWebView* ae_create(void* parent, int x, int y, int width, int height
     ecb.on_command_dropped = ae_dropped;
 
     ae->inner = agave_webview_create(parent, x, y, width, height, &ecb, ae);
+    ae_log("create #%d", ae->inner ? ++g_viewCount : g_viewCount);
 
     if (!ae->inner) {
         free(ae);
@@ -359,8 +398,10 @@ static void ae_destroy(AgaveWebView* view)
     if (!ae)
         return;
 
-    if (ae->inner)
+    if (ae->inner) {
         agave_webview_destroy(ae->inner);
+        --g_viewCount;
+    }
 
     free(ae);
 }
@@ -408,7 +449,6 @@ static void ae_load_html(AgaveWebView* view, const char* html, const char* base_
     AeView* ae = (AeView*)view;
     if (ae && ae->inner) { ae->docReady = 0; agave_webview_load_html(ae->inner, html, base_url); }
 }
-
 static void ae_back(AgaveWebView* view)
 {
     AeView* ae = (AeView*)view;
@@ -453,16 +493,24 @@ static void ae_stop(AgaveWebView* view)
 static int ae_eval(AgaveWebView* view, const char* script)
 {
     AeView* ae = (AeView*)view;
-    int ok = ae && ae->inner ? agave_webview_eval(ae->inner, script) : 0;
+    /* The host ABI says "non-zero = queued"; agave returns AgwCommandStatus with
+     * AGW_CMD_OK == 0. Translate, or the host thinks every script was refused. */
+    int status = ae && ae->inner ? agave_webview_eval(ae->inner, script)
+                                 : AGW_CMD_ERR_BAD_ARGS;
+    int ok = status == AGW_CMD_OK;
 
-    ae_log("eval %d bytes -> %d", script ? (int)strlen(script) : 0, ok);
+    ae_log("eval %d bytes -> status=%d (%s)", script ? (int)strlen(script) : 0,
+           status, ok ? "queued" : "refused");
     return ok;
 }
 
 static int ae_editor_command(AgaveWebView* view, const char* command)
 {
     AeView* ae = (AeView*)view;
-    return ae && ae->inner ? agave_webview_editor_command(ae->inner, command) : 0;
+    int status = ae && ae->inner ? agave_webview_editor_command(ae->inner, command)
+                                 : AGW_CMD_ERR_BAD_ARGS;
+
+    return status == AGW_CMD_OK;
 }
 
 static int ae_fetch(AgaveWebView* view, const char* url, AgFetchFn done, void* user)

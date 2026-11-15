@@ -157,6 +157,14 @@ if (OPT_SHELL AND WIN32)
     target_include_directories(agaveengine PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT})
     target_link_libraries(agaveengine PRIVATE ${LIB_NAME} user32)
 
+    # Diagnostic host for the same question the adapter raises: does eval() reach
+    # the page through the control API? Prints every callback and exits non-zero
+    # when the script never reported back.
+    add_executable(agave_eval_probe ${PROJ_ROOT}/examples/shell_backend/agave_eval_probe.c)
+    target_compile_definitions(agave_eval_probe PRIVATE AGW_USE_DLL)
+    target_include_directories(agave_eval_probe PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT})
+    target_link_libraries(agave_eval_probe PRIVATE ${LIB_NAME} user32 gdi32)
+
     # Network comparison probes: the same GET through WinHTTP (the native
     # backend) and the bundled curl, so a machine-specific network difference
     # (proxy, TLS, HTTP/2, firewall) is visible without rebuilding the shell.
