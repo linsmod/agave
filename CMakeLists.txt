@@ -147,6 +147,16 @@ if (OPT_SHELL AND WIN32)
     set_target_properties(agave_launcher PROPERTIES OUTPUT_NAME agave)
     target_link_libraries(agave_launcher PRIVATE user32)
 
+    # Backend DLL for hosts that define their own view ABI (MiniShell's
+    # AgaveViewOps). It exports agave_view_ops() and forwards every entry to the
+    # agave_webview_* control API, which is how a host discovers what an external
+    # engine can actually serve. Not used by agave_shell itself.
+    add_library(agaveengine SHARED ${PROJ_ROOT}/examples/shell_backend/agave_engine.c)
+    set_target_properties(agaveengine PROPERTIES OUTPUT_NAME agaveengine PREFIX "")
+    target_compile_definitions(agaveengine PRIVATE AGW_USE_DLL)
+    target_include_directories(agaveengine PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT})
+    target_link_libraries(agaveengine PRIVATE ${LIB_NAME} user32)
+
     # Network comparison probes: the same GET through WinHTTP (the native
     # backend) and the bundled curl, so a machine-specific network difference
     # (proxy, TLS, HTTP/2, firewall) is visible without rebuilding the shell.
