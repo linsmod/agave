@@ -13,6 +13,7 @@
 #include "Color.h"
 #include "AffineTransform.h"
 #include "GraphicsContext.h"
+#include "CSSValueKeywords.h"
 #include "Debug.h"
 
 #include <picasso/picasso.h>
@@ -30,8 +31,8 @@
 #define BP_RADIO     2
 #define BP_CHECKBOX  3
 
-#define BTN_WIDTH       14
-#define BTN_HEIGHT      14
+#define BTN_WIDTH       13
+#define BTN_HEIGHT      13
 #define BTN_DOWNARROW_WIDTH 16
 #define BTN_DOWNARROW_HEIGHT 16
 
@@ -488,7 +489,27 @@ bool RenderThemePS::paintSearchFieldResultsDecoration(RenderObject* o, const Ren
 
 void RenderThemePS::systemFont(int propId, FontDescription& fontDescription) const
 {
-    notImplemented();
+    /* The UA sheet styles form controls with `font: -webkit-small-control`
+     * (html4.css). Chrome resolves that keyword to its control font -
+     * 13.3333px Arial for small/mini/control in current Chrome - while this
+     * theme used to ignore the declaration (notImplemented), so every control
+     * inherited the page font (16px here) and its box grew by a pixel. */
+    switch (propId) {
+        case CSS_VAL__WEBKIT_MINI_CONTROL:
+        case CSS_VAL__WEBKIT_SMALL_CONTROL:
+        case CSS_VAL__WEBKIT_CONTROL: {
+            FontFamily family;
+
+            family.setFamily(AtomicString("Arial"));
+            fontDescription.setFamily(family);
+            fontDescription.setGenericFamily(FontDescription::SansSerifFamily);
+            fontDescription.setSpecifiedSize(13.3333f);
+            fontDescription.setIsAbsoluteSize(true);
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 unsigned RenderThemePS::determineState(RenderObject* o)

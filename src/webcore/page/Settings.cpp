@@ -100,8 +100,8 @@ void Settings::init(void)
         // setting up default value
         Settings::m_minimumFontSize = 0;
         Settings::m_minimumLogicalFontSize = 0;
-        Settings::m_defaultFontSize = 14;
-        Settings::m_defaultFixedFontSize = 14;
+        Settings::m_defaultFontSize = 16;
+        Settings::m_defaultFixedFontSize = 13;
 		Settings::m_scrollbarWidth = 16;
         Settings::m_loadsImagesAutomatically = true;
         Settings::m_arePluginsEnabled = true;

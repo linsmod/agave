@@ -419,7 +419,7 @@ input:-webkit-autofill {
 }
 
 input[type="radio"], input[type="checkbox"] {
-    margin: 3px 0.5ex;
+    margin: 3px 3px 3px 4px;
     padding: initial;
     background-color: initial;
     border: initial;
@@ -471,6 +471,13 @@ area, param {
 input[type="checkbox"] {
     -webkit-appearance: checkbox;
     -webkit-box-sizing: border-box;
+}
+
+/* Chrome's radio sits 5px from its label text and has no bottom margin; the
+ * shared rule above keeps the checkbox metrics. These numbers come straight
+ * from Chrome's UA sheet (computed: margin 3px 3px 0px 5px). */
+input[type="radio"] {
+    margin: 3px 3px 0px 5px
 }
 
 input[type="radio"] {

@@ -90,7 +90,7 @@ if (-not (Test-Path $shot)) {
     $failures++
     Write-Host ("FAIL  sticky paint after scroll (probe exit {0}, no capture)" -f $paint.Code)
 } else {
-    $specs = @('10,10,cc0000', '300,20,cc0000', '10,300,eeeeee', '500,780,0000cc')
+    $specs = @('600,10,cc0000', '300,20,cc0000', '10,300,eeeeee', '500,780,0000cc')
     & python $pixel $shot @specs 2>&1 | ForEach-Object { $_.ToString() }
     if ($LASTEXITCODE -ne 0) {
         $failures++

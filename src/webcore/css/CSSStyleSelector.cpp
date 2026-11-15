@@ -3025,7 +3025,17 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
             width = 0;
         } else {
             if(!primitiveValue) return;
-            width = primitiveValue->computeLengthInt(style, zoomFactor);
+            /* letter-spacing is stored as whole pixels, so the old truncating
+             * conversion turned every |value| < 1px into `normal` (e.g. a 44px
+             * heading's -.02em = -0.88px). Round to the nearest pixel instead:
+             * still not Chrome's sub-pixel value, but a real (and correctly
+             * signed) spacing rather than none. */
+            if (id == CSS_PROP_LETTER_SPACING || id == CSS_PROP_WORD_SPACING) {
+                double precise = zoomFactor * primitiveValue->computeLengthDouble(style);
+                width = (int)(precise < 0 ? precise - 0.5 : precise + 0.5);
+            } else {
+                width = primitiveValue->computeLengthInt(style, zoomFactor);
+            }
         }
         switch(id)
         {

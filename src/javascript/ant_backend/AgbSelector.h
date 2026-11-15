@@ -63,6 +63,9 @@ enum PseudoKind {
     PS_LAST_CHILD,
     PS_ONLY_CHILD,
     PS_NTH_CHILD,
+    PS_NTH_OF_TYPE,
+    PS_NTH_LAST_OF_TYPE,
+    PS_ONLY_OF_TYPE,
     PS_FIRST_OF_TYPE,
     PS_LAST_OF_TYPE,
     PS_EMPTY,
@@ -158,6 +161,9 @@ static inline int pseudoFromName(const std::string& name)
     if (name == "last-child")    return PS_LAST_CHILD;
     if (name == "only-child")    return PS_ONLY_CHILD;
     if (name == "nth-child")     return PS_NTH_CHILD;
+    if (name == "nth-of-type")   return PS_NTH_OF_TYPE;
+    if (name == "nth-last-of-type") return PS_NTH_LAST_OF_TYPE;
+    if (name == "only-of-type")  return PS_ONLY_OF_TYPE;
     if (name == "first-of-type") return PS_FIRST_OF_TYPE;
     if (name == "last-of-type")  return PS_LAST_OF_TYPE;
     if (name == "empty")         return PS_EMPTY;
@@ -296,7 +302,8 @@ static inline bool parsePseudo(const char*& p, Cond& cond)
         if (*p == ')')
             ++p;
 
-        if (cond.pseudo == PS_NTH_CHILD) {
+        if (cond.pseudo == PS_NTH_CHILD || cond.pseudo == PS_NTH_OF_TYPE
+            || cond.pseudo == PS_NTH_LAST_OF_TYPE) {
             if (!parseNth(argument, cond.nthA, cond.nthB))
                 return false;
         } else if (cond.pseudo == PS_NOT) {
@@ -572,6 +579,45 @@ static inline bool matchAttribute(const Cond& cond, WebCore::Element* element)
 
 static inline bool matchCompound(const std::vector<Cond>& conds, WebCore::Element* element);
 
+/* an+b against a 1-based sibling index (CSS Selectors 3). */
+static inline bool nthMatches(int index, int a, int b)
+{
+    if (index == 0)
+        return false;
+    if (a == 0)
+        return index == b;
+
+    {
+        int diff = index - b;
+
+        if (a > 0)
+            return diff >= 0 && diff % a == 0;
+        return diff <= 0 && (-diff) % (-a) == 0;
+    }
+}
+
+/* 1-based index from the end, counting only siblings of the same tag when
+ * `ofType` is set (nth-last-of-type). */
+static inline int elementIndexFromEnd(WebCore::Element* element, bool ofType)
+{
+    WebCore::Element* parent = parentElement(element);
+    int index = 0;
+
+    if (!parent)
+        return 0;
+
+    for (WebCore::Node* n = parent->lastChild(); n; n = n->previousSibling()) {
+        if (!n->isElementNode())
+            continue;
+        if (ofType && !static_cast<WebCore::Element*>(n)->hasTagName(element->tagQName()))
+            continue;
+        ++index;
+        if (n == element)
+            return index;
+    }
+
+    return 0;
+}
 static inline bool matchPseudo(const Cond& cond, WebCore::Element* element)
 {
     switch (cond.pseudo) {
@@ -581,20 +627,31 @@ static inline bool matchPseudo(const Cond& cond, WebCore::Element* element)
         return !nextElement(element);
     case PS_ONLY_CHILD:
         return !previousElement(element) && !nextElement(element);
-    case PS_NTH_CHILD: {
-        int index = elementIndex(element, false);
+    case PS_NTH_CHILD:
+        return nthMatches(elementIndex(element, false), cond.nthA, cond.nthB);
+    case PS_NTH_OF_TYPE:
+        return nthMatches(elementIndex(element, true), cond.nthA, cond.nthB);
+    case PS_NTH_LAST_OF_TYPE:
+        return nthMatches(elementIndexFromEnd(element, true), cond.nthA, cond.nthB);
+    case PS_ONLY_OF_TYPE: {
+        WebCore::Element* previous = previousElement(element);
 
-        if (index == 0)
-            return false;
-        if (cond.nthA == 0)
-            return index == cond.nthB;
-        {
-            int diff = index - cond.nthB;
-
-            if (cond.nthA > 0)
-                return diff >= 0 && diff % cond.nthA == 0;
-            return diff <= 0 && (-diff) % (-cond.nthA) == 0;
+        while (previous) {
+            if (previous->hasTagName(element->tagQName()))
+                return false;
+            previous = previousElement(previous);
         }
+
+        {
+            WebCore::Element* next = nextElement(element);
+
+            while (next) {
+                if (next->hasTagName(element->tagQName()))
+                    return false;
+                next = nextElement(next);
+            }
+        }
+        return true;
     }
     case PS_FIRST_OF_TYPE: {
         WebCore::Element* previous = previousElement(element);
