@@ -24,8 +24,26 @@
 typedef struct AgaveWebView AgaveWebView;
 
 /* The host -> view direction (ShellHost in the host's shell_host.h). Only the
- * pointer matters to this adapter; it keeps it for a future implementation. */
-typedef struct ShellHost ShellHost;
+ * leading members this adapter reads are mirrored, in declaration order, for the
+ * same reason as the tables below: the host's header cannot be included here.
+ * `size` (first member) says how much of the table the host actually has, so a
+ * shorter table is detected instead of read past. */
+typedef struct AgHost {
+    unsigned size;      /* sizeof(ShellHost) at the host */
+    unsigned version;
+    void*    user;
+
+    int (*get)(void* user, const char* key, char* out, int cap);
+    int (*set)(void* user, const char* key, const char* json);
+    int (*del)(void* user, const char* key);
+    int (*query)(void* user, const char* q, char* out, int cap);
+    int (*action)(void* user, const char* name, const char* json);
+    /* Default content of an internal page ("minishell://settings.html"):
+     * returns the length, writes min(cap, len); cap == 0 asks for the length. */
+    int (*res)(void* user, const char* url, void* out, int cap);
+} AgHost;
+
+#define AGW_HOST_PREFIX_SIZE ((unsigned)sizeof(AgHost))
 
 typedef void (*AgFetchFn)(AgaveWebView* view, void* user, const char* url,
                           const void* data, int size);
@@ -119,7 +137,7 @@ typedef struct AgViewOps {
     void (*set_profile_dir)(const char* utf8_dir);
     void (*shutdown)(void);
     /* ABI 2: the host hands its services (data, resources, UI) to the view. */
-    void (*set_host)(AgaveWebView* view, const ShellHost* host);
+    void (*set_host)(AgaveWebView* view, const AgHost* host);
 } AgViewOps;
 
 /* --- engine API we consume (libagave.dll) --------------------------------- */
@@ -191,7 +209,7 @@ typedef struct AeView {
     void* user;
     int docReady;
     int inputCapture;
-    const ShellHost* host;
+    const AgHost* host;
 } AeView;
 
 /* The host exports its log file through AGB_LOG_FILE; write there so one file
@@ -442,13 +460,134 @@ static void* ae_hwnd(AgaveWebView* view)
     return ae && ae->inner ? agave_webview_hwnd(ae->inner) : NULL;
 }
 
+/* --- internal pages (minishell://) --------------------------------------- */
+
+/* The shell does not intercept minishell://: the view is expected to fetch the
+ * default content with host->res() and render it however it likes. Before this,
+ * the URL went straight to libagave, which has no such scheme handler, so the
+ * view stayed at libagave's "AGAVE LOCAL RENDERER" placeholder forever - it
+ * looked exactly like a rendering bug.
+ *
+ * Same URLs the shell publishes in shell_host.h / shell_pages.c. */
+static const char kInternalNotFound[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Not found</title>"
+    "</head><body style=\"font:14px 'Segoe UI',sans-serif;padding:32px\">"
+    "<h1>Page not found</h1><p>This internal page does not exist in the "
+    "minishell backend.</p></body></html>";
+
+static int urlHasPrefix(const char* url, const char* prefix)
+{
+    if (!url || !prefix)
+        return 0;
+
+    for (; *prefix; ++url, ++prefix) {
+        char a = *url;
+        char b = *prefix;
+
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+
+        if (a != b)
+            return 0;
+    }
+
+    return 1;
+}
+
+static void ae_show_internal_note(AeView* ae, const char* url)
+{
+    agave_webview_load_html(ae->inner, kInternalNotFound, url);
+    ae_log("internal page %s: the host has no resource for it", url);
+}
+
+/* Renders "minishell://x" from the host's resource table. Returns 1 when the URL
+ * was an internal page (handled or not), 0 for everything else. */
+static int ae_navigate_internal(AeView* ae, const char* url)
+{
+    const char* blob;
+    char* html;
+    int len, got;
+
+    if (!urlHasPrefix(url, "minishell://"))
+        return 0;
+
+    if (urlHasPrefix(url, "minishell://newtab"))
+        blob = "minishell://newtab.html";
+    else if (urlHasPrefix(url, "minishell://settings"))
+        blob = "minishell://settings.html";
+    else if (urlHasPrefix(url, "minishell://downloads"))
+        blob = "minishell://downloads.html";
+    else
+        blob = NULL;
+
+    if (!blob || !ae->host || !ae->host->res ||
+        ae->host->size < AGW_HOST_PREFIX_SIZE) {
+        ae_show_internal_note(ae, url);
+        return 1;
+    }
+
+    len = ae->host->res(ae->host->user, blob, NULL, 0);
+
+    if (len <= 0) {
+        ae_show_internal_note(ae, url);
+        return 1;
+    }
+
+    html = (char*)malloc((size_t)len + 1);
+
+    if (!html) {
+        ae_show_internal_note(ae, url);
+        return 1;
+    }
+
+    got = ae->host->res(ae->host->user, blob, html, len);
+
+    if (got <= 0) {
+        free(html);
+        ae_show_internal_note(ae, url);
+        return 1;
+    }
+
+    html[got] = 0;
+    ae->docReady = 0;
+    /* Diagnostic: AGAVE_DUMP_INTERNAL=<path> writes the fetched page out, which
+     * is how a page that only crashes inside the engine gets bisected without a
+     * debugger. */
+    {
+        const char* dump = getenv("AGAVE_DUMP_INTERNAL");
+
+        if (dump && dump[0]) {
+            FILE* f = fopen(dump, "wb");
+
+            if (f) {
+                fwrite(html, 1, (size_t)got, f);
+                fclose(f);
+                ae_log("internal page dumped to %s", dump);
+            }
+        }
+    }
+    /* base_url is the pretty URL, like the built-in engine passes: the page's
+     * own links and the address bar agree, and no network is touched. */
+    agave_webview_load_html(ae->inner, html, url);
+    ae_log("internal page %s len=%d (host->res %s)", url, got, blob);
+    free(html);
+    return 1;
+}
+
 static void ae_navigate(AgaveWebView* view, const char* url)
 {
     AeView* ae = (AeView*)view;
 
     ae_log("navigate %s", url ? url : "");
 
-    if (ae && ae->inner) { ae->docReady = 0; agave_webview_navigate(ae->inner, url); }
+    if (!ae || !ae->inner)
+        return;
+
+    if (ae_navigate_internal(ae, url))
+        return;
+
+    ae->docReady = 0;
+    agave_webview_navigate(ae->inner, url);
 }
 
 static void ae_load_html(AgaveWebView* view, const char* html, const char* base_url)
@@ -695,7 +834,7 @@ static void ae_shutdown(void)
 /* Remembers the host table. The adapter does not use it yet - internal pages and
  * menus still come from agave's own shell - but this is the hook a fuller
  * adapter needs, and it proves the ABI round trip. */
-static void ae_set_host(AgaveWebView* view, const ShellHost* host)
+static void ae_set_host(AgaveWebView* view, const AgHost* host)
 {
     AeView* ae = (AeView*)view;
 
