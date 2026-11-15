@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>slider attach parse</title>
+<style>
+:root{--bg:#fff;--fg:#202124;--line:#e8eaed;--card:#f8f9fa}
+*{box-sizing:border-box}
+body{font:16px/1.65 'Segoe UI',system-ui,sans-serif;margin:0;padding:30px 36px;background:var(--bg);color:var(--fg)}
+section{border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:0 0 16px;max-width:720px;background:var(--card)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 0}
+.row+.row{border-top:1px solid var(--line)}
+label.opt{display:inline-flex;align-items:center;gap:6px;margin-right:18px;cursor:pointer}
+code{font:14px Consolas,monospace}
+</style></head>
+<body>
+<h1>Settings</h1>
+<section><h2>Appearance</h2>
+<div class="row"><div><label class="opt"><input type="radio" name="theme" value="system">System</label><label class="opt"><input type="radio" name="theme" value="light">Light</label><label class="opt"><input type="radio" name="theme" value="dark">Dark</label></div></div>
+</section>
+<section><h2>Display</h2>
+<div class="row"><div>Animation speed</div>
+<div style="display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap"><input type="range" id="animRange" min="-100" max="100" step="1" value="0" style="width:220px;flex:none;vertical-align:middle"><code id="animLabel">1x</code></div></div>
+<div class="row"><div>Clamped value</div><input type="range" id="clampRange" min="0" max="10" step="1" value="99" style="width:220px"></div>
+</section>
+</body></html>

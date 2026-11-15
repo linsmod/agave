@@ -48,7 +48,7 @@ namespace WebCore {
         bool mouseEventIsInThumb(MouseEvent*);
 
         void setValueForPosition(int position);
-        double setPositionFromValue(bool inLayout = false);
+        double setPositionFromValue();
         int positionForOffset(const IntPoint&);
 
         void valueChanged();
@@ -64,6 +64,7 @@ namespace WebCore {
         int trackSize();
 
         RefPtr<HTMLSliderThumbElement> m_thumb;
+        bool m_needsValueUpdate;
 };
 
 } // namespace WebCore

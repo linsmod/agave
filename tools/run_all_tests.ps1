@@ -46,7 +46,7 @@
 #   pwsh -File tools/run_all_tests.ps1 -Skip run_layout_tests,run_media_tests
 #   pwsh -File tools/run_all_tests.ps1 -IncludeNetwork -IncludeReal
 #
-# Expected duration: docs/dev-tests.md §1 (24 suites ≈ 30 s wall clock on a
+# Expected duration: docs/dev-tests.md §1 (26 suites ≈ 25 s wall clock on a
 # 16-core machine; -Sequential runs the suites one at a time, ≈2 minutes).
 
 param(
@@ -85,6 +85,7 @@ $suites = @(
     'run_jit_loop_tests',
     'run_typing_tests',
     'run_sticky_tests',
+    'run_form_control_tests',
     'run_xhr_tests',
     'run_encoding_tests',
     'run_worker_tests',

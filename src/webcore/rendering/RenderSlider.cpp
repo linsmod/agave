@@ -118,6 +118,7 @@ void HTMLSliderThumbElement::defaultEventHandler(Event* event)
 RenderSlider::RenderSlider(HTMLInputElement* element)
     : RenderBlock(element)
     , m_thumb(0)
+    , m_needsValueUpdate(false)
 {
 }
 
@@ -225,8 +226,10 @@ void RenderSlider::layout()
             m_thumb->renderer()->style()->setTop(Length(m_height / 2 - m_thumb->renderer()->style()->height().value() / 2, Fixed));
         }
 
-        if (relayoutChildren)
-            setPositionFromValue(true);
+        if (relayoutChildren || m_needsValueUpdate) {
+            m_needsValueUpdate = false;
+            setPositionFromValue();
+        }
     }
 
     RenderBlock::layoutBlock(relayoutChildren);
@@ -243,7 +246,20 @@ void RenderSlider::updateFromElement()
         m_thumb->setInDocument(true);
         addChild(m_thumb->renderer());
     }
-    setPositionFromValue();
+    /* Never position the thumb from here. updateFromElement() is reached from
+     * HTMLGenericFormElement::attach(), i.e. while the parser is in the middle
+     * of building the tree, and from recalcStyle(). The old code laid the whole
+     * document out at this point (setPositionFromValue() -> updateLayout()) to
+     * get a track size; that layout recalculates style, and a Detach style
+     * change on an ancestor (the page's stylesheet was still pending, so the
+     * element's first style could differ from the real one) re-attaches the
+     * subtree this renderer belongs to. The input gets a NEW RenderSlider and
+     * this one is freed while updateFromElement() still runs on it, so the
+     * value()/trackSize() calls right after read freed memory (crash in
+     * absoluteBoundingBoxRect / StringImpl::ref / toDouble). Geometry only
+     * becomes valid in layout(), which already positions the thumb; it just has
+     * to be told that the value changed. */
+    m_needsValueUpdate = true;
     setNeedsLayout(true);
 }
 
@@ -292,14 +308,14 @@ void RenderSlider::setValueForPosition(int position)
         setCurrentPosition(position);
 }
 
-double RenderSlider::setPositionFromValue(bool inLayout)
+/* Only layout() may call this: it turns the control's value into the thumb's
+ * left/top, which needs the final track size (trackSize() below). Laying the
+ * document out from here is not an option - see updateFromElement(). */
+double RenderSlider::setPositionFromValue()
 {
     if (!m_thumb || !m_thumb->renderer())
         return 0;
     
-    if (!inLayout)
-        document()->updateLayout();
-        
     String value = static_cast<HTMLInputElement*>(node())->value();
     const AtomicString& minStr = static_cast<HTMLInputElement*>(node())->getAttribute(minAttr);
     const AtomicString& maxStr = static_cast<HTMLInputElement*>(node())->getAttribute(maxAttr);
