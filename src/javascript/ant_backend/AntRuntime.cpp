@@ -16014,6 +16014,30 @@ int globalComputedStyle(AntbEngine* engine, AntbValue*, AntbValue** args, int ar
             fprintf(stderr, "[gcs] calls=%d total=%u ms\n", calls, (unsigned)totalUs);
     }
 
+    /* flex-direction is spelled flex-direction by the page and answered by the
+     * 2008 engine through -webkit-box-orient internally: Chrome reports the
+     * modern value (row/column), the engine's horizontal/vertical leaked out of
+     * getComputedStyle(el).flexDirection. Only the modern spelling is
+     * translated; webkitBoxOrient keeps the old vocabulary. */
+    if (property
+        && (!strcasecmp(property, "flex-direction") || !strcasecmp(property, "flexDirection"))) {
+        if (value == "horizontal")
+            value = "row";
+        else if (value == "vertical")
+            value = "column";
+    }
+
+    /* `transform` with no transform is `none` in Chrome; the computed
+     * declaration has no case for -webkit-transform, so the JS accessor read
+     * back an empty string (a truthy-looking value that is not a transform). */
+    if (property && node && value.empty()
+        && (!strcasecmp(property, "transform") || !strcasecmp(property, "webkitTransform"))) {
+        WebCore::RenderStyle* style = node->computedStyle();
+
+        if (style && !style->hasTransform())
+            value = "none";
+    }
+
     antb_free(property);
     antb_free(pseudo);
     return makeStringResult(engine, out, value.c_str()) ? 1 : 0;

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>CSS math functions + HTML5 block elements</title><style>
+  html, body { margin: 0; padding: 0; }
+  /* min()/max()/clamp() over px and viewport units (hist-lessons R199). The
+   * probe viewport in run_layout_tests is 1084x800, so 86vw is wider than
+   * 640px, 24vmin is 192px and 15vh is 120px. */
+  #sec { border: 0; padding: 4px 6px; margin: 0 0 8px; }
+  #mainbox { width: min(640px, 86vw); height: 20px; background: #eee; }
+  #minpx { width: min(120px, 200px); height: 10px; }
+  #maxpx { width: max(120px, 200px); height: 10px; }
+  #clamp3 { width: clamp(50px, 300px, 150px); height: 10px; }
+  #vminbox { width: min(24vmin, 200px); height: 10px; }
+  #padbox { padding: clamp(20px, 15vh, 150px) 24px 48px; }
+  #row { display: flex; gap: 8px; }
+  #row > span { width: min(50px, 10vw); height: 8px; }
+</style></head>
+<body>
+<main id="mainbox" data-case="main-min" data-props="width"></main>
+<section id="sec" data-case="section-block" data-props="display">
+  <div id="minpx" data-case="min-px" data-props="width"></div>
+  <div id="maxpx" data-case="max-px" data-props="width"></div>
+  <div id="clamp3" data-case="clamp-three" data-props="width"></div>
+  <div id="vminbox" data-case="min-vmin" data-props="width"></div>
+  <div id="padbox" data-case="clamp-padding" data-props="padding-top,padding-left,padding-bottom"></div>
+  <div id="row"><span data-case="flex-gap-min" data-props="width"></span><span data-case="flex-gap-min2" data-props="width"></span></div>
+</section>
+<header data-case="header-block" data-props="display" style="height:4px"></header>
+<footer data-case="footer-block" data-props="display" style="height:4px"></footer>
+<div style="height:600px"></div>
+</body></html>

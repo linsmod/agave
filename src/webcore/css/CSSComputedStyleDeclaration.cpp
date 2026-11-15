@@ -326,7 +326,10 @@ static PassRefPtr<CSSValue> valueForTextAlign(ETextAlign align)
 {
     switch (align) {
         case TAAUTO:
-            return new CSSPrimitiveValue(CSS_VAL_AUTO);
+            /* Chrome reports the initial text-align as `start` (CSS Text 3);
+             * `auto` was the 2008 spelling and made feature detection see a
+             * non-standard value. */
+            return new CSSPrimitiveValue(CSS_VAL_START);
         case LEFT:
             return new CSSPrimitiveValue(CSS_VAL_LEFT);
         case RIGHT:
@@ -1298,11 +1301,13 @@ PassRefPtr<CSSValue> CSSComputedStyleDeclaration::getPropertyCSSValue(int proper
                 return new CSSPrimitiveValue(CSS_VAL_SMALL_CAPS);
             return new CSSPrimitiveValue(CSS_VAL_NORMAL);
         case CSS_PROP_FONT_WEIGHT:
-            // FIXME: this does not reflect the full range of weights
-            // that can be expressed with CSS
-            if (style->fontDescription().weight() == cBoldWeight)
-                return new CSSPrimitiveValue(CSS_VAL_BOLD);
-            return new CSSPrimitiveValue(CSS_VAL_NORMAL);
+            /* Chrome serialises font-weight as a number (400/700); the string
+             * keywords made feature-detecting code take the "old browser"
+             * branch. The engine only keeps normal/bold today, so 600 still
+             * reports 700 - the numeric form is the authoritative part. */
+            return new CSSPrimitiveValue(
+                style->fontDescription().weight() == cBoldWeight ? 700.0 : 400.0,
+                CSSPrimitiveValue::CSS_NUMBER);
         case CSS_PROP_HEIGHT:
             if (renderer)
                 return new CSSPrimitiveValue(sizingBox(renderer).height(), CSSPrimitiveValue::CSS_PX);

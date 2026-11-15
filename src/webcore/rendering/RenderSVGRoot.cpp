@@ -79,6 +79,28 @@ void RenderSVGRoot::layout()
     calcWidth();
     calcHeight();
 
+    /* A root <svg> with `height:auto` (the common `width:100%;height:auto`
+     * sizing) takes its height from the viewBox aspect ratio, like an image.
+     * The engine has no intrinsic-ratio hook for SVG, so an auto height stayed
+     * 0 and the whole graphic was invisible (MiniShell's new-tab watermark:
+     * width:100% of a 192px box came out 192x0). */
+    if (style()->height().isAuto() && m_height <= 0 && m_width > 0) {
+        SVGSVGElement* svgElement = static_cast<SVGSVGElement*>(element());
+        FloatRect box = svgElement->viewBox();
+
+        if (getenv("AGB_SVG_DEBUG"))
+            fprintf(stderr, "[svgroot] auto height w=%d h=%d vb=%.1fx%.1f\n",
+                    m_width, m_height, box.width(), box.height());
+
+        if (box.width() > 0 && box.height() > 0) {
+            int contentWidth = m_width - borderLeft() - borderRight() - paddingLeft() - paddingRight();
+
+            if (contentWidth > 0)
+                m_height = (int)(contentWidth * box.height() / box.width() + 0.5f)
+                         + borderTop() + borderBottom() + paddingTop() + paddingBottom();
+        }
+    }
+
     m_absoluteBounds = absoluteClippedOverflowRect();
     SVGSVGElement* svg = static_cast<SVGSVGElement*>(element());
     m_width = static_cast<int>(m_width * svg->currentScale());

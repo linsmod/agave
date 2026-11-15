@@ -393,6 +393,12 @@ private:
     {
         CalcValue v;
         const char* start = m_p;
+
+        /* calc()/min()/max()/clamp() nest inside each other (and inside
+         * calc()); a function-call atom is evaluated like any other term. */
+        if (m_p < m_end && ((*m_p >= 'a' && *m_p <= 'z') || (*m_p >= 'A' && *m_p <= 'Z')))
+            return parseFunction();
+
         if (m_p < m_end && (*m_p == '.' || (*m_p >= '0' && *m_p <= '9'))) {
             /* `e`/`E` belongs to the number only as an exponent (1e3); eating it
              * unconditionally made `1em` scan as "1e" + "m", strtod stopped at
@@ -441,6 +447,76 @@ private:
             v.isLength = true;
         }
         return v;
+    }
+
+    /* calc(), min(), max(), clamp(): the modern CSS math functions. Arguments
+     * are comma separated sums; every argument must have the same kind and no
+     * percentage part (a min() over percentages depends on the containing
+     * block, which this text-level folder cannot know). */
+    CalcValue parseFunction()
+    {
+        const char* nameStart = m_p;
+
+        while (m_p < m_end && ((*m_p >= 'a' && *m_p <= 'z') || (*m_p >= 'A' && *m_p <= 'Z') || *m_p == '-'))
+            ++m_p;
+
+        int nameLen = (int)(m_p - nameStart);
+
+        if (m_p >= m_end || *m_p != '(') { m_ok = false; return CalcValue(); }
+        ++m_p;
+
+        CalcValue args[4];
+        int argCount = 0;
+
+        for (;;) {
+            skipSpace();
+            if (argCount >= 4) { m_ok = false; return CalcValue(); }
+            args[argCount++] = parseSum();
+            if (!m_ok) return CalcValue();
+            skipSpace();
+            if (m_p < m_end && *m_p == ',') { ++m_p; continue; }
+            break;
+        }
+
+        if (m_p >= m_end || *m_p != ')') { m_ok = false; return CalcValue(); }
+        ++m_p;
+
+        bool isCalc = (nameLen == 4 && !strncasecmp(nameStart, "calc", 4));
+        bool isMin = (nameLen == 3 && !strncasecmp(nameStart, "min", 3));
+        bool isMax = (nameLen == 3 && !strncasecmp(nameStart, "max", 3));
+        bool isClamp = (nameLen == 5 && !strncasecmp(nameStart, "clamp", 5));
+
+        if (isCalc) {
+            if (argCount != 1) { m_ok = false; return CalcValue(); }
+            return args[0];
+        }
+
+        if (!isMin && !isMax && !isClamp) { m_ok = false; return CalcValue(); }
+
+        if (isClamp && argCount != 3) { m_ok = false; return CalcValue(); }
+        if ((isMin || isMax) && argCount < 1) { m_ok = false; return CalcValue(); }
+
+        for (int a = 0; a < argCount; ++a) {
+            if (args[a].isLength != args[0].isLength || args[a].percent != 0.0) {
+                m_ok = false;
+                return CalcValue();
+            }
+        }
+
+        if (isClamp) {
+            if (args[1].number < args[0].number) return args[0];
+            if (args[1].number > args[2].number) return args[2];
+            return args[1];
+        }
+
+        CalcValue best = args[0];
+
+        for (int a = 1; a < argCount; ++a) {
+            if (isMin ? (args[a].number < best.number) : (args[a].number > best.number))
+                best = args[a];
+        }
+
+        return best;
     }
 };
 
@@ -584,11 +660,49 @@ static String substituteCalcVariables(const String& css)
     return String(&out[0], (unsigned)out.size());
 }
 
-/* Replace every foldable calc(...) in `css` with its computed value. The
- * returned string has the same length only when nothing was folded. */
+/* Length of the math-function name at chars[i] (calc/min/max/clamp) when it is
+ * followed by '(', or 0. The name must be a whole function token: the previous
+ * character may not be an identifier character (so `xmin(` is not a match). */
+static unsigned mathFunctionNameAt(const UChar* chars, unsigned len, unsigned i)
+{
+    static const char* const names[] = { "calc", "min", "max", "clamp" };
+
+    if (i > 0) {
+        UChar prev = chars[i - 1];
+
+        if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z')
+            || (prev >= '0' && prev <= '9') || prev == '-' || prev == '_')
+            return 0;
+    }
+
+    for (unsigned n = 0; n < sizeof(names) / sizeof(names[0]); ++n) {
+        unsigned nameLen = (unsigned)strlen(names[n]);
+
+        if (i + nameLen >= len || chars[i + nameLen] != '(')
+            continue;
+
+        bool match = true;
+
+        for (unsigned c = 0; c < nameLen; ++c) {
+            if (toASCIILower(chars[i + c]) != (UChar)names[n][c]) {
+                match = false;
+                break;
+            }
+        }
+
+        if (match)
+            return nameLen;
+    }
+
+    return 0;
+}
+
+/* Replace every foldable calc()/min()/max()/clamp() in `css` with its computed
+ * value. The returned string has the same length only when nothing was folded. */
 static String foldCalcConstants(const String& css, double emPx, double remPx)
 {
-    if (!css.contains("calc("))
+    if (!css.contains("calc(") && !css.contains("min(") && !css.contains("max(")
+        && !css.contains("clamp("))
         return css;
 
     std::vector<UChar> out;
@@ -599,9 +713,52 @@ static String foldCalcConstants(const String& css, double emPx, double remPx)
     bool changed = false;
 
     while (i < len) {
-        if (i + 5 <= len && chars[i] == 'c' && chars[i+1] == 'a' &&
-            chars[i+2] == 'l' && chars[i+3] == 'c' && chars[i+4] == '(') {
-            unsigned j = i + 5;
+        /* Strings and url() are values, not expressions: copy them verbatim so
+         * a `content:"calc(1px)"` is not rewritten. */
+        if (chars[i] == '"' || chars[i] == '\'') {
+            UChar quote = chars[i];
+
+            out.push_back(chars[i++]);
+
+            while (i < len) {
+                UChar c = chars[i];
+
+                out.push_back(c);
+                ++i;
+
+                if (c == (UChar)92 && i < len) {
+                    out.push_back(chars[i++]);
+                } else if (c == quote) {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        if ((chars[i] == 'u' || chars[i] == 'U') && i + 3 < len
+            && toASCIILower(chars[i + 1]) == 'r' && toASCIILower(chars[i + 2]) == 'l'
+            && chars[i + 3] == '(') {
+            int parens = 0;
+
+            while (i < len) {
+                UChar c = chars[i];
+
+                out.push_back(c);
+                ++i;
+
+                if (c == '(') ++parens;
+                else if (c == ')' && --parens == 0) break;
+            }
+            continue;
+        }
+
+        unsigned fnNameLen = mathFunctionNameAt(chars, len, i);
+
+        if (fnNameLen) {
+            /* The evaluator takes the whole function call (min(a,b)), so
+             * nested functions and the comma argument list are parsed there. */
+            unsigned exprStart = i;
+            unsigned j = i + fnNameLen + 1;
             int depth = 1;
             while (j < len && depth) {
                 if (chars[j] == '(') ++depth;
@@ -610,10 +767,10 @@ static String foldCalcConstants(const String& css, double emPx, double remPx)
             }
             if (depth == 0) {
                 /* Convert the expression (ASCII by definition) to a char buffer. */
-                std::vector<char> expr(j - i - 6 + 1);
-                for (unsigned k = i + 5; k < j - 1; ++k)
-                    expr[k - (i + 5)] = (char)chars[k];
-                expr[j - i - 6] = 0;
+                std::vector<char> expr(j - exprStart + 1);
+                for (unsigned k = exprStart; k < j; ++k)
+                    expr[k - exprStart] = (char)chars[k];
+                expr[j - exprStart] = 0;
 
                 CalcValue result;
                 CalcEvaluator ev(&expr[0], &expr[0] + strlen(&expr[0]), emPx, remPx);
@@ -668,7 +825,7 @@ static String foldCalcConstants(const String& css, double emPx, double remPx)
             {
                 bool fontRelative = false;
 
-                for (unsigned k = i + 5; k + 1 < j; ++k) {
+                for (unsigned k = exprStart; k + 1 < j; ++k) {
                     if ((chars[k] >= '0' && chars[k] <= '9')) {
                         unsigned u = k + 1;
 
@@ -696,7 +853,7 @@ static String foldCalcConstants(const String& css, double emPx, double remPx)
                     static const char hex[] = "0123456789abcdef";
 
                     for (const char* p = prefix; *p; ++p) out.push_back((UChar)*p);
-                    for (unsigned k = i + 5; k < j - 1; ++k) {
+                    for (unsigned k = exprStart; k < j; ++k) {
                         UChar ch = chars[k];
                         out.push_back((UChar)hex[(ch >> 4) & 0xF]);
                         out.push_back((UChar)hex[ch & 0xF]);

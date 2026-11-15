@@ -68,6 +68,28 @@ div {
     display: block
 }
 
+/* HTML5 sectioning and grouping elements. 2008 WebKit predates them, so they
+ * fell through to the generic inline fallback and a page's <main>/<section>
+ * became inline (widths collapsed, margins/borders were painted around inline
+ * boxes). Chrome's UA sheet treats them as blocks. */
+article, aside, figcaption, figure, footer, header, hgroup,
+main, nav, section, details {
+    display: block
+}
+
+summary {
+    display: list-item
+}
+
+figure {
+    margin: 1em 40px
+}
+
+address {
+    display: block;
+    font-style: italic
+}
+
 layer {
     display: block
 }
