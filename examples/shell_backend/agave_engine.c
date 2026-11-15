@@ -50,6 +50,23 @@ typedef struct AgCallback {
     void (*on_command_dropped)(AgaveWebView* view, const char* kind, const char* reason, void* user);
 } AgCallback;
 
+/* Backend info (host ABI, see the host's agave_webview.h). Declared here for
+ * the same reason as the table above: agave's own header cannot coexist with
+ * the host's. */
+#define AGW_ABI_VERSION 1u
+#define AGW_CAP_EVAL   0x0001u
+#define AGW_CAP_SEARCH 0x0020u
+#define AGW_CAP_ZOOM   0x0040u
+#define AGW_BACKEND_API __declspec(dllexport)
+
+typedef struct AgaveBackendInfo {
+    unsigned    size;
+    unsigned    abi_version;
+    const char* id;
+    const char* name;
+    const char* version;
+    unsigned    capabilities;
+} AgaveBackendInfo;
 typedef struct AgViewOps {
     AgaveWebView* (*create)(void* parent, int x, int y, int width, int height, const AgCallback* callbacks, void* user);
     void (*destroy)(AgaveWebView* view);
@@ -670,4 +687,18 @@ static const AgViewOps kAgaveEngineOps = {
 __declspec(dllexport) const AgViewOps* agave_view_ops(void)
 {
     return &kAgaveEngineOps;
+}
+
+static const AgaveBackendInfo kAgaveInfo = {
+    sizeof(AgaveBackendInfo),
+    AGW_ABI_VERSION,
+    "agaveengine",
+    "Agave (libagave)",
+    "1.0",
+    AGW_CAP_EVAL | AGW_CAP_SEARCH | AGW_CAP_ZOOM
+};
+
+AGW_BACKEND_API const AgaveBackendInfo* agave_backend_info(void)
+{
+    return &kAgaveInfo;
 }
