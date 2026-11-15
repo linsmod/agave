@@ -66,6 +66,7 @@ typedef struct AgaveBackendInfo {
     const char* name;
     const char* version;
     unsigned    capabilities;
+    int (*check_deps)(const char* base_dir, char* err, int err_size);
 } AgaveBackendInfo;
 typedef struct AgViewOps {
     AgaveWebView* (*create)(void* parent, int x, int y, int width, int height, const AgCallback* callbacks, void* user);
@@ -689,13 +690,48 @@ __declspec(dllexport) const AgViewOps* agave_view_ops(void)
     return &kAgaveEngineOps;
 }
 
+/* antjsb.dll is loaded by libagave at run time (the JS bridge). libagave.dll
+ * itself is resolved by the loader before this runs, so only the runtime
+ * payload is left to check - and it lives next to this DLL, which the host
+ * passes as `base_dir` (never the process CWD). */
+static int ae_check_deps(const char* base_dir, char* err, int err_size)
+{
+    static const char* required[] = { "antjsb.dll" };
+    size_t i;
+
+    for (i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+        char path[MAX_PATH * 2];
+        wchar_t wide[MAX_PATH * 2];
+
+        path[0] = 0;
+        _snprintf(path, sizeof(path), "%s\\%s", base_dir ? base_dir : ".", required[i]);
+        path[sizeof(path) - 1] = 0;
+
+        wide[0] = 0;
+        MultiByteToWideChar(CP_UTF8, 0, path, -1, wide,
+                            (int)(sizeof(wide) / sizeof(wide[0])));
+
+        if (!wide[0] || GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES) {
+            if (err && err_size > 0) {
+                _snprintf(err, (size_t)err_size - 1, "missing %s in %s", required[i],
+                          base_dir ? base_dir : ".");
+                err[err_size - 1] = 0;
+            }
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 static const AgaveBackendInfo kAgaveInfo = {
     sizeof(AgaveBackendInfo),
     AGW_ABI_VERSION,
     "agaveengine",
     "Agave (libagave)",
     "1.0",
-    AGW_CAP_EVAL | AGW_CAP_SEARCH | AGW_CAP_ZOOM
+    AGW_CAP_EVAL | AGW_CAP_SEARCH | AGW_CAP_ZOOM,
+    ae_check_deps
 };
 
 AGW_BACKEND_API const AgaveBackendInfo* agave_backend_info(void)
