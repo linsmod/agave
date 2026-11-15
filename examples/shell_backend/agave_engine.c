@@ -23,6 +23,10 @@
 
 typedef struct AgaveWebView AgaveWebView;
 
+/* The host -> view direction (ShellHost in the host's shell_host.h). Only the
+ * pointer matters to this adapter; it keeps it for a future implementation. */
+typedef struct ShellHost ShellHost;
+
 typedef void (*AgFetchFn)(AgaveWebView* view, void* user, const char* url,
                           const void* data, int size);
 typedef void (*AgInputFn)(AgaveWebView* view, int kind, int x, int y, void* user);
@@ -53,7 +57,7 @@ typedef struct AgCallback {
 /* Backend info (host ABI, see the host's agave_webview.h). Declared here for
  * the same reason as the table above: agave's own header cannot coexist with
  * the host's. */
-#define AGW_ABI_VERSION 1u
+#define AGW_ABI_VERSION 2u
 #define AGW_CAP_EVAL   0x0001u
 #define AGW_CAP_SEARCH 0x0020u
 #define AGW_CAP_ZOOM   0x0040u
@@ -114,6 +118,8 @@ typedef struct AgViewOps {
     void (*set_log)(const char* path_or_null);
     void (*set_profile_dir)(const char* utf8_dir);
     void (*shutdown)(void);
+    /* ABI 2: the host hands its services (data, resources, UI) to the view. */
+    void (*set_host)(AgaveWebView* view, const ShellHost* host);
 } AgViewOps;
 
 /* --- engine API we consume (libagave.dll) --------------------------------- */
@@ -185,6 +191,7 @@ typedef struct AeView {
     void* user;
     int docReady;
     int inputCapture;
+    const ShellHost* host;
 } AeView;
 
 /* The host exports its log file through AGB_LOG_FILE; write there so one file
@@ -685,6 +692,20 @@ static void ae_shutdown(void)
     /* libagave has no process-wide shutdown entry in this API. */
 }
 
+/* Remembers the host table. The adapter does not use it yet - internal pages and
+ * menus still come from agave's own shell - but this is the hook a fuller
+ * adapter needs, and it proves the ABI round trip. */
+static void ae_set_host(AgaveWebView* view, const ShellHost* host)
+{
+    AeView* ae = (AeView*)view;
+
+    if (!ae)
+        return;
+
+    ae->host = host;
+    ae_log("set_host %s", host ? "attached" : "detached");
+}
+
 static const AgViewOps kAgaveEngineOps = {
     ae_create,
     ae_destroy,
@@ -731,6 +752,7 @@ static const AgViewOps kAgaveEngineOps = {
     ae_set_log,
     ae_set_profile_dir,
     ae_shutdown,
+    ae_set_host,
 };
 
 __declspec(dllexport) const AgViewOps* agave_view_ops(void)
