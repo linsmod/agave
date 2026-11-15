@@ -222,6 +222,7 @@ static String rewriteBareMediaQueries(const String& css);
 static String rewriteMediaQueryRem(const String& css, double initialFontPx);
 static double initialMediaFontPx();
 static String rewriteIsWhereSelectors(const String& css);
+static String rewriteNthSelectors(const String& css, Document* doc);
 static String rewriteShadowScopedSelectors(const String& css, int shadowScope);static String rewriteWebkitScrollbarRules(const String& css);
 static String foldCalcConstants(const String& css, double emPx = 0, double remPx = 0);
 static String substituteCalcVariables(const String& css);
@@ -1447,7 +1448,9 @@ void CSSParser::parseSheet(CSSStyleSheet* sheet, const String& string)
     AGA_CSS_TIME("rewriteMediaQueryRem", s7);
     String s8 = rewriteIsWhereSelectors(s7);
     AGA_CSS_TIME("rewriteIsWhereSelectors", s8);
-    String s9 = foldCalcConstants(s8);
+    String s8b = rewriteNthSelectors(s8, document());
+    AGA_CSS_TIME("rewriteNthSelectors", s8b);
+    String s9 = foldCalcConstants(s8b);
     AGA_CSS_TIME("foldCalcConstants", s9);
 
     setupParser("", rewriteWebkitScrollbarRules(s9), "");
@@ -2181,6 +2184,236 @@ static String rewriteIsWhereSelectors(const String& css)
         out.push_back(text[k]);
 
     return out.empty() ? css : String(&out[0], (unsigned)out.size());
+}
+
+
+/* ':nth-child(an+b)' and friends (Selectors 3).
+ *
+ * The 2008 grammar has no numeric pseudo-class argument (':lang' takes an
+ * IDENT, ':not' a simple selector), so a rule using :nth-child() loses its
+ * whole selector. Adding a production means regenerating the checked-in bison
+ * parser; instead rewrite the pseudo into an ident the grammar already accepts:
+ *
+ *   :nth-child(an+b)        -> :-agb-nth-c-<hex an+b>
+ *   :nth-of-type(an+b)      -> :-agb-nth-t-<hex an+b>
+ *   :nth-last-child(an+b)   -> :-agb-nth-lc-<hex an+b>
+ *   :nth-last-of-type(an+b) -> :-agb-nth-lt-<hex an+b>
+ *   :only-child             -> :-agb-only-child
+ *   :only-of-type           -> :-agb-only-of-type
+ *
+ * CSSSelector::extractPseudoType() decodes the hex into (a, b) and
+ * CSSStyleSelector::checkSelector() compares sibling positions. Only rule
+ * preludes are rewritten (never declarations, strings or comments). */
+static String rewriteNthInPrelude(const String& prelude)
+{
+    static const struct {
+        const char* name;
+        const char* ident;
+        bool hasArgument;
+    } pseudos[] = {
+        { "nth-last-of-type", ":-agb-nth-lt-", true },
+        { "nth-last-child",   ":-agb-nth-lc-", true },
+        { "nth-of-type",      ":-agb-nth-t-",  true },
+        { "nth-child",        ":-agb-nth-c-",  true },
+        { "only-of-type",     ":-agb-only-of-type", false },
+        { "only-child",       ":-agb-only-child", false }
+    };
+
+    const UChar* text = prelude.characters();
+    unsigned length = prelude.length();
+    std::vector<UChar> out;
+    unsigned i = 0;
+    bool changed = false;
+
+    out.reserve(length + 32);
+
+    while (i < length) {
+        UChar c = text[i];
+
+        if (c == '"' || c == '\'') {
+            UChar quote = c;
+
+            out.push_back(text[i++]);
+            while (i < length) {
+                UChar ch = text[i];
+
+                out.push_back(ch);
+                ++i;
+                if (ch == (UChar)92 && i < length)
+                    out.push_back(text[i++]);
+                else if (ch == quote)
+                    break;
+            }
+            continue;
+        }
+
+        if (c == ':') {
+            bool matched = false;
+
+            for (unsigned p = 0; p < sizeof(pseudos) / sizeof(pseudos[0]) && !matched; ++p) {
+                unsigned nameLen = (unsigned)strlen(pseudos[p].name);
+                unsigned k = i + 1;
+
+                if (k + nameLen > length)
+                    continue;
+
+                bool same = true;
+
+                for (unsigned n = 0; n < nameLen; ++n) {
+                    if (toASCIILower(text[k + n]) != (UChar)pseudos[p].name[n]) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (!same)
+                    continue;
+
+                unsigned after = k + nameLen;
+
+                if (after < length && (isalnum(text[after]) || text[after] == '-' || text[after] == '_'))
+                    continue;
+
+                for (const char* q = pseudos[p].ident; *q; ++q)
+                    out.push_back((UChar)*q);
+                i = after;
+                changed = true;
+                matched = true;
+
+                if (!pseudos[p].hasArgument)
+                    break;
+
+                if (i >= length || text[i] != '(')
+                    break;
+
+                unsigned close = i + 1;
+                int depth = 1;
+
+                while (close < length && depth) {
+                    if (text[close] == '(') ++depth;
+                    else if (text[close] == ')') --depth;
+                    ++close;
+                }
+                if (depth != 0) {
+                    /* Unbalanced: keep the rest verbatim (the rule will fail
+                     * the grammar, same as before). */
+                    i = after;
+                    break;
+                }
+
+                static const char hex[] = "0123456789abcdef";
+
+                for (unsigned h = i + 1; h + 1 < close; ++h) {
+                    UChar ch = text[h];
+
+                    out.push_back((UChar)hex[(ch >> 4) & 0xF]);
+                    out.push_back((UChar)hex[ch & 0xF]);
+                }
+                i = close;
+            }
+            if (matched)
+                continue;
+        }
+
+        out.push_back(text[i]);
+        ++i;
+    }
+
+    return changed ? String(&out[0], (unsigned)out.size()) : prelude;
+}
+
+static String rewriteNthSelectors(const String& css, Document* doc)
+{
+    if (!css.contains("nth-child") && !css.contains("nth-of-type")
+        && !css.contains("nth-last-child") && !css.contains("nth-last-of-type")
+        && !css.contains("only-child") && !css.contains("only-of-type"))
+        return css;
+
+    const UChar* text = css.characters();
+    unsigned length = css.length();
+    std::vector<UChar> out;
+    Vector<bool> blockStack;            /* true = the block holds declarations */
+    bool inDeclarations = false;
+    bool changed = false;
+    unsigned segmentStart = 0;
+    unsigned i = 0;
+
+    out.reserve(length + 64);
+
+    while (i < length) {
+        UChar c = text[i];
+
+        if (c == '/' && i + 1 < length && text[i + 1] == '*') {
+            i += 2;
+            while (i < length && !(text[i] == '*' && i + 1 < length && text[i + 1] == '/'))
+                ++i;
+            if (i < length)
+                i += 2;
+            continue;
+        }
+
+        if (c == '"' || c == '\'') {
+            UChar quote = c;
+
+            ++i;
+            while (i < length) {
+                if (text[i] == (UChar)92 && i + 1 < length)
+                    i += 2;
+                else if (text[i++] == quote)
+                    break;
+            }
+            continue;
+        }
+
+        if (c == '{') {
+            String prelude(&text[segmentStart], i - segmentStart);
+            String trimmed = prelude.stripWhiteSpace();
+            bool groupRule = trimmed.startsWith("@media") || trimmed.startsWith("@supports")
+                          || trimmed.startsWith("@document") || trimmed.startsWith("@-webkit-document");
+
+            String rewritten = inDeclarations ? prelude : rewriteNthInPrelude(prelude);
+
+            if (rewritten != prelude)
+                changed = true;
+            for (unsigned k = 0; k < rewritten.length(); ++k)
+                out.push_back(rewritten[k]);
+            out.push_back(text[i++]);
+
+            blockStack.append(!groupRule);
+            inDeclarations = !groupRule;
+            segmentStart = i;
+            continue;
+        }
+
+        if (c == '}') {
+            for (unsigned k = segmentStart; k < i; ++k)
+                out.push_back(text[k]);
+            out.push_back(text[i++]);
+
+            if (!blockStack.isEmpty())
+                blockStack.removeLast();
+            inDeclarations = !blockStack.isEmpty() && blockStack.last();
+            segmentStart = i;
+            continue;
+        }
+
+        if (c == ';' && !inDeclarations) {
+            for (unsigned k = segmentStart; k <= i; ++k)
+                out.push_back(text[k]);
+            ++i;
+            segmentStart = i;
+            continue;
+        }
+
+        ++i;
+    }
+
+    for (unsigned k = segmentStart; k < length; ++k)
+        out.push_back(text[k]);
+
+    if (changed && doc)
+        doc->setUsesSiblingRules(true);
+
+    return changed ? String(&out[0], (unsigned)out.size()) : css;
 }
 
 /* ---- Shadow DOM selector scope (issues #27) ----------------------------- *

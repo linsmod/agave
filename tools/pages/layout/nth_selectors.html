@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>structural pseudo-classes</title><style>
+  html, body { margin: 0; padding: 0; }
+  #host, #solo, #solo2 { width: 300px; }
+  #solo span, #solo2 span { display: block; width: 10px; height: 10px; }
+  #host > p, #host > div { height: 10px; margin: 0; }
+  /* :nth-child / :nth-of-type / :nth-last-* / :only-* in a real stylesheet.
+   * A rule using any of these used to be dropped by the 2008 grammar. */
+  #host > p:nth-child(2) { color: rgb(1, 2, 3); }
+  #host > p:nth-of-type(2) { background-color: rgb(4, 5, 6); }
+  #host > div:nth-last-child(2) { color: rgb(7, 8, 9); }
+  #host > p:nth-last-of-type(2) { background-color: rgb(10, 11, 12); }
+  #host > p:nth-child(odd) { border-top-color: rgb(13, 14, 15); }
+  #host > p:nth-child(2n+1) { border-bottom-color: rgb(16, 17, 18); }
+  #host > p:not(:nth-child(1)) { border-left-color: rgb(19, 20, 21); }
+  #solo > span:only-of-type { color: rgb(22, 23, 24); }
+  #solo2 > span:only-child { color: rgb(25, 26, 27); }
+</style></head>
+<body>
+<div id="host">
+  <p data-case="c1" data-props="color,background-color,border-top-color,border-bottom-color,border-left-color"></p>
+  <p data-case="c2" data-props="color,background-color,border-top-color,border-bottom-color,border-left-color"></p>
+  <div data-case="c3" data-props="color"></div>
+  <p data-case="c4" data-props="color,background-color,border-top-color,border-bottom-color,border-left-color"></p>
+  <p data-case="c5" data-props="color,background-color,border-top-color,border-bottom-color,border-left-color"></p>
+  <div data-case="c6" data-props="color"></div>
+  <p data-case="c7" data-props="color,background-color,border-top-color,border-bottom-color,border-left-color"></p>
+  <p data-case="c8" data-props="color,background-color,border-top-color,border-bottom-color,border-left-color"></p>
+</div>
+<div id="solo"><span data-case="only-of-type" data-props="color"></span></div>
+<div id="solo2"><span data-case="only-child" data-props="color"></span></div>
+</body></html>

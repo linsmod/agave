@@ -41,6 +41,8 @@ namespace WebCore {
             , m_relation(Descendant)
             , m_match(None)
             , m_pseudoType(PseudoNotParsed)
+            , m_nthA(0)
+            , m_nthB(0)
         {
         }
 
@@ -54,6 +56,8 @@ namespace WebCore {
             , m_relation(Descendant)
             , m_match(None)
             , m_pseudoType(PseudoNotParsed)
+            , m_nthA(0)
+            , m_nthB(0)
         {
         }
 
@@ -149,8 +153,22 @@ namespace WebCore {
             PseudoSearchDecoration,
             PseudoSearchResultsDecoration,
             PseudoSearchResultsButton,
-            PseudoFullPageMedia
+            PseudoFullPageMedia,
+            /* Selectors 3 structural pseudo-classes, rewritten by
+             * CSSParser::rewriteNthSelectors() into '-agb-*' idents because the
+             * 2008 grammar has no numeric pseudo-class argument. */
+            PseudoNthChild,
+            PseudoNthOfType,
+            PseudoNthLastChild,
+            PseudoNthLastOfType,
+            PseudoOnlyChild,
+            PseudoOnlyOfType
         };
+
+        /* Decoded an+b of a rewritten :nth-* pseudo-class (see
+         * CSSParser::rewriteNthSelectors). */
+        int nthA() const { return m_nthA; }
+        int nthB() const { return m_nthB; }
 
         PseudoType pseudoType() const
         {
@@ -176,6 +194,8 @@ namespace WebCore {
         unsigned m_relation           : 3; // enum Relation
         mutable unsigned m_match      : 4; // enum Match
         mutable unsigned m_pseudoType : 6; // PseudoType
+        mutable int m_nthA; // an+b, decoded from the rewritten :nth-* ident
+        mutable int m_nthB;
 
     private:
         void extractPseudoType() const;

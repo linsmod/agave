@@ -1404,6 +1404,71 @@ bool CSSStyleSelector::checkSelector(CSSSelector* sel)
 // * SelectorMatches         - the selector matches the element e
 // * SelectorFailsLocally    - the selector fails for the element e
 // * SelectorFailsCompletely - the selector fails for e and any sibling or ancestor of e
+/* ---- structural pseudo-classes (Selectors 3) ----------------------------
+ *
+ * :nth-child/:nth-of-type/... arrive as rewritten idents (see
+ * CSSParser::rewriteNthSelectors) carrying (a, b); the index is 1-based and
+ * counted among element siblings (all of them, or only the same tag). */
+static int siblingIndex(Element* e, bool ofType, bool fromEnd)
+{
+    Node* parent = e->parentNode();
+
+    if (!parent)
+        return 0;
+
+    {
+        int index = 0;
+        Node* n = fromEnd ? parent->lastChild() : parent->firstChild();
+
+        for (; n; n = fromEnd ? n->previousSibling() : n->nextSibling()) {
+            if (!n->isElementNode())
+                continue;
+            if (ofType && !static_cast<Element*>(n)->hasTagName(e->tagQName()))
+                continue;
+            ++index;
+            if (n == e)
+                return index;
+        }
+    }
+
+    return 0;
+}
+
+static bool nthIndexMatches(int index, int a, int b)
+{
+    if (index == 0)
+        return false;
+    if (a == 0)
+        return index == b;
+
+    {
+        int diff = index - b;
+
+        if (a > 0)
+            return diff >= 0 && diff % a == 0;
+        return diff <= 0 && (-diff) % (-a) == 0;
+    }
+}
+
+static int siblingCount(Element* e, bool ofType)
+{
+    Node* parent = e->parentNode();
+    int count = 0;
+
+    if (!parent)
+        return 0;
+
+    for (Node* n = parent->firstChild(); n; n = n->nextSibling()) {
+        if (!n->isElementNode())
+            continue;
+        if (ofType && !static_cast<Element*>(n)->hasTagName(e->tagQName()))
+            continue;
+        ++count;
+    }
+
+    return count;
+}
+
 CSSStyleSelector::SelectorMatch CSSStyleSelector::checkSelector(CSSSelector* sel, Element *e, bool isAncestor, bool isSubSelector)
 {
     // first selector has to match
@@ -1586,6 +1651,18 @@ bool CSSStyleSelector::checkOneSelector(CSSSelector* sel, Element* e, bool isAnc
                 }
                 break;
             }
+            case CSSSelector::PseudoNthChild:
+                return nthIndexMatches(siblingIndex(e, false, false), sel->nthA(), sel->nthB());
+            case CSSSelector::PseudoNthOfType:
+                return nthIndexMatches(siblingIndex(e, true, false), sel->nthA(), sel->nthB());
+            case CSSSelector::PseudoNthLastChild:
+                return nthIndexMatches(siblingIndex(e, false, true), sel->nthA(), sel->nthB());
+            case CSSSelector::PseudoNthLastOfType:
+                return nthIndexMatches(siblingIndex(e, true, true), sel->nthA(), sel->nthB());
+            case CSSSelector::PseudoOnlyChild:
+                return siblingCount(e, false) == 1;
+            case CSSSelector::PseudoOnlyOfType:
+                return siblingCount(e, true) == 1;
             case CSSSelector::PseudoFirstOfType: {
                 // first-of-type matches the first element of its type!
                 if (e->parentNode() && e->parentNode()->isElementNode()) {

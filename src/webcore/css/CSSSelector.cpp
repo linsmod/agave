@@ -24,6 +24,9 @@
 #include "config.h"
 #include "CSSSelector.h"
 
+#include <stdlib.h>
+#include <string>
+
 namespace WebCore {
 
 void CSSSelector::print()
@@ -63,6 +66,104 @@ unsigned int CSSSelector::specificity()
     return s & 0xffffff;
 }
 
+/* ---- structural pseudo-classes (Selectors 3) ---------------------------
+ *
+ * The 2008 grammar has no production for a numeric pseudo-class argument, so
+ * CSSParser::rewriteNthSelectors() rewrites `:nth-child(an+b)` into the ident
+ * `:-agb-nth-c-<hex an+b>` (likewise -t / -lc / -lt) and
+ * `:only-child`/`:only-of-type` into `:-agb-only-child`/`:-agb-only-of-type`.
+ * Here the hex is decoded back into (a, b) so the matcher can compare sibling
+ * positions. */
+static int nthHexValue(UChar c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* an+b / odd / even, after whitespace is removed and lower-cased. */
+static bool parseNthExpression(const char* text, int& a, int& b)
+{
+    std::string s;
+
+    for (const char* p = text; *p; ++p) {
+        char c = *p;
+
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            continue;
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        s += c;
+    }
+
+    if (s == "odd")  { a = 2; b = 1; return true; }
+    if (s == "even") { a = 2; b = 0; return true; }
+
+    size_t nPos = s.find('n');
+
+    if (nPos == std::string::npos) {
+        char* end = 0;
+        long value = strtol(s.c_str(), &end, 10);
+
+        if (!end || *end || end == s.c_str())
+            return false;
+        a = 0;
+        b = (int)value;
+        return true;
+    }
+
+    std::string aPart = s.substr(0, nPos);
+    std::string bPart = s.substr(nPos + 1);
+    int aValue;
+
+    if (aPart.empty() || aPart == "+") {
+        aValue = 1;
+    } else if (aPart == "-") {
+        aValue = -1;
+    } else {
+        char* end = 0;
+        long value = strtol(aPart.c_str(), &end, 10);
+
+        if (!end || *end || end == aPart.c_str())
+            return false;
+        aValue = (int)value;
+    }
+
+    int bValue = 0;
+
+    if (!bPart.empty()) {
+        char* end = 0;
+        long value = strtol(bPart.c_str(), &end, 10);
+
+        if (!end || *end || end == bPart.c_str())
+            return false;
+        bValue = (int)value;
+    }
+
+    a = aValue;
+    b = bValue;
+    return true;
+}
+
+static bool decodeNthArgument(const String& value, unsigned start, int& a, int& b)
+{
+    if (start >= value.length() || ((value.length() - start) & 1))
+        return false;
+
+    std::string text;
+
+    for (unsigned i = start; i + 1 < value.length(); i += 2) {
+        int high = nthHexValue(value[i]);
+        int low = nthHexValue(value[i + 1]);
+
+        if (high < 0 || low < 0)
+            return false;
+        text += (char)((high << 4) | low);
+    }
+
+    return parseNthExpression(text.c_str(), a, b);
+}
 void CSSSelector::extractPseudoType() const
 {
     if (m_match != PseudoClass && m_match != PseudoElement)
@@ -106,6 +207,33 @@ void CSSSelector::extractPseudoType() const
     bool compat = false; // single colon compatbility mode
 
     m_pseudoType = PseudoUnknown;
+
+    /* Rewritten structural pseudo-classes (see rewriteNthSelectors()). */
+    if (m_value.length() > 8 && m_value[0] == '-' && m_value[1] == 'a'
+        && m_value[2] == 'g' && m_value[3] == 'b' && m_value[4] == '-') {
+        const String& rewritten = m_value;
+
+        if (rewritten == "-agb-only-child") {
+            m_pseudoType = PseudoOnlyChild;
+        } else if (rewritten == "-agb-only-of-type") {
+            m_pseudoType = PseudoOnlyOfType;
+        } else {
+            static const struct { const char* prefix; unsigned length; PseudoType type; } kinds[] = {
+                { "-agb-nth-lc-", 12, PseudoNthLastChild },
+                { "-agb-nth-lt-", 12, PseudoNthLastOfType },
+                { "-agb-nth-c-", 11, PseudoNthChild },
+                { "-agb-nth-t-", 11, PseudoNthOfType }
+            };
+
+            for (unsigned k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+                if (rewritten.startsWith(String(kinds[k].prefix))) {
+                    if (decodeNthArgument(rewritten, kinds[k].length, m_nthA, m_nthB))
+                        m_pseudoType = kinds[k].type;
+                    break;
+                }
+            }
+        }
+    }
     if (m_value == active)
         m_pseudoType = PseudoActive;
     else if (m_value == after) {
@@ -217,6 +345,36 @@ bool CSSSelector::operator==(const CSSSelector& other)
     return true;
 }
 
+/* an+b back to CSS text ("odd"/"even"/"2n+1"/"3"), used by selectorText() so
+ * CSSOM shows the selector the author wrote, not the rewritten ident. */
+static String nthExpressionText(int a, int b)
+{
+    if (a == 0)
+        return String::number(b);
+    if (a == 2 && b == 1)
+        return "odd";
+    if (a == 2 && b == 0)
+        return "even";
+
+    String text;
+
+    if (a == 1)
+        text = "";
+    else if (a == -1)
+        text = "-";
+    else
+        text = String::number(a);
+
+    text += "n";
+
+    if (b != 0) {
+        text += b > 0 ? "+" : "";
+        text += String::number(b);
+    }
+
+    return text;
+}
+
 String CSSSelector::selectorText() const
 {
     String str = "";
@@ -239,15 +397,35 @@ String CSSSelector::selectorText() const
             str += ".";
             str += cs->m_value;
         } else if (cs->m_match == CSSSelector::PseudoClass) {
-            str += ":";
-            str += cs->m_value;
-            if (cs->pseudoType() == PseudoNot) {
-                if (CSSSelector* subSel = cs->m_simpleSelector)
-                    str += subSel->selectorText();
+            CSSSelector::PseudoType type = cs->pseudoType();
+
+            if (type == CSSSelector::PseudoNthChild || type == CSSSelector::PseudoNthOfType
+                || type == CSSSelector::PseudoNthLastChild || type == CSSSelector::PseudoNthLastOfType) {
+                const char* name = type == CSSSelector::PseudoNthChild ? "nth-child"
+                                 : type == CSSSelector::PseudoNthOfType ? "nth-of-type"
+                                 : type == CSSSelector::PseudoNthLastChild ? "nth-last-child"
+                                 : "nth-last-of-type";
+
+                str += ":";
+                str += name;
+                str += "(";
+                str += nthExpressionText(cs->nthA(), cs->nthB());
                 str += ")";
-            } else if (cs->pseudoType() == PseudoLang) {
-                str += cs->m_argument;
-                str += ")";
+            } else if (type == CSSSelector::PseudoOnlyChild) {
+                str += ":only-child";
+            } else if (type == CSSSelector::PseudoOnlyOfType) {
+                str += ":only-of-type";
+            } else {
+                str += ":";
+                str += cs->m_value;
+                if (type == CSSSelector::PseudoNot) {
+                    if (CSSSelector* subSel = cs->m_simpleSelector)
+                        str += subSel->selectorText();
+                    str += ")";
+                } else if (type == CSSSelector::PseudoLang) {
+                    str += cs->m_argument;
+                    str += ")";
+                }
             }
         } else if (cs->m_match == CSSSelector::PseudoElement) {
             str += "::";
