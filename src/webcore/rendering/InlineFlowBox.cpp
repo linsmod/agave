@@ -18,6 +18,7 @@
  */
 
 #include "config.h"
+#include <math.h>
 #include "InlineFlowBox.h"
 
 #include "CachedImage.h"
@@ -300,7 +301,8 @@ int InlineFlowBox::placeBoxesHorizontally(int x, int& leftPosition, int& rightPo
             
             // If letter-spacing is negative, we should factor that into right overflow. (Even in RTL, letter-spacing is
             // applied to the right, so this is not an issue with left overflow.
-            int letterSpacing = min(0, (int)rt->style(m_firstLine)->font().letterSpacing());
+            float letterSpacingValue = rt->style(m_firstLine)->font().letterSpacing();
+            int letterSpacing = letterSpacingValue < 0 ? (int)floorf(letterSpacingValue) : 0;
             
             int leftGlyphOverflow = -strokeOverflow;
             int rightGlyphOverflow = strokeOverflow - letterSpacing;

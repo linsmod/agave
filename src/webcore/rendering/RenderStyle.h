@@ -1506,7 +1506,7 @@ public:
     int textDecorationsInEffect() const { return inherited_flags._text_decorations; }
     int textDecoration() const { return visual->textDecoration; }
     int wordSpacing() const { return inherited->font.wordSpacing(); }
-    int letterSpacing() const { return inherited->font.letterSpacing(); }
+    float letterSpacing() const { return inherited->font.letterSpacing(); }
 
     float zoom() const { return visual->m_zoom; }
     float effectiveZoom() const { return inherited->m_effectiveZoom; }
@@ -1804,7 +1804,7 @@ void setMinWidthIsAuto(bool v) { SET_VAR(box,minWidthAuto,v) }
     void setWhiteSpace(EWhiteSpace v) { inherited_flags._white_space = v; }
 
     void setWordSpacing(int v) { inherited.access()->font.setWordSpacing(v); }
-    void setLetterSpacing(int v) { inherited.access()->font.setLetterSpacing(v); }
+    void setLetterSpacing(float v) { inherited.access()->font.setLetterSpacing(v); }
 
     void clearBackgroundLayers() { background.access()->m_background = BackgroundLayer(); }
     void inheritBackgroundLayers(const BackgroundLayer& parent) { background.access()->m_background = parent; }

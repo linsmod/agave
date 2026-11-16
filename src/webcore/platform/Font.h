@@ -69,7 +69,7 @@ private:
 class Font {
 public:
     Font();
-    Font(const FontDescription&, short letterSpacing, short wordSpacing);
+    Font(const FontDescription&, float letterSpacing, short wordSpacing);
     Font(const FontPlatformData&, bool isPrinting); // This constructor is only used if the platform wants to start with a native font.
     ~Font();
     
@@ -101,9 +101,9 @@ public:
     bool isSmallCaps() const { return m_fontDescription.smallCaps(); }
 
     short wordSpacing() const { return m_wordSpacing; }
-    short letterSpacing() const { return m_letterSpacing; }
+    float letterSpacing() const { return m_letterSpacing; }
     void setWordSpacing(short s) { m_wordSpacing = s; }
-    void setLetterSpacing(short s) { m_letterSpacing = s; }
+    void setLetterSpacing(float s) { m_letterSpacing = s; }
 
     bool isFixedPitch() const;
     bool isPrinterFont() const { return m_fontDescription.usePrinterFont(); }
@@ -166,7 +166,7 @@ private:
     mutable RefPtr<FontFallbackList> m_fontList;
     mutable HashMap<int, GlyphPageTreeNode*> m_pages;
     mutable GlyphPageTreeNode* m_pageZero;
-    short m_letterSpacing;
+    float m_letterSpacing;
     short m_wordSpacing;
     bool m_isPlatformFont;
 };

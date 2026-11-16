@@ -3098,18 +3098,18 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
         }
         
         int width = 0;
+        float letterWidth = 0;
         if (primitiveValue && primitiveValue->getIdent() == CSS_VAL_NORMAL){
             width = 0;
         } else {
             if(!primitiveValue) return;
-            /* letter-spacing is stored as whole pixels, so the old truncating
-             * conversion turned every |value| < 1px into `normal` (e.g. a 44px
-             * heading's -.02em = -0.88px). Round to the nearest pixel instead:
-             * still not Chrome's sub-pixel value, but a real (and correctly
-             * signed) spacing rather than none. */
-            if (id == CSS_PROP_LETTER_SPACING || id == CSS_PROP_WORD_SPACING) {
-                double precise = zoomFactor * primitiveValue->computeLengthDouble(style);
-                width = (int)(precise < 0 ? precise - 0.5 : precise + 0.5);
+            /* letter-spacing keeps its sub-pixel value (Chrome reports -0.88px
+             * for a 44px heading's -.02em); Font stores it as a float and the
+             * run-width accumulation is already float. word-spacing stays the
+             * integer it always was. */
+            if (id == CSS_PROP_LETTER_SPACING) {
+                letterWidth = (float)(zoomFactor * primitiveValue->computeLengthDouble(style));
+                width = (int)(letterWidth < 0 ? letterWidth - 0.5f : letterWidth + 0.5f);
             } else {
                 width = primitiveValue->computeLengthInt(style, zoomFactor);
             }
@@ -3117,7 +3117,7 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
         switch(id)
         {
         case CSS_PROP_LETTER_SPACING:
-            style->setLetterSpacing(width);
+            style->setLetterSpacing(letterWidth);
             break;
         case CSS_PROP_WORD_SPACING:
             style->setWordSpacing(width);

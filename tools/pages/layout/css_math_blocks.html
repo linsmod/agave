@@ -12,6 +12,9 @@
   #vminbox { width: min(24vmin, 200px); height: 10px; }
   #padbox { padding: clamp(20px, 15vh, 150px) 24px 48px; }
   #row { display: flex; gap: 8px; }
+  /* Sub-pixel letter-spacing: a 44px heading with -.02em is -0.88px in
+   * Chrome; it used to truncate to 0 and report `normal`. */
+  #ls { display: block; width: 100px; height: 10px; font-size: 44px; letter-spacing: -.02em; }
   #row > span { width: min(50px, 10vw); height: 8px; }
 </style></head>
 <body>
@@ -26,5 +29,6 @@
 </section>
 <header data-case="header-block" data-props="display" style="height:4px"></header>
 <footer data-case="footer-block" data-props="display" style="height:4px"></footer>
+<div id="ls" data-case="letter-spacing-subpixel" data-props="letter-spacing"></div>
 <div style="height:600px"></div>
 </body></html>
