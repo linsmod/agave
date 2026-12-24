@@ -1136,7 +1136,7 @@ enum EDisplay {
     TABLE, INLINE_TABLE, TABLE_ROW_GROUP,
     TABLE_HEADER_GROUP, TABLE_FOOTER_GROUP, TABLE_ROW,
     TABLE_COLUMN_GROUP, TABLE_COLUMN, TABLE_CELL,
-    TABLE_CAPTION, BOX, INLINE_BOX, NONE
+    TABLE_CAPTION, BOX, INLINE_BOX, NONE, GRID
 };
 
 class RenderStyle {
@@ -1286,6 +1286,13 @@ protected:
     Length m_rowGap;
     Length m_columnGap;
     float m_aspectRatio;
+
+    /* Grid track templates, kept as the authored text (fr units, repeat(),
+     * minmax() are interpreted by RenderGrid at layout time). */
+    String m_gridTemplateColumns;
+    String m_gridTemplateRows;
+    String m_gridAutoRows;
+    String m_gridAutoColumns;
 
     /* Modern flex: shrink factor, basis (Auto = use width), and the
      * align-content distribution across wrapped lines. */
@@ -1987,6 +1994,19 @@ void setMinWidthIsAuto(bool v) { SET_VAR(box,minWidthAuto,v) }
     Length flexColumnGap() const { return m_columnGap; }
     void setFlexRowGap(const Length& v) { m_rowGap = v; }
     void setFlexColumnGap(const Length& v) { m_columnGap = v; }
+
+    String gridTemplateColumns() const { return m_gridTemplateColumns; }
+    String gridTemplateRows() const { return m_gridTemplateRows; }
+    String gridAutoRows() const { return m_gridAutoRows; }
+    String gridAutoColumns() const { return m_gridAutoColumns; }
+    void setGridTemplateColumns(const String& v) { m_gridTemplateColumns = v; }
+    void setGridTemplateRows(const String& v) { m_gridTemplateRows = v; }
+    void setGridAutoRows(const String& v) { m_gridAutoRows = v; }
+    void setGridAutoColumns(const String& v) { m_gridAutoColumns = v; }
+    static String initialGridTemplateColumns() { return String(); }
+    static String initialGridTemplateRows() { return String(); }
+    static String initialGridAutoRows() { return String(); }
+    static String initialGridAutoColumns() { return String(); }
 
     /* 0 means 'auto' (no ratio). */
     float aspectRatio() const { return m_aspectRatio; }

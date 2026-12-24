@@ -339,6 +339,14 @@ struct AgaveWebView {
      * resize + tab switch). While it is 0 the window paints white and waits
      * for the first real frame. */
     int                mirrorValid;
+    /* Repaint generation. agwOnInvalidate() bumps invalidateSeq whenever the
+     * engine invalidates pixels; the loop only copies the frame buffer into
+     * the window mirror (and invalidates the window) when the generation it
+     * painted differs from the last one it published. Copying 1875x950x4 bytes
+     * and invalidating the window every 6ms loop iteration burned ~70% of a
+     * core even on a completely idle page. */
+    unsigned           invalidateSeq;
+    unsigned           presentedSeq;
     /* Pixel extent of the mirror content that is actually filled: the local
      * backend covers the whole surface, the process backend covers only what
      * the renderer has published (its canvas can still be the old, smaller
@@ -742,8 +750,11 @@ static void agwOnInvalidate(MaCrossView* view, const MC_RECT* rect)
 
     (void)rect;
 
-    if (item && item->hwnd)
-        PostMessageA(item->hwnd, AGW_MSG_REPAINT, 0, 0);
+    if (item) {
+        item->invalidateSeq++;
+        if (item->hwnd)
+            PostMessageA(item->hwnd, AGW_MSG_REPAINT, 0, 0);
+    }
 }
 
 /* window.agavePostMessage(): the engine does not say which view produced the
@@ -886,8 +897,11 @@ static void agwOnUpdateNow(MaCrossView* view)
 {
     AgaveWebView* item = agwByView(view);
 
-    if (item && item->hwnd)
-        PostMessageA(item->hwnd, AGW_MSG_REPAINT, 0, 0);
+    if (item) {
+        item->invalidateSeq++;
+        if (item->hwnd)
+            PostMessageA(item->hwnd, AGW_MSG_REPAINT, 0, 0);
+    }
 }
 
 static void agwOnTitle(MaCrossView* view, const char* title)
@@ -2621,6 +2635,8 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
 
             for (i = 0; i < count; ++i) {
                 AgaveWebView* item = batch[i];
+                unsigned invalidateBefore = item->invalidateSeq;
+                int forcedFullPaint = 0;
 
                 if (!item->destroyed) {
                     unsigned long began = GetTickCount();
@@ -2662,6 +2678,7 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                             full.h = item->height;
                             item->backend->update(item->backendView, &full);
                             item->forceFullPaint = 0;
+                            forcedFullPaint = 1;
                         } else {
                             item->backend->update(item->backendView, NULL);
                         }
@@ -2679,13 +2696,17 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                         total += GetTickCount() - began;
                         ++frames;
 
-                        if (frames % 100 == 0)
+                        if (frames % 100 == 0) {
                             fprintf(stderr, "[loop] frames=%d update=%u ms (avg %u ms)\n",
                                     frames, (unsigned)total, (unsigned)(total / frames));
+                            fflush(stderr);
+                        }
 
-                        if ((item->painted + item->skippedPaints) % 20 == 0)
+                        if ((item->painted + item->skippedPaints) % 20 == 0) {
                             fprintf(stderr, "[loop] view=%p paints=%lu skips=%lu\n",
                                     (void*)item, item->painted, item->skippedPaints);
+                            fflush(stderr);
+                        }
                     }
                 }
 
@@ -2706,7 +2727,10 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                      * local backend has none and painted into item->bits. */
                     if (agwCopyRemoteFrame(item)) {
                         /* copied + acked + invalidated inside */
-                    } else if (!item->backend->frame) {
+                    } else if (!item->backend->frame
+                               && (forcedFullPaint || hadWantedFrame
+                                   || invalidateBefore != item->presentedSeq
+                                   || !item->mirrorValid)) {
                         int copied = 0;
 
                         agwLock();
@@ -2718,6 +2742,7 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                             item->mirrorValid = 1;
                             item->mirrorW = item->width;
                             item->mirrorH = item->height;
+                            item->presentedSeq = invalidateBefore;
                             copied = 1;
                         }
                         agwUnlock();

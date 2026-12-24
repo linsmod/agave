@@ -1202,7 +1202,7 @@ void CSSStyleSelector::adjustRenderStyle(RenderStyle* style, Element *e)
         // position or float an inline, compact, or run-in.  Cache the original display, since it
         // may be needed for positioned elements that have to compute their static normal flow
         // positions.  We also force inline-level roots to be block-level.
-        if (style->display() != BLOCK && style->display() != TABLE && style->display() != BOX &&
+        if (style->display() != BLOCK && style->display() != TABLE && style->display() != BOX && style->display() != GRID &&
             (style->position() == AbsolutePosition || style->position() == FixedPosition || style->floating() != FNONE ||
              (e && e->document()->documentElement() == e))) {
             if (style->display() == INLINE_TABLE)
@@ -1231,7 +1231,7 @@ void CSSStyleSelector::adjustRenderStyle(RenderStyle* style, Element *e)
         // stays inline-level and -webkit-box-align:stretch never widens it.
         if (e && parentStyle &&
             style->position() != AbsolutePosition && style->position() != FixedPosition &&
-            (parentStyle->display() == BOX || parentStyle->display() == INLINE_BOX)) {
+            (parentStyle->display() == BOX || parentStyle->display() == INLINE_BOX || parentStyle->display() == GRID)) {
             EDisplay display = style->display();
             if (display == INLINE || display == INLINE_BLOCK)
                 style->setDisplay(BLOCK);
@@ -2400,6 +2400,8 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
         EDisplay d;
         if (id == CSS_VAL_NONE)
             d = NONE;
+        else if (id == CSS_VAL_GRID)
+            d = GRID;
         else
             d = EDisplay(primitiveValue->getIdent() - CSS_VAL_INLINE);
 
@@ -4442,6 +4444,26 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
             style->setFlexShrink(RenderStyle::initialFlexShrink());
             style->setFlexBasis(RenderStyle::initialFlexBasis());
         }
+        return;
+    case CSS_PROP_GRID_TEMPLATE_COLUMNS:
+        HANDLE_INHERIT_AND_INITIAL(gridTemplateColumns, GridTemplateColumns)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridTemplateColumns(primitiveValue->getStringValue());
+        return;
+    case CSS_PROP_GRID_TEMPLATE_ROWS:
+        HANDLE_INHERIT_AND_INITIAL(gridTemplateRows, GridTemplateRows)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridTemplateRows(primitiveValue->getStringValue());
+        return;
+    case CSS_PROP_GRID_AUTO_ROWS:
+        HANDLE_INHERIT_AND_INITIAL(gridAutoRows, GridAutoRows)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridAutoRows(primitiveValue->getStringValue());
+        return;
+    case CSS_PROP_GRID_AUTO_COLUMNS:
+        HANDLE_INHERIT_AND_INITIAL(gridAutoColumns, GridAutoColumns)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridAutoColumns(primitiveValue->getStringValue());
         return;
     case CSS_PROP_ROW_GAP:
         HANDLE_INHERIT_AND_INITIAL(flexRowGap, FlexRowGap)

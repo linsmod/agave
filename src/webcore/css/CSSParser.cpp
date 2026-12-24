@@ -3512,6 +3512,17 @@ bool CSSParser::parseValue(CSSMutableStyleDeclaration *declaration, int _id, con
             return true;
         }
 
+        /* Grid tracks need a richer value grammar than CSSValue supports
+         * (`fr`, repeat(), minmax(), auto-fill). Keep the expanded text and
+         * let RenderGrid interpret it at layout time. */
+        if (_id == CSS_PROP_GRID_TEMPLATE_COLUMNS || _id == CSS_PROP_GRID_TEMPLATE_ROWS
+            || _id == CSS_PROP_GRID_AUTO_ROWS || _id == CSS_PROP_GRID_AUTO_COLUMNS) {
+            addProperty(_id, new CSSPrimitiveValue(text, CSSPrimitiveValue::CSS_STRING), _important);
+            declaration->addParsedProperties(parsedProperties, numParsedProperties);
+            clearProperties();
+            return true;
+        }
+
         setupParser("@-webkit-value{", text, "} ");
     }
 
@@ -3856,9 +3867,7 @@ static int modernKeywordID(int propId, const Value* value)
     case CSS_PROP_DISPLAY:
         if (word == "flex") return CSS_VAL__WEBKIT_BOX;
         if (word == "inline-flex") return CSS_VAL__WEBKIT_INLINE_BOX;
-        /* Grid is not implemented: the container degrades to a block so the
-         * declaration is not dropped (children stack instead of vanishing). */
-        if (word == "grid") return CSS_VAL_BLOCK;
+        if (word == "grid") return CSS_VAL_GRID;
         if (word == "inline-grid") return CSS_VAL_INLINE_BLOCK;
         break;
     case CSS_PROP__WEBKIT_BOX_ORIENT:   /* flex-direction */
@@ -4084,6 +4093,18 @@ bool CSSParser::parseValue(int propId, bool important)
 {
     if (!valueList)
         return false;
+
+    /* Grid track templates: preserve the authored text (fr / repeat / minmax
+     * are interpreted by RenderGrid). The value grammar accepts the tokens and
+     * valueText() re-serialises them with spaces and commas intact. */
+    if (propId == CSS_PROP_GRID_TEMPLATE_COLUMNS || propId == CSS_PROP_GRID_TEMPLATE_ROWS
+        || propId == CSS_PROP_GRID_AUTO_ROWS || propId == CSS_PROP_GRID_AUTO_COLUMNS) {
+        String raw = valueText(valueList);
+        if (raw.isEmpty())
+            return false;
+        addProperty(propId, new CSSPrimitiveValue(raw, CSSPrimitiveValue::CSS_STRING), important);
+        return true;
+    }
 
     stripAlignmentOverflowKeywords(valueList, propId);
 
@@ -4341,7 +4362,7 @@ bool CSSParser::parseValue(int propId, bool important)
         // inline | block | list-item | run-in | inline-block | table |
         // inline-table | table-row-group | table-header-group | table-footer-group | table-row |
         // table-column-group | table-column | table-cell | table-caption | box | inline-box | none | inherit
-        if ((id >= CSS_VAL_INLINE && id <= CSS_VAL__WEBKIT_INLINE_BOX) || id == CSS_VAL_NONE)
+        if ((id >= CSS_VAL_INLINE && id <= CSS_VAL__WEBKIT_INLINE_BOX) || id == CSS_VAL_NONE || id == CSS_VAL_GRID)
             valid_primitive = true;
         break;
 
@@ -5257,6 +5278,11 @@ bool CSSParser::parseValue(int propId, bool important)
     {
         const int properties[4] = { CSS_PROP_PADDING_TOP, CSS_PROP_PADDING_RIGHT,
                                     CSS_PROP_PADDING_BOTTOM, CSS_PROP_PADDING_LEFT };
+        return parse4Values(propId, properties, important);
+    }
+    case CSS_PROP_INSET: {
+        const int properties[4] = { CSS_PROP_TOP, CSS_PROP_RIGHT,
+                                    CSS_PROP_BOTTOM, CSS_PROP_LEFT };
         return parse4Values(propId, properties, important);
     }
     case CSS_PROP_FONT:

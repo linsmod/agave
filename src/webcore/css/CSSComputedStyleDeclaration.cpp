@@ -1231,6 +1231,8 @@ PassRefPtr<CSSValue> CSSComputedStyleDeclaration::getPropertyCSSValue(int proper
                     return new CSSPrimitiveValue(CSS_VAL__WEBKIT_BOX);
                 case INLINE_BOX:
                     return new CSSPrimitiveValue(CSS_VAL__WEBKIT_INLINE_BOX);
+                case GRID:
+                    return new CSSPrimitiveValue(CSS_VAL_GRID);
                 case NONE:
                     return new CSSPrimitiveValue(CSS_VAL_NONE);
             }

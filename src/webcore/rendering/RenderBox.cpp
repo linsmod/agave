@@ -70,6 +70,7 @@ RenderBox::RenderBox(Node* node)
     , m_maxPrefWidth(-1)
     , m_layer(0)
     , m_inlineBoxWrapper(0)
+    , m_gridHeightOverride(-1)
 {
 }
 
@@ -1400,6 +1401,12 @@ void RenderBox::calcWidth()
         return;
     }
 
+    /* Grid item stretched to its column width. */
+    if (hasOverrideSize() && parent()->isGrid() && parent()->isFlexingChildren()) {
+        m_width = overrideSize();
+        return;
+    }
+
     bool inVerticalBox = parent()->isFlexibleBox() && (parent()->style()->boxOrient() == VERTICAL);
     bool stretching = (parent()->style()->boxAlign() == BSTRETCH);
     bool treatAsReplaced = isReplaced() && !isInlineBlockOrInlineTable() && (!inVerticalBox || !stretching);
@@ -1590,6 +1597,11 @@ void RenderBox::calcHeight()
         if (hasOverrideSize() && parent()->isFlexibleBox() && parent()->style()->boxOrient() == VERTICAL
                 && parent()->isFlexingChildren())
             h = Length(overrideSize() - borderTop() - borderBottom() - paddingTop() - paddingBottom(), Fixed);
+        else if (m_gridHeightOverride >= 0 && parent()->isGrid() && parent()->isFlexingChildren()
+                 && style()->height().isAuto()) {
+            h = Length(max(0, m_gridHeightOverride - borderTop() - borderBottom() - paddingTop() - paddingBottom()), Fixed);
+            checkMinMaxHeight = false;
+        }
         else if (treatAsReplaced)
             h = Length(calcReplacedHeight(), Fixed);
         else {

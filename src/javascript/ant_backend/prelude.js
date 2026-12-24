@@ -1201,7 +1201,12 @@
       add: function (t) { __agbClassOp(el, 'add', t); },
       remove: function (t) { __agbClassOp(el, 'remove', t); },
       contains: function (t) { return !!__agbClassOp(el, 'contains', t); },
-      toggle: function (t) { return !!__agbClassOp(el, 'toggle', t); },
+      toggle: function (t, force) {
+        if (arguments.length < 2 || force === undefined)
+          return !!__agbClassOp(el, 'toggle', t);
+        __agbClassOp(el, force ? 'add' : 'remove', t);
+        return !!force;
+      },
       replace: function (a, b) {
         if (!__agbClassOp(el, 'contains', a)) return false;
         __agbClassOp(el, 'remove', a);

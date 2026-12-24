@@ -50,6 +50,11 @@ public:
     virtual int overrideHeight() const;
     virtual void setOverrideSize(int);
 
+    /* Row height imposed on a grid item by RenderGrid (border-box height).
+     * Separate from overrideSize(), which grid uses for the column width. */
+    virtual void setGridHeightOverride(int h) { m_gridHeightOverride = h; }
+    virtual int gridHeightOverride() const { return m_gridHeightOverride; }
+
     virtual bool absolutePosition(int& x, int& y, bool fixed = false) const;
 
     virtual int xPos() const { return m_x; }
@@ -219,6 +224,9 @@ protected:
 
     // For inline replaced elements, the inline box that owns us.
     InlineBox* m_inlineBoxWrapper;
+
+    // Grid row height override (-1 when none); see setGridHeightOverride().
+    int m_gridHeightOverride;
 };
 
 } // namespace WebCore

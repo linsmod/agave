@@ -50,6 +50,7 @@
 #include "RenderBox.h"
 #include "RenderCounter.h"
 #include "RenderFlexibleBox.h"
+#include "RenderGrid.h"
 #include "RenderImage.h"
 #include "RenderInline.h"
 #include "RenderListItem.h"
@@ -156,6 +157,9 @@ RenderObject* RenderObject::createObject(Node* node, RenderStyle* style)
         case BOX:
         case INLINE_BOX:
             o = new (arena) RenderFlexibleBox(node);
+            break;
+        case GRID:
+            o = new (arena) RenderGrid(node);
             break;
     }
 

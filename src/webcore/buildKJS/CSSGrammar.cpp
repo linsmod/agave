@@ -216,7 +216,12 @@ int getPropertyID(const char* tagStr, int len)
             { "flex-shrink", CSS_PROP_FLEX_SHRINK },
             { "flex-basis", CSS_PROP_FLEX_BASIS },
             { "align-content", CSS_PROP_ALIGN_CONTENT },
-            { "scrollbar-width", CSS_PROP_SCROLLBAR_WIDTH }
+            { "scrollbar-width", CSS_PROP_SCROLLBAR_WIDTH },
+            { "inset", CSS_PROP_INSET },
+            { "grid-template-columns", CSS_PROP_GRID_TEMPLATE_COLUMNS },
+            { "grid-template-rows", CSS_PROP_GRID_TEMPLATE_ROWS },
+            { "grid-auto-rows", CSS_PROP_GRID_AUTO_ROWS },
+            { "grid-auto-columns", CSS_PROP_GRID_AUTO_COLUMNS }
         };
 
         for (size_t i = 0; i < sizeof(extraProps) / sizeof(extraProps[0]); ++i) {

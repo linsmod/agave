@@ -529,4 +529,5 @@ WebCore::String getValueName(unsigned short id);
 #define CSS_VAL_RL 520
 #define CSS_VAL_TB 521
 #define CSS_VAL_TOTAL 522
+#define CSS_VAL_GRID 5000
 #endif

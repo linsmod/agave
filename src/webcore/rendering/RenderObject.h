@@ -544,6 +544,8 @@ public:
     virtual int overrideWidth() const { return 0; }
     virtual int overrideHeight() const { return 0; }
     virtual void setOverrideSize(int /*overrideSize*/) { }
+    virtual void setGridHeightOverride(int /*h*/) { }
+    virtual int gridHeightOverride() const { return -1; }
 
     // relative to parent node
     virtual void setPos(int /*xPos*/, int /*yPos*/) { }
@@ -819,6 +821,7 @@ public:
 
     // Virtual function helpers for CSS3 Flexible Box Layout
     virtual bool isFlexibleBox() const { return false; }
+    virtual bool isGrid() const { return false; }
     virtual bool isFlexingChildren() const { return false; }
     virtual bool isStretchingChildren() const { return false; }
 

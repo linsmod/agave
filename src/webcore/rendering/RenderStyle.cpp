@@ -862,6 +862,10 @@ RenderStyle::RenderStyle()
     , inherited(defaultStyle->inherited)
     , m_rowGap(RenderStyle::initialFlexRowGap())
     , m_columnGap(RenderStyle::initialFlexColumnGap())
+    , m_gridTemplateColumns(RenderStyle::initialGridTemplateColumns())
+    , m_gridTemplateRows(RenderStyle::initialGridTemplateRows())
+    , m_gridAutoRows(RenderStyle::initialGridAutoRows())
+    , m_gridAutoColumns(RenderStyle::initialGridAutoColumns())
     , m_aspectRatio(0.0f)
     , m_flexShrink(1.0f)
     , m_flexBasis(Length(Auto))
@@ -919,6 +923,10 @@ RenderStyle::RenderStyle(const RenderStyle& o)
     , m_rowGap(o.m_rowGap)
     , m_columnGap(o.m_columnGap)
     , m_aspectRatio(o.m_aspectRatio)
+    , m_gridTemplateColumns(o.m_gridTemplateColumns)
+    , m_gridTemplateRows(o.m_gridTemplateRows)
+    , m_gridAutoRows(o.m_gridAutoRows)
+    , m_gridAutoColumns(o.m_gridAutoColumns)
     , m_flexShrink(o.m_flexShrink)
     , m_flexBasis(o.m_flexBasis)
     , m_alignContent(o.m_alignContent)
@@ -971,6 +979,10 @@ bool RenderStyle::operator==(const RenderStyle& o) const
             m_customProperties == o.m_customProperties &&
             m_rowGap == o.m_rowGap &&
             m_columnGap == o.m_columnGap &&
+            m_gridTemplateColumns == o.m_gridTemplateColumns &&
+            m_gridTemplateRows == o.m_gridTemplateRows &&
+            m_gridAutoRows == o.m_gridAutoRows &&
+            m_gridAutoColumns == o.m_gridAutoColumns &&
             m_aspectRatio == o.m_aspectRatio &&
             m_flexShrink == o.m_flexShrink &&
             m_flexBasis == o.m_flexBasis &&

@@ -1159,6 +1159,11 @@ static const char * const propertyList[] = {
 "kerning", 
 "text-anchor", 
 "writing-mode", 
+"inset",
+"grid-template-columns",
+"grid-template-rows",
+"grid-auto-rows",
+"grid-auto-columns",
     0
 };
 const char* getPropertyName(CSSPropertyID id)

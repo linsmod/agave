@@ -257,9 +257,14 @@ enum CSSPropertyID {
     CSS_PROP_KERNING = 250,
     CSS_PROP_TEXT_ANCHOR = 251,
     CSS_PROP_WRITING_MODE = 252,
+    CSS_PROP_INSET = 253,
+    CSS_PROP_GRID_TEMPLATE_COLUMNS = 254,
+    CSS_PROP_GRID_TEMPLATE_ROWS = 255,
+    CSS_PROP_GRID_AUTO_ROWS = 256,
+    CSS_PROP_GRID_AUTO_COLUMNS = 257,
 };
 
-const int numCSSProperties = 253;
+const int numCSSProperties = 258;
 const size_t maxCSSPropertyNameLength = 43;
 
 const char* getPropertyName(CSSPropertyID);

@@ -50,10 +50,56 @@
 #include "Page.h"
 #include "Settings.h"
 #include "Text.h"
+#if ENABLE(SVG)
+#include "SVGNames.h"
+#endif
 
 namespace WebCore {
 
 using namespace HTMLNames;
+
+#if ENABLE(SVG)
+/* The HTML tokenizer lowercases attribute names, but SVG's DOM attribute
+ * table is case-sensitive. Restore the mixed-case spellings HTML parsing is
+ * required to adjust when entering foreign (SVG) content. */
+static const char* svgAttributeName(const AtomicString& name)
+{
+    static const struct {
+        const char* html;
+        const char* svg;
+    } names[] = {
+        { "viewbox", "viewBox" },
+        { "preserveaspectratio", "preserveAspectRatio" },
+        { "gradientunits", "gradientUnits" },
+        { "gradienttransform", "gradientTransform" },
+        { "patternunits", "patternUnits" },
+        { "patterncontentunits", "patternContentUnits" },
+        { "patterntransform", "patternTransform" },
+        { "clippathunits", "clipPathUnits" },
+        { "maskunits", "maskUnits" },
+        { "markerwidth", "markerWidth" },
+        { "markerheight", "markerHeight" },
+        { "markerunits", "markerUnits" },
+        { "refx", "refX" },
+        { "refy", "refY" },
+        { "spreadmethod", "spreadMethod" },
+        { "stddeviation", "stdDeviation" },
+        { "startoffset", "startOffset" },
+        { "textlength", "textLength" },
+        { "lengthadjust", "lengthAdjust" },
+        { "baseprofile", "baseProfile" },
+        { "contentscripttype", "contentScriptType" },
+        { "contentstyletype", "contentStyleType" },
+        { "zoomandpan", "zoomAndPan" }
+    };
+
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        if (name == names[i].html)
+            return names[i].svg;
+
+    return 0;
+}
+#endif
 
 static const unsigned cMaxRedundantTagDepth = 20;
 static const unsigned cResidualStyleMaxDepth = 200;
@@ -248,6 +294,29 @@ PassRefPtr<Node> HTMLParser::parseToken(Token* t)
                 reportError(IncorrectXMLSelfCloseError, &t->tagName);
         }
     }
+#if ENABLE(SVG)
+    else if (n->namespaceURI() == SVGNames::svgNamespaceURI) {
+        Element* e = static_cast<Element*>(n.get());
+        ExceptionCode ec = 0;
+
+        if (t->attrs) {
+            unsigned len = t->attrs->length();
+
+            for (unsigned i = 0; i < len; ++i) {
+                Attribute* old = t->attrs->attributeItem(i);
+                const AtomicString& rawName = old->localName();
+                const char* mapped = svgAttributeName(rawName);
+                AtomicString name = mapped ? AtomicString(mapped) : rawName;
+                e->setAttribute(name, old->value(), ec);
+
+                if (ec) {
+                    ec = 0;
+                    continue;
+                }
+            }
+        }
+    }
+#endif
 
     if (!insertNode(n.get(), t->flat)) {
         // we couldn't insert the node
@@ -293,6 +362,14 @@ bool HTMLParser::insertNode(Node* n, bool flat)
 
     const AtomicString& localName = n->localName();
     int tagPriority = n->isHTMLElement() ? static_cast<HTMLElement*>(n)->tagPriority() : 0;
+#if ENABLE(SVG)
+    /* Inline SVG parsed from HTML: <svg> and its descendants are foreign
+     * elements, so createSVGElement() gave them no HTML tag priority. They
+     * still nest like normal elements until their close tag (or "/>"). */
+    const bool inSvg = n->namespaceURI() == SVGNames::svgNamespaceURI;
+#else
+    const bool inSvg = false;
+#endif
     
     // <table> is never allowed inside stray table content.  Always pop out of the stray table content
     // and close up the first table, and then start the second table as a sibling.
@@ -307,7 +384,7 @@ bool HTMLParser::insertNode(Node* n, bool flat)
 
     // don't push elements without end tags (e.g., <img>) on the stack
     bool parentAttached = current->attached();
-    if (tagPriority > 0 && !flat) {
+    if ((tagPriority > 0 || inSvg) && !flat) {
         if (newNode == current) {
             // This case should only be hit when a demoted <form> is placed inside a table.
             ASSERT(localName == formTag);
@@ -317,7 +394,7 @@ bool HTMLParser::insertNode(Node* n, bool flat)
             // so we're guaranteed that didRefCurrent is false. The code below is an
             // optimized version of setCurrent that takes advantage of that fact and also
             // assumes that newNode is neither 0 nor a pointer to the document.
-            pushBlock(localName, tagPriority);
+            pushBlock(localName, tagPriority > 0 ? tagPriority : 1);
             ASSERT(!didRefCurrent);
             newNode->ref(); 
             current = newNode;
@@ -783,6 +860,22 @@ bool HTMLParser::mapCreateErrorCheck(Token* t, RefPtr<Node>& result)
 
 PassRefPtr<Node> HTMLParser::getNode(Token* t)
 {
+#if ENABLE(SVG)
+    /* Entering foreign content from HTML: <svg> and every tag parsed while
+     * the current node lives in the SVG namespace become SVG elements. */
+    bool inSvg = t->tagName == SVGNames::svgTag.localName()
+                 || (current && current->namespaceURI() == SVGNames::svgNamespaceURI);
+
+    if (inSvg) {
+        ExceptionCode ec = 0;
+        RefPtr<Element> e = document->createElement(
+            QualifiedName(nullAtom, t->tagName, SVGNames::svgNamespaceURI), true, ec);
+
+        if (e)
+            return e.release();
+    }
+#endif
+
     // Init our error handling table.
     static FunctionMap  *gFunctionMap = new  FunctionMap;
     if (gFunctionMap->isEmpty()) {
