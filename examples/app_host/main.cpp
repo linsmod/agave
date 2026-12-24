@@ -23,6 +23,7 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <cstdarg>
@@ -1837,6 +1838,12 @@ static void pushEvalToView(const std::string& envelope)
 {
     AppWindow* target = NULL;
 
+    /* AGB_DROP_VIEW_EVAL=1 A/B probe: keep the whole host->view queue path
+     * but skip the final script injection, to separate host-side retention
+     * from engine-side eval cost during memory investigations. */
+    if (getenv("AGB_DROP_VIEW_EVAL"))
+        return;
+
     for (size_t i = 0; i < g.windows.size(); ++i) {
         if (g.windows[i] && g.windows[i]->view) {
             target = g.windows[i];
@@ -1854,8 +1861,44 @@ static void pushEvalToView(const std::string& envelope)
         appLog("[view] eval not queued (%d)", rc);
 }
 
+/* Diagnostics: AGB_HEAP_TRIM=1 compacts every process heap once a second and
+ * logs committed private bytes before/after. If private bytes fall after a
+ * compact, growth is allocator free-page/fragmentation retention; if they stay
+ * put, something is still live. Keep this flag for memory investigations. */
+static void agbHeapTrimProbe(void)
+{
+    static DWORD last = 0;
+    DWORD now;
+
+    if (!getenv("AGB_HEAP_TRIM"))
+        return;
+    now = GetTickCount();
+    if (last && now - last < 1000)
+        return;
+    last = now;
+
+    PROCESS_MEMORY_COUNTERS_EX before, after;
+    HANDLE heaps[64];
+    DWORD count = GetProcessHeaps(64, heaps);
+    DWORD i;
+
+    memset(&before, 0, sizeof(before));
+    memset(&after, 0, sizeof(after));
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&before, sizeof(before));
+
+    for (i = 0; i < count; i++)
+        HeapCompact(heaps[i], 0);
+
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&after, sizeof(after));
+    appLog("[trim] heaps=%lu private %.1f -> %.1f MB ws %.1f -> %.1f MB",
+           (unsigned long)count,
+           before.PrivateUsage / (1024.0 * 1024.0), after.PrivateUsage / (1024.0 * 1024.0),
+           before.WorkingSetSize / (1024.0 * 1024.0), after.WorkingSetSize / (1024.0 * 1024.0));
+}
+
 static void pumpApp(void)
 {
+    agbHeapTrimProbe();
     if (!g.appEngine) {
         if (!g.quitPosted && GetTickCount() - g.lastWindowClosedTick > 2000) {
             g.quitPosted = true;

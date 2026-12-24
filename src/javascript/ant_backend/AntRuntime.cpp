@@ -5227,6 +5227,15 @@ int evaluate(const char* src, size_t len, char** out, char** err)
 {
     AntbValue* value;
 
+    /* AGB_SKIP_ANT_EVAL=1 A/B probe: run every layer up to this point (view
+     * queue, String conversion, KJSProxy) but do not enter the Ant engine, to
+     * separate retained C++ script buffers from Ant heap/allocator growth. */
+    if (getenv("AGB_SKIP_ANT_EVAL")) {
+        if (out) *out = NULL;
+        if (err) *err = NULL;
+        return 1;
+    }
+
     assertContextThread("evaluate");
     struct DepthGuard {
         int* depth;
@@ -5283,6 +5292,13 @@ int evaluate(const char* src, size_t len, char** out, char** err)
                 if (out)
                     *out = antb_to_utf8(value);
                 antb_value_release(value);
+                return 1;
+            }
+
+            if (getenv("AGB_SKIP_ANT_CALL")) {
+                /* AGB_SKIP_ANT_CALL=1: same wrapping allocation as a real
+                 * evaluation, but skip antbEvalPage(). */
+                free(wrapped);
                 return 1;
             }
 
