@@ -7,6 +7,7 @@ debug
 # Zig / MinGW build trees
 build-zig/
 build-zig-native/
+build-zig-release/
 build-zig-curl/
 build-zig-noant/
 *.log
@@ -36,6 +37,9 @@ build-ant-replay/
 
 # crash forensics written by agave_shell in its CWD
 agb_crash.txt
+
+# default dump written by examples/view_host
+agave_view.bmp
 
 # developer local, dont git.
 issues
