@@ -201,6 +201,47 @@ if (OPT_SHELL AND WIN32)
     add_executable(agave_view_host ${PROJ_ROOT}/examples/view_host/main.cpp)
     target_include_directories(agave_view_host PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT})
     target_link_libraries(agave_view_host PRIVATE ${LIB_NAME} user32 gdi32)
+
+    # Generic application runtime host (Electron-style app shell): native
+    # window + one WebView + a DOM-less Ant App Realm for the app's main entry.
+    # Runtime JS (bootstrap/electron shim/view bridge) ships in app_runtime/.
+    add_executable(agave_app WIN32
+        ${PROJ_ROOT}/examples/app_host/main.cpp
+        ${PROJ_ROOT}/examples/app_host/napi_forwarders.c)
+    target_include_directories(agave_app PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT}
+                                              ${PROJ_ROOT}/3rdparty/ant/include)
+    target_compile_definitions(agave_app PRIVATE AGW_USE_DLL AGB_USE_DLL UNICODE _UNICODE)
+    set_target_properties(agave_app PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(agave_app PRIVATE ${LIB_NAME}
+                          ${PROJ_ROOT}/3rdparty/ant/lib/antjsb.dll.a
+                          dist user32 gdi32 shell32 ole32 gdiplus shlwapi)
+    # N-API addons built with napi-rs delay-load node.exe. When this host
+    # (instead of node) loads them, Windows resolves the delayed imports from
+    # the main module's export table; napi_forwarders.c re-exports antjsb's
+    # napi_* entries from agave_app.exe.
+    set(AGB_APP_RUNTIME_OUT ${PROJ_OUT}/app_runtime)
+    set(AGB_APP_RUNTIME_FILES
+        ${PROJ_ROOT}/examples/app_host/runtime/bootstrap.js
+        ${PROJ_ROOT}/examples/app_host/runtime/electron.js
+        ${PROJ_ROOT}/examples/app_host/runtime/view_bridge.js)
+    add_custom_command(
+        OUTPUT ${AGB_APP_RUNTIME_OUT}/bootstrap.js
+               ${AGB_APP_RUNTIME_OUT}/electron.js
+               ${AGB_APP_RUNTIME_OUT}/view_bridge.js
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${AGB_APP_RUNTIME_OUT}
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${PROJ_ROOT}/examples/app_host/runtime/bootstrap.js
+                ${PROJ_ROOT}/examples/app_host/runtime/electron.js
+                ${PROJ_ROOT}/examples/app_host/runtime/view_bridge.js
+                ${AGB_APP_RUNTIME_OUT}/
+        DEPENDS ${AGB_APP_RUNTIME_FILES}
+        COMMENT "Copying agave_app runtime scripts"
+        VERBATIM)
+    add_custom_target(app_runtime ALL
+        DEPENDS ${AGB_APP_RUNTIME_OUT}/bootstrap.js
+                ${AGB_APP_RUNTIME_OUT}/electron.js
+                ${AGB_APP_RUNTIME_OUT}/view_bridge.js)
+    add_dependencies(agave_app app_runtime)
 endif()
 
 
@@ -251,7 +292,7 @@ if (EXISTS ${AGB_POLYFILLS})
         COMMENT "Copying polyfills.js next to the binaries"
         VERBATIM)
     add_custom_target(polyfills ALL DEPENDS ${PROJ_OUT}/polyfills.js)
-    foreach (agb_target agave_shell agave_embed agave_view_host touchweb)
+    foreach (agb_target agave_shell agave_embed agave_view_host agave_app touchweb)
         if (TARGET ${agb_target})
             add_dependencies(${agb_target} polyfills)
         endif()
@@ -273,7 +314,7 @@ if (EXISTS ${AGB_PRELUDE})
         COMMENT "Copying prelude.js next to the binaries"
         VERBATIM)
     add_custom_target(prelude ALL DEPENDS ${PROJ_OUT}/prelude.js)
-    foreach (agb_target agave_shell agave_embed agave_view_host touchweb)
+    foreach (agb_target agave_shell agave_embed agave_view_host agave_app touchweb)
         if (TARGET ${agb_target})
             add_dependencies(${agb_target} prelude)
         endif()
@@ -303,7 +344,7 @@ if (AGB_FONT_FILES)
         list(APPEND AGB_FONT_OUTPUTS ${PROJ_OUT}/fonts/${agb_font_name})
     endforeach()
     add_custom_target(fonts ALL DEPENDS ${AGB_FONT_OUTPUTS})
-    foreach (agb_target agave_shell agave_embed agave_view_host touchweb)
+    foreach (agb_target agave_shell agave_embed agave_view_host agave_app touchweb)
         if (TARGET ${agb_target})
             add_dependencies(${agb_target} fonts)
         endif()
@@ -333,7 +374,7 @@ if (EXISTS ${AGB_INTERNAL_JS} AND EXISTS ${AGB_INTERNAL_HTML})
         COMMENT "Copying downloads.html next to the binaries"
         VERBATIM)
     add_custom_target(internalpages ALL DEPENDS ${PROJ_OUT}/internal.js ${PROJ_OUT}/downloads.html)
-    foreach (agb_target agave_shell agave_embed agave_view_host touchweb)
+    foreach (agb_target agave_shell agave_embed agave_view_host agave_app touchweb)
         if (TARGET ${agb_target})
             add_dependencies(${agb_target} internalpages)
         endif()
@@ -363,7 +404,7 @@ foreach (agb_asset
 endforeach()
 if (AGB_INJECT_ASSETS)
     add_custom_target(injectassets ALL DEPENDS ${AGB_INJECT_ASSETS})
-    foreach (agb_target agave_shell agave_embed agave_view_host touchweb)
+    foreach (agb_target agave_shell agave_embed agave_view_host agave_app touchweb)
         if (TARGET ${agb_target})
             add_dependencies(${agb_target} injectassets)
         endif()

@@ -1244,6 +1244,8 @@ static void forgetDocuments(RuntimeState* state, bool releaseValues)
  * cannot make the next engine skip its shims. */
 static std::set<AntbRealm*>* g_preludedRealms = NULL;
 static std::set<AntbRealm*>* g_polyfilledRealms = NULL;
+static std::set<AntbRealm*>* g_preloadedRealms = NULL;
+static std::string g_preloadScriptPath;
 
 static void forgetRealmScripts()
 {
@@ -1251,6 +1253,8 @@ static void forgetRealmScripts()
         g_preludedRealms->clear();
     if (g_polyfilledRealms)
         g_polyfilledRealms->clear();
+    if (g_preloadedRealms)
+        g_preloadedRealms->clear();
 }
 
 int nodeGetAttribute(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);int nodeAddEventListener(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
@@ -6038,6 +6042,58 @@ static void loadPolyfills(void)
     fclose(file);
 }
 
+/* Host-provided bootstrap script, injected once per realm after the standard
+ * shims and before any page script runs. The host sets the exact file path via
+ * setPreloadScript(); no preload is evaluated when no path is set. */
+static void loadPreloadScript(void)
+{
+    AntbRealm* realm;
+    char* buffer = NULL;
+    FILE* file = NULL;
+    long size = 0;
+
+    if (!g_engine || g_preloadScriptPath.empty())
+        return;
+
+    realm = antb_realm_current(g_engine);
+    if (!realm)
+        return;
+
+    if (!g_preloadedRealms)
+        g_preloadedRealms = new std::set<AntbRealm*>();
+    if (g_preloadedRealms->count(realm))
+        return;
+    g_preloadedRealms->insert(realm);
+
+    file = fopen(g_preloadScriptPath.c_str(), "rb");
+    if (!file) {
+        fprintf(stderr, "[agave] preload script not found: %s\n",
+                g_preloadScriptPath.c_str());
+        return;
+    }
+
+    fseek(file, 0, SEEK_END);
+    size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+
+    if (size > 0) {
+        buffer = (char*)malloc((size_t)size + 1);
+
+        if (buffer) {
+            size_t read = fread(buffer, 1, (size_t)size, file);
+
+            buffer[read] = 0;
+
+            if (!antbEvalPage(buffer, (int)read, NULL))
+                fprintf(stderr, "[agave] preload script failed to evaluate\n");
+
+            free(buffer);
+        }
+    }
+
+    fclose(file);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Realm isolation: one realm per document                                     */
 /* ------------------------------------------------------------------------- */
@@ -7072,6 +7128,7 @@ static void bindFrameRealm(AntbEngine* engine, DocumentRuntime* runtime)
 
     loadPrelude();
     loadPolyfills();
+    loadPreloadScript();
 }
 
 /* Aborts whatever page script is on this engine thread. The bridge's interrupt
@@ -7301,6 +7358,9 @@ void bindDocument(void* document)
     /* Polyfills live in polyfills.js next to the binary (or at AGB_POLYFILLS)
      * so they can be edited without rebuilding the engine. */
     loadPolyfills();
+
+    /* Host bootstrap script (if configured) runs before the page's scripts. */
+    loadPreloadScript();
 
     /* Internal pages (agave://...) are the browser's own UI: they get the
      * download API and internal.js, and nothing else does. A web page must not
@@ -20858,6 +20918,11 @@ void setPostMessageHook(PostMessageHook hook)
 void setDialogHook(DialogHook hook)
 {
     g_dialogHook = hook;
+}
+
+void setPreloadScript(const char* path)
+{
+    g_preloadScriptPath = path ? path : "";
 }
 
 } /* namespace AntRuntime */

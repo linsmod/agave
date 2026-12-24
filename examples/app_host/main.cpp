@@ -1,0 +1,2222 @@
+/*
+ * agave_app - generic application runtime host (Electron-style app shell).
+ *
+ * Usage: agave_app.exe <appDir>
+ *
+ * The host owns:
+ *   - the native frameless window + one AgaveWebView child control
+ *   - a DOM-less Ant engine (the App Realm) running the app's main entry
+ *   - the preload injection point (view_bridge.js + app preload.js)
+ *   - the tiny Electron-compatible host surface used by the app's main.js:
+ *     window lifecycle, ipcMain <-> ipcRenderer transport, clipboard, shell,
+ *     file icons and app metadata.
+ *
+ * All UI state and both JS engines live on the UI thread. The view's engine
+ * runs on its own renderer thread inside libagave; callbacks are delivered back
+ * to this thread by the control, and view evals are queued/thread-safe.
+ */
+
+#define NOMINMAX
+#include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <shlwapi.h>
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <list>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "agave_webview.h"
+#include "AntBridge.h"
+
+using namespace Gdiplus;
+
+/* ------------------------------------------------------------------------- */
+/* logging                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static FILE* g_logFile = NULL;
+
+static void appLog(const char* fmt, ...)
+{
+    SYSTEMTIME st;
+    char message[4096];
+    char line[4600];
+    va_list ap;
+
+    va_start(ap, fmt);
+    _vsnprintf(message, sizeof(message) - 1, fmt, ap);
+    va_end(ap);
+    message[sizeof(message) - 1] = 0;
+
+    GetLocalTime(&st);
+    _snprintf(line, sizeof(line) - 1, "%02d:%02d:%02d.%03d %s\n",
+              st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, message);
+    line[sizeof(line) - 1] = 0;
+
+    OutputDebugStringA(line);
+
+    if (g_logFile) {
+        fputs(line, g_logFile);
+        fflush(g_logFile);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* UTF-8 / UTF-16 and file helpers                                           */
+/* ------------------------------------------------------------------------- */
+
+static std::wstring utf8ToWide(const std::string& s)
+{
+    if (s.empty())
+        return std::wstring();
+
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), NULL, 0);
+
+    if (n <= 0)
+        return std::wstring();
+
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+static std::string wideToUtf8(const std::wstring& w)
+{
+    if (w.empty())
+        return std::string();
+
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), NULL, 0, NULL, NULL);
+
+    if (n <= 0)
+        return std::string();
+
+    std::string s((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, NULL, NULL);
+    return s;
+}
+
+static bool readFileWide(const std::wstring& path, std::string* out)
+{
+    FILE* f = _wfopen(path.c_str(), L"rb");
+
+    if (!f)
+        return false;
+
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    if (size < 0) {
+        fclose(f);
+        return false;
+    }
+
+    out->assign((size_t)size, '\0');
+
+    if (size > 0) {
+        size_t got = fread(&(*out)[0], 1, (size_t)size, f);
+
+        out->resize(got);
+    }
+
+    fclose(f);
+    return true;
+}
+
+static bool readFileAnsi(const std::string& path, std::string* out)
+{
+    return readFileWide(utf8ToWide(path), out);
+}
+
+static bool writeFileWide(const std::wstring& path, const std::string& data)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+
+    size_t off = 0;
+    bool ok = true;
+
+    while (off < data.size()) {
+        size_t remain = data.size() - off;
+        DWORD chunk = (DWORD)(remain > (1u << 20) ? (1u << 20) : remain);
+        DWORD written = 0;
+
+        if (!WriteFile(h, data.data() + off, chunk, &written, NULL) || written == 0) {
+            ok = false;
+            break;
+        }
+
+        off += written;
+    }
+
+    CloseHandle(h);
+    return ok && off == data.size();
+}
+
+static std::string joinPath(const std::string& a, const std::string& b)
+{
+    if (a.empty())
+        return b;
+    if (b.empty())
+        return a;
+
+    char last = a[a.size() - 1];
+
+    if (last == '\\' || last == '/')
+        return a + b;
+
+    return a + "\\" + b;
+}
+
+static std::string normalizeSlashes(std::string s)
+{
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\')
+            s[i] = '/';
+    }
+    return s;
+}
+
+static std::string fileUrlFromPath(const std::string& utf8Path)
+{
+    std::string p = normalizeSlashes(utf8Path);
+    std::string url = "file:///";
+    static const char* hex = "0123456789ABCDEF";
+
+    for (size_t i = 0; i < p.size(); ++i) {
+        unsigned char c = (unsigned char)p[i];
+        bool keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                    c == '.' || c == '~' || c == '/' || c == ':';
+
+        if (keep) {
+            url.push_back((char)c);
+        } else {
+            url.push_back('%');
+            url.push_back(hex[(c >> 4) & 15]);
+            url.push_back(hex[c & 15]);
+        }
+    }
+
+    return url;
+}
+
+/* ------------------------------------------------------------------------- */
+/* minimal JSON helpers (only for host<->shim control payloads)              */
+/* ------------------------------------------------------------------------- */
+
+static void appendJsonEscaped(std::string* out, const std::string& s)
+{
+    static const char* hex = "0123456789abcdef";
+
+    out->push_back('"');
+
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+
+        switch (c) {
+        case '\\': out->append("\\\\"); break;
+        case '"': out->append("\\\""); break;
+        case '\b': out->append("\\b"); break;
+        case '\f': out->append("\\f"); break;
+        case '\n': out->append("\\n"); break;
+        case '\r': out->append("\\r"); break;
+        case '\t': out->append("\\t"); break;
+        default:
+            if (c < 0x20) {
+                out->append("\\u00");
+                out->push_back(hex[(c >> 4) & 15]);
+                out->push_back(hex[c & 15]);
+            } else if (c == 0xE2 && i + 2 < s.size() &&
+                       (unsigned char)s[i + 1] == 0x80 &&
+                       ((unsigned char)s[i + 2] == 0xA8 || (unsigned char)s[i + 2] == 0xA9)) {
+                out->append((unsigned char)s[i + 2] == 0xA8 ? "\\u2028" : "\\u2029");
+                i += 2;
+            } else {
+                out->push_back((char)c);
+            }
+            break;
+        }
+    }
+
+    out->push_back('"');
+}
+
+static std::string jsQuote(const std::string& s)
+{
+    std::string out;
+    appendJsonEscaped(&out, s);
+    return out;
+}
+
+static size_t findJsonKey(const std::string& json, const char* key, size_t from = 0)
+{
+    std::string pat = "\"";
+    pat += key;
+    pat += "\"";
+
+    size_t pos = json.find(pat, from);
+
+    if (pos == std::string::npos)
+        return pos;
+
+    size_t colon = json.find(':', pos + pat.size());
+
+    if (colon == std::string::npos)
+        return std::string::npos;
+
+    size_t i = colon + 1;
+
+    while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n'))
+        ++i;
+
+    return i;
+}
+
+static int hexDigit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void appendUtf8Codepoint(std::string* out, unsigned cp)
+{
+    if (cp <= 0x7F) {
+        out->push_back((char)cp);
+    } else if (cp <= 0x7FF) {
+        out->push_back((char)(0xC0 | (cp >> 6)));
+        out->push_back((char)(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out->push_back((char)(0xE0 | (cp >> 12)));
+        out->push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back((char)(0x80 | (cp & 0x3F)));
+    } else {
+        out->push_back((char)(0xF0 | (cp >> 18)));
+        out->push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+        out->push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back((char)(0x80 | (cp & 0x3F)));
+    }
+}
+
+static bool parseJsonStringAt(const std::string& json, size_t i, std::string* out)
+{
+    if (i >= json.size() || json[i] != '"')
+        return false;
+
+    ++i;
+    std::string s;
+
+    while (i < json.size()) {
+        char c = json[i++];
+
+        if (c == '"') {
+            *out = s;
+            return true;
+        }
+
+        if (c != '\\') {
+            s.push_back(c);
+            continue;
+        }
+
+        if (i >= json.size())
+            return false;
+
+        char e = json[i++];
+
+        switch (e) {
+        case '"': s.push_back('"'); break;
+        case '\\': s.push_back('\\'); break;
+        case '/': s.push_back('/'); break;
+        case 'b': s.push_back('\b'); break;
+        case 'f': s.push_back('\f'); break;
+        case 'n': s.push_back('\n'); break;
+        case 'r': s.push_back('\r'); break;
+        case 't': s.push_back('\t'); break;
+        case 'u': {
+            if (i + 4 > json.size())
+                return false;
+
+            unsigned cp = 0;
+
+            for (int k = 0; k < 4; ++k) {
+                int d = hexDigit(json[i + k]);
+
+                if (d < 0)
+                    return false;
+                cp = (cp << 4) | (unsigned)d;
+            }
+
+            i += 4;
+
+            if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 <= json.size() &&
+                json[i] == '\\' && json[i + 1] == 'u') {
+                unsigned lo = 0;
+                bool ok = true;
+
+                for (int k = 0; k < 4; ++k) {
+                    int d = hexDigit(json[i + 2 + k]);
+
+                    if (d < 0) {
+                        ok = false;
+                        break;
+                    }
+                    lo = (lo << 4) | (unsigned)d;
+                }
+
+                if (ok && lo >= 0xDC00 && lo <= 0xDFFF) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    i += 6;
+                }
+            }
+
+            appendUtf8Codepoint(&s, cp);
+            break;
+        }
+        default:
+            s.push_back(e);
+            break;
+        }
+    }
+
+    return false;
+}
+
+static bool jsonString(const std::string& json, const char* key, std::string* out)
+{
+    size_t i = findJsonKey(json, key);
+
+    if (i == std::string::npos || i >= json.size())
+        return false;
+
+    return parseJsonStringAt(json, i, out);
+}
+
+static bool jsonNumber(const std::string& json, const char* key, double* out)
+{
+    size_t i = findJsonKey(json, key);
+
+    if (i == std::string::npos || i >= json.size())
+        return false;
+
+    const char* p = json.c_str() + i;
+    char* end = NULL;
+    double v = strtod(p, &end);
+
+    if (end == p)
+        return false;
+
+    *out = v;
+    return true;
+}
+
+static bool jsonBool(const std::string& json, const char* key, bool* out)
+{
+    size_t i = findJsonKey(json, key);
+
+    if (i == std::string::npos)
+        return false;
+
+    if (json.compare(i, 4, "true") == 0) {
+        *out = true;
+        return true;
+    }
+
+    if (json.compare(i, 5, "false") == 0) {
+        *out = false;
+        return true;
+    }
+
+    return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/* base64 + file icon cache (400 entries, LRU)                               */
+/* ------------------------------------------------------------------------- */
+
+static std::string base64Encode(const unsigned char* data, size_t len)
+{
+    static const char* tab = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+
+    out.reserve(((len + 2) / 3) * 4);
+
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = (unsigned)data[i] << 16;
+        int have = 1;
+
+        if (i + 1 < len) {
+            v |= (unsigned)data[i + 1] << 8;
+            ++have;
+        }
+        if (i + 2 < len) {
+            v |= (unsigned)data[i + 2];
+            ++have;
+        }
+
+        out.push_back(tab[(v >> 18) & 63]);
+        out.push_back(tab[(v >> 12) & 63]);
+        out.push_back(have >= 2 ? tab[(v >> 6) & 63] : '=');
+        out.push_back(have >= 3 ? tab[v & 63] : '=');
+    }
+
+    return out;
+}
+
+class IconCache {
+public:
+    bool get(const std::string& key, std::string* value)
+    {
+        auto it = map_.find(key);
+
+        if (it == map_.end())
+            return false;
+
+        order_.splice(order_.begin(), order_, it->second);
+        *value = it->second->second;
+        return true;
+    }
+
+    void put(const std::string& key, const std::string& value)
+    {
+        auto it = map_.find(key);
+
+        if (it != map_.end()) {
+            it->second->second = value;
+            order_.splice(order_.begin(), order_, it->second);
+            return;
+        }
+
+        order_.push_front(std::make_pair(key, value));
+        map_[key] = order_.begin();
+
+        while (order_.size() > 400) {
+            auto back = order_.end();
+            --back;
+            map_.erase(back->first);
+            order_.pop_back();
+        }
+    }
+
+private:
+    std::list<std::pair<std::string, std::string>> order_;
+    std::unordered_map<std::string, std::list<std::pair<std::string, std::string>>::iterator> map_;
+};
+
+static IconCache g_iconCache;
+
+static int getEncoderClsid(const WCHAR* mime, CLSID* clsid)
+{
+    UINT count = 0;
+    UINT size = 0;
+
+    if (GetImageEncodersSize(&count, &size) != Ok || size == 0)
+        return -1;
+
+    std::vector<unsigned char> buf(size);
+    ImageCodecInfo* info = (ImageCodecInfo*)&buf[0];
+
+    if (GetImageEncoders(count, size, info) != Ok)
+        return -1;
+
+    for (UINT i = 0; i < count; ++i) {
+        if (wcscmp(info[i].MimeType, mime) == 0) {
+            *clsid = info[i].Clsid;
+            return (int)i;
+        }
+    }
+
+    return -1;
+}
+
+static std::string getFileIconDataUrl(const std::string& utf8Path)
+{
+    if (utf8Path.empty())
+        return std::string();
+
+    std::wstring wpath = utf8ToWide(utf8Path);
+    std::wstring key;
+
+    for (size_t i = 0; i < wpath.size(); ++i)
+        key.push_back((wchar_t)towlower(wpath[i]));
+
+    std::string keyUtf8 = wideToUtf8(key);
+    std::string cached;
+
+    if (g_iconCache.get(keyUtf8, &cached))
+        return cached;
+
+    if (GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return std::string();
+
+    SHFILEINFOW sfi;
+    memset(&sfi, 0, sizeof(sfi));
+
+    if (!SHGetFileInfoW(wpath.c_str(), 0, &sfi, sizeof(sfi),
+                        SHGFI_ICON | SHGFI_LARGEICON) || !sfi.hIcon)
+        return std::string();
+
+    Bitmap* bmp = Bitmap::FromHICON(sfi.hIcon);
+    DestroyIcon(sfi.hIcon);
+
+    if (!bmp)
+        return std::string();
+
+    std::string url;
+    CLSID pngClsid;
+
+    if (getEncoderClsid(L"image/png", &pngClsid) >= 0) {
+        IStream* stream = NULL;
+
+        if (SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &stream)) && stream) {
+            if (bmp->Save(stream, &pngClsid, NULL) == Ok) {
+                HGLOBAL hglobal = NULL;
+
+                if (SUCCEEDED(GetHGlobalFromStream(stream, &hglobal)) && hglobal) {
+                    SIZE_T size = GlobalSize(hglobal);
+                    void* data = GlobalLock(hglobal);
+
+                    if (data && size > 0) {
+                        url = "data:image/png;base64,";
+                        url += base64Encode((const unsigned char*)data, (size_t)size);
+                    }
+
+                    if (data)
+                        GlobalUnlock(hglobal);
+                }
+            }
+
+            stream->Release();
+        }
+    }
+
+    delete bmp;
+
+    if (!url.empty())
+        g_iconCache.put(keyUtf8, url);
+
+    return url;
+}
+
+/* ------------------------------------------------------------------------- */
+/* clipboard / shell                                                         */
+/* ------------------------------------------------------------------------- */
+
+static bool clipboardWriteText(const std::string& utf8, HWND owner)
+{
+    std::wstring w = utf8ToWide(utf8);
+
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (OpenClipboard(owner))
+            break;
+        Sleep(5);
+    }
+
+    if (!EmptyClipboard())
+        return false;
+
+    size_t bytes = (w.size() + 1) * sizeof(wchar_t);
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+
+    if (!h) {
+        CloseClipboard();
+        return false;
+    }
+
+    void* dst = GlobalLock(h);
+
+    if (!dst) {
+        GlobalFree(h);
+        CloseClipboard();
+        return false;
+    }
+
+    memcpy(dst, w.c_str(), bytes);
+    GlobalUnlock(h);
+
+    if (!SetClipboardData(CF_UNICODETEXT, h))
+        GlobalFree(h);
+
+    CloseClipboard();
+    return true;
+}
+
+static bool shellRevealPath(const std::string& utf8Path)
+{
+    if (utf8Path.empty())
+        return false;
+
+    std::wstring w = utf8ToWide(utf8Path);
+
+    if (GetFileAttributesW(w.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return false;
+
+    PIDLIST_ABSOLUTE pidl = NULL;
+
+    if (SUCCEEDED(SHParseDisplayName(w.c_str(), NULL, &pidl, 0, NULL)) && pidl) {
+        HRESULT hr = SHOpenFolderAndSelectItems(pidl, 0, NULL, 0);
+
+        CoTaskMemFree(pidl);
+
+        if (SUCCEEDED(hr))
+            return true;
+    }
+
+    std::wstring args = L"/select,\"" + w + L"\"";
+    HINSTANCE r = ShellExecuteW(NULL, L"open", L"explorer.exe", args.c_str(), NULL, SW_SHOWNORMAL);
+
+    return (INT_PTR)r > 32;
+}
+
+static bool isHttpUrl(const std::string& url)
+{
+    if (url.size() < 7)
+        return false;
+
+    std::string head = url.substr(0, 8);
+
+    for (size_t i = 0; i < head.size(); ++i)
+        head[i] = (char)tolower((unsigned char)head[i]);
+
+    return head.compare(0, 7, "http://") == 0 || head.compare(0, 8, "https://") == 0;
+}
+
+static bool shellOpenExternal(const std::string& url)
+{
+    if (!isHttpUrl(url))
+        return false;
+
+    std::wstring w = utf8ToWide(url);
+    HINSTANCE r = ShellExecuteW(NULL, L"open", w.c_str(), NULL, NULL, SW_SHOWNORMAL);
+
+    return (INT_PTR)r > 32;
+}
+
+/* ------------------------------------------------------------------------- */
+/* host state                                                                */
+/* ------------------------------------------------------------------------- */
+
+struct AppWindow {
+    int id = 0;
+    HWND hwnd = NULL;
+    AgaveWebView* view = NULL;
+    int width = 800;
+    int height = 600;
+    int minWidth = 0;
+    int minHeight = 0;
+    bool shown = false;
+    bool readySent = false;
+    int lastMaximized = 0;
+    std::string title;
+    std::string preloadBundle;
+};
+
+struct AppEvent {
+    std::string fn;
+    std::string arg;
+};
+
+struct AppState {
+    HINSTANCE instance = NULL;
+    std::string exeDir;
+    std::string runtimeDir;
+    std::string appDir;
+    std::string mainPath;
+    std::string version = "0.0.0";
+    std::string name = "app";
+    std::string preloadBundlePath;
+    std::string logPath;
+
+    AntbEngine* appEngine = NULL;
+    std::vector<AppWindow*> windows;
+    int nextWindowId = 1;
+
+    std::deque<AppEvent> appEvents;
+    std::deque<std::string> viewOutbox;
+    std::string latestSample;
+    DWORD lastWindowClosedTick = 0;
+    bool quitPosted = false;
+    bool quitting = false;
+    ULONG_PTR gdiplusToken = 0;
+    bool gdiplusStarted = false;
+    int systemDpi = 96;
+};
+
+static AppState g;
+
+static AppWindow* findWindow(int id)
+{
+    for (size_t i = 0; i < g.windows.size(); ++i) {
+        if (g.windows[i] && g.windows[i]->id == id)
+            return g.windows[i];
+    }
+    return NULL;
+}
+
+static int windowDpi(HWND hwnd)
+{
+    typedef UINT(WINAPI* GetDpiForWindowFn)(HWND);
+    static GetDpiForWindowFn fn = NULL;
+    static bool resolved = false;
+
+    if (!resolved) {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        fn = user32 ? (GetDpiForWindowFn)GetProcAddress(user32, "GetDpiForWindow") : NULL;
+        resolved = true;
+    }
+
+    if (fn && hwnd) {
+        UINT dpi = fn(hwnd);
+
+        if (dpi >= 48)
+            return (int)dpi;
+    }
+
+    HDC dc = GetDC(NULL);
+    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+
+    if (dc)
+        ReleaseDC(NULL, dc);
+
+    return dpi >= 48 ? dpi : 96;
+}
+
+static int systemDpi()
+{
+    return windowDpi(NULL);
+}
+
+static void enableDpiAwareness(void)
+{
+    typedef BOOL(WINAPI* SetProcessDpiAwarenessContextFn)(DPI_AWARENESS_CONTEXT);
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    SetProcessDpiAwarenessContextFn fn = user32
+        ? (SetProcessDpiAwarenessContextFn)GetProcAddress(user32, "SetProcessDpiAwarenessContext")
+        : NULL;
+
+    if (fn && fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+        return;
+
+    SetProcessDPIAware();
+}
+
+struct DwmMargins {
+    int left;
+    int right;
+    int top;
+    int bottom;
+};
+
+static void prepareDwmFrame(HWND hwnd)
+{
+    typedef HRESULT(WINAPI* DwmExtendFrameIntoClientAreaFn)(HWND, const DwmMargins*);
+    typedef HRESULT(WINAPI* DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+
+    if (!dwm)
+        return;
+
+    DwmExtendFrameIntoClientAreaFn extend =
+        (DwmExtendFrameIntoClientAreaFn)GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+    DwmSetWindowAttributeFn setAttr =
+        (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+
+    if (extend) {
+        DwmMargins margins = { 1, 1, 1, 1 };
+        extend(hwnd, &margins);
+    }
+
+    if (setAttr) {
+        int corner = 2;              /* DWMWCP_ROUND */
+        DWORD border = 0xFFFFFFFEu;  /* DWMWA_COLOR_NONE */
+        BOOL noTransitions = TRUE;
+
+        setAttr(hwnd, 33u, &corner, sizeof(corner));
+        setAttr(hwnd, 34u, &border, sizeof(border));
+        setAttr(hwnd, 3u, &noTransitions, sizeof(noTransitions));
+    }
+
+    /* Keep the module loaded: the attributes outlive this call. */
+}
+
+/* ------------------------------------------------------------------------- */
+/* view callbacks (all on the UI thread except on_new_window)                */
+/* ------------------------------------------------------------------------- */
+
+static void queueAppEvent(const std::string& fn, const std::string& arg)
+{
+    AppEvent ev;
+    ev.fn = fn;
+    ev.arg = arg;
+    g.appEvents.push_back(ev);
+}
+
+static void queueViewEnvelope(const std::string& envelope)
+{
+    /* The renderer's sample stream is latest-wins: one sample can be large and
+     * a slow frame should not build a backlog of stale samples. */
+    if (envelope.find("\"t\":\"event\"") != std::string::npos &&
+        envelope.find("\"channel\":\"sample\"") != std::string::npos) {
+        g.latestSample = envelope;
+        return;
+    }
+
+    g.viewOutbox.push_back(envelope);
+}
+
+static void onViewTitle(AgaveWebView* view, const char* title, void* user)
+{
+    AppWindow* w = (AppWindow*)user;
+    (void)view;
+
+    if (!w || !title || !title[0])
+        return;
+
+    w->title = title;
+
+    if (w->hwnd)
+        SetWindowTextW(w->hwnd, utf8ToWide(w->title).c_str());
+}
+
+static void onViewUrl(AgaveWebView* view, const char* url, void* user)
+{
+    (void)view;
+    (void)user;
+    appLog("[view] url %s", url ? url : "");
+}
+
+static void onViewProgress(AgaveWebView* view, int percent, int finished, void* user)
+{
+    AppWindow* w = (AppWindow*)user;
+    (void)view;
+
+    if (!w)
+        return;
+
+    if (finished) {
+        appLog("[view] load finished (%d%%)", percent);
+
+        if (!w->readySent) {
+            w->readySent = true;
+            char json[128];
+            _snprintf(json, sizeof(json) - 1, "{\"type\":\"ready-to-show\",\"id\":%d}", w->id);
+            json[sizeof(json) - 1] = 0;
+            queueAppEvent("__agaveAppOnWindowEvent", json);
+        }
+    }
+}
+
+static void onViewStatus(AgaveWebView* view, const char* text, void* user)
+{
+    (void)view;
+    (void)text;
+    (void)user;
+}
+
+static int onViewNewWindow(AgaveWebView* view, AgaveWebView* newView, const char* url, void* user)
+{
+    (void)view;
+    (void)newView;
+    (void)user;
+    appLog("[view] blocked window.open: %s", url ? url : "");
+    return 0;
+}
+
+static void onViewError(AgaveWebView* view, int code, const char* url, void* user)
+{
+    AppWindow* w = (AppWindow*)user;
+
+    (void)view;
+    appLog("[view] navigation error %d: %s (window=%d)", code, url ? url : "", w ? w->id : -1);
+}
+
+static void onViewCrashed(AgaveWebView* view, int code, const char* report, void* user)
+{
+    (void)view;
+    (void)user;
+    appLog("[view] crashed code=%d report=%s", code, report ? report : "");
+}
+
+static void onViewDownload(AgaveWebView* view, const MC_DOWNLOAD_INFO* info, void* user)
+{
+    (void)view;
+    (void)info;
+    (void)user;
+}
+
+static void onViewMessage(AgaveWebView* view, const char* message, void* user)
+{
+    AppWindow* w = (AppWindow*)user;
+    (void)view;
+
+    if (!w || !message)
+        return;
+
+    /* Engine-internal notifications (e.g. __agb_dcl__) share this channel. */
+    if (strncmp(message, "__agb_", 6) == 0)
+        return;
+
+    queueAppEvent("__agaveAppOnViewMessage", message);
+}
+
+static int onViewDialog(AgaveWebView* view, int type, const char* message,
+                        const char* defaultValue, char* result, int resultSize, void* user)
+{
+    (void)view;
+    (void)defaultValue;
+    (void)user;
+
+    if (result && resultSize > 0)
+        result[0] = 0;
+
+    appLog("[view] dialog(%d): %s", type, message ? message : "");
+    return type == 2 ? 0 : 1;
+}
+
+static void onViewContextMenu(AgaveWebView* view, int x, int y, const char* link,
+                              const char* image, const char* text, void* user)
+{
+    (void)view;
+    (void)x;
+    (void)y;
+    (void)link;
+    (void)image;
+    (void)text;
+    (void)user;
+}
+
+static void onViewCloseWindow(AgaveWebView* view, void* user)
+{
+    AppWindow* w = (AppWindow*)user;
+    (void)view;
+
+    if (w && w->hwnd)
+        PostMessageW(w->hwnd, WM_CLOSE, 0, 0);
+}
+
+static void onViewUnresponsive(AgaveWebView* view, const char* reason,
+                               unsigned int busyMs, const char* stackPath, void* user)
+{
+    (void)view;
+    (void)user;
+    appLog("[view] unresponsive: %s busy=%ums stack=%s", reason ? reason : "",
+           busyMs, stackPath ? stackPath : "");
+}
+
+static void onViewActivate(AgaveWebView* view, void* user)
+{
+    (void)view;
+    (void)user;
+}
+
+static void onViewCommandDropped(AgaveWebView* view, const char* kind,
+                                 const char* reason, void* user)
+{
+    (void)view;
+    (void)user;
+    appLog("[view] command dropped kind=%s reason=%s", kind ? kind : "", reason ? reason : "");
+}
+
+/* ------------------------------------------------------------------------- */
+/* app window procedure                                                      */
+/* ------------------------------------------------------------------------- */
+
+static int frameBorder(HWND hwnd)
+{
+    int dpi = windowDpi(hwnd);
+    int b = MulDiv(7, dpi, 96);
+    return b < 4 ? 4 : b;
+}
+
+static void queueWindowEvent(AppWindow* w, const char* type)
+{
+    char json[160];
+    _snprintf(json, sizeof(json) - 1, "{\"type\":\"%s\",\"id\":%d}", type, w->id);
+    json[sizeof(json) - 1] = 0;
+    queueAppEvent("__agaveAppOnWindowEvent", json);
+}
+
+static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    AppWindow* w = (AppWindow*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+    switch (message) {
+    case WM_NCCREATE: {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lParam;
+
+        if (cs && cs->lpCreateParams) {
+            w = (AppWindow*)cs->lpCreateParams;
+            w->hwnd = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)w);
+        }
+        return TRUE;
+    }
+
+    case WM_NCCALCSIZE: {
+        if (wParam) {
+            NCCALCSIZE_PARAMS* params = (NCCALCSIZE_PARAMS*)lParam;
+
+            if (IsZoomed(hwnd)) {
+                HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO info;
+
+                memset(&info, 0, sizeof(info));
+                info.cbSize = sizeof(info);
+
+                if (monitor && GetMonitorInfoW(monitor, &info))
+                    params->rgrc[0] = info.rcWork;
+            }
+            return 0;
+        } else {
+            RECT* client = (RECT*)lParam;
+            RECT window;
+
+            GetWindowRect(hwnd, &window);
+            *client = window;
+            return 0;
+        }
+    }
+
+    case WM_NCACTIVATE:
+        return TRUE;
+
+    case WM_NCHITTEST: {
+        POINT screen = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+        RECT window;
+        int border;
+        int x, y, width, height;
+        int dpi = windowDpi(hwnd);
+        int left, right, top, bottom;
+
+        GetWindowRect(hwnd, &window);
+        border = frameBorder(hwnd);
+        x = screen.x - window.left;
+        y = screen.y - window.top;
+        width = window.right - window.left;
+        height = window.bottom - window.top;
+
+        if (!IsZoomed(hwnd)) {
+            left = x < border;
+            right = x >= width - border;
+            top = y < border;
+            bottom = y >= height - border;
+
+            if (left && top) return HTTOPLEFT;
+            if (right && top) return HTTOPRIGHT;
+            if (left && bottom) return HTBOTTOMLEFT;
+            if (right && bottom) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+
+            /* Frameless window: the top 40 DIP strip is the drag area, except
+             * the centered search box and the right-hand window buttons. Until
+             * -webkit-app-region is parsed by the engine this keeps the app's
+             * titlebar draggable without swallowing its controls. */
+            if (y < MulDiv(40, dpi, 96) && w && w->shown) {
+                int inSearch = x >= MulDiv(width, 1, 2) - MulDiv(235, dpi, 96) &&
+                               x <= MulDiv(width, 1, 2) + MulDiv(235, dpi, 96);
+                int inButtons = x >= width - MulDiv(190, dpi, 96);
+
+                if (!inSearch && !inButtons)
+                    return HTCAPTION;
+            }
+        }
+
+        return HTCLIENT;
+    }
+
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* info = (MINMAXINFO*)lParam;
+
+        if (info && w) {
+            int dpi = windowDpi(hwnd);
+            int mw = w->minWidth > 0 ? w->minWidth : 200;
+            int mh = w->minHeight > 0 ? w->minHeight : 120;
+
+            info->ptMinTrackSize.x = MulDiv(mw, dpi, 96);
+            info->ptMinTrackSize.y = MulDiv(mh, dpi, 96);
+        }
+        break;
+    }
+
+    case WM_SIZE: {
+        if (!w)
+            return 0;
+
+        if (!w->view)
+            return 0;
+
+        if (wParam == SIZE_MINIMIZED) {
+            agave_webview_set_visible(w->view, 0);
+            return 0;
+        }
+
+        {
+            int width = LOWORD(lParam);
+            int height = HIWORD(lParam);
+
+            if (width > 0 && height > 0) {
+                agave_webview_set_rect(w->view, 0, 0, width, height);
+
+                if (w->shown)
+                    agave_webview_set_visible(w->view, 1);
+            }
+        }
+
+        {
+            int nowMax = IsZoomed(hwnd) ? 1 : 0;
+
+            if (w->shown && nowMax != w->lastMaximized) {
+                w->lastMaximized = nowMax;
+                queueWindowEvent(w, nowMax ? "maximize" : "unmaximize");
+            } else {
+                w->lastMaximized = nowMax;
+            }
+        }
+        return 0;
+    }
+
+    case WM_SETFOCUS:
+        if (w && w->view)
+            agave_webview_set_focus(w->view);
+        return 0;
+
+    case WM_DPICHANGED: {
+        int dpi = HIWORD(wParam);
+        RECT* suggested = (RECT*)lParam;
+
+        if (w && suggested) {
+            SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
+                         suggested->right - suggested->left,
+                         suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+
+        if (w && w->view && dpi >= 48)
+            agave_webview_set_device_scale(w->view, MulDiv(dpi, 100, 96));
+
+        return 0;
+    }
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+
+    case WM_DESTROY:
+        if (w) {
+            if (w->view) {
+                agave_webview_destroy(w->view);
+                w->view = NULL;
+            }
+
+            w->hwnd = NULL;
+            queueWindowEvent(w, "closed");
+            g.lastWindowClosedTick = GetTickCount();
+        }
+        return 0;
+
+    default:
+        break;
+    }
+
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+/* ------------------------------------------------------------------------- */
+/* preload bundle                                                            */
+/* ------------------------------------------------------------------------- */
+
+static bool buildPreloadBundle(const std::string& appPreloadUtf8, std::string* outPath)
+{
+    std::string bridge;
+    std::string appPreload;
+
+    if (!readFileAnsi(joinPath(g.runtimeDir, "view_bridge.js"), &bridge) || bridge.empty()) {
+        appLog("runtime view_bridge.js missing");
+        return false;
+    }
+
+    if (!appPreloadUtf8.empty()) {
+        if (!readFileWide(utf8ToWide(appPreloadUtf8), &appPreload) || appPreload.empty()) {
+            appLog("app preload not readable: %s", appPreloadUtf8.c_str());
+            return false;
+        }
+    }
+
+    std::string bundle = bridge;
+    bundle += "\n;\n";
+    bundle += appPreload;
+    bundle += "\n";
+
+    std::string bundlePath;
+
+    wchar_t tempDir[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tempDir);
+
+    if (n > 0 && n < MAX_PATH) {
+        wchar_t file[MAX_PATH];
+        _snwprintf(file, MAX_PATH - 1, L"%sagave_app_preload_%lu_%d.js",
+                   tempDir, (unsigned long)GetCurrentProcessId(), g.nextWindowId);
+        file[MAX_PATH - 1] = 0;
+
+        if (writeFileWide(file, bundle))
+            bundlePath = wideToUtf8(file);
+        else
+            appLog("temp preload bundle write failed (gle=%lu); falling back",
+                   (unsigned long)GetLastError());
+    }
+
+    if (bundlePath.empty()) {
+        char name[128];
+        _snprintf(name, sizeof(name) - 1, "agave_app_preload_%lu_%d.js",
+                  (unsigned long)GetCurrentProcessId(), g.nextWindowId);
+        name[sizeof(name) - 1] = 0;
+
+        std::string fallback = joinPath(g.runtimeDir, name);
+
+        if (!writeFileWide(utf8ToWide(fallback), bundle)) {
+            appLog("failed to write preload bundle path=%s gle=%lu", fallback.c_str(),
+                   (unsigned long)GetLastError());
+            return false;
+        }
+
+        bundlePath = fallback;
+    }
+
+    *outPath = bundlePath;
+    g.preloadBundlePath = *outPath;
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* window creation / view setup                                              */
+/* ------------------------------------------------------------------------- */
+
+static bool createAppWindow(AppWindow* w)
+{
+    std::wstring title = utf8ToWide(w->title.empty() ? std::string("Agave App") : w->title);
+    int dpi = g.systemDpi;
+    int pw = MulDiv(w->width, dpi, 96);
+    int ph = MulDiv(w->height, dpi, 96);
+
+    w->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"AgaveAppWindow", title.c_str(),
+                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                              CW_USEDEFAULT, CW_USEDEFAULT, pw, ph,
+                              NULL, NULL, g.instance, w);
+
+    if (!w->hwnd) {
+        appLog("CreateWindowExW failed: %lu", (unsigned long)GetLastError());
+        return false;
+    }
+
+    prepareDwmFrame(w->hwnd);
+
+    if (!w->preloadBundle.empty())
+        macross_set_preload_script(w->preloadBundle.c_str());
+
+    AgaveWebViewCallback cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.on_title = onViewTitle;
+    cb.on_url = onViewUrl;
+    cb.on_progress = onViewProgress;
+    cb.on_status = onViewStatus;
+    cb.on_new_window = onViewNewWindow;
+    cb.on_error = onViewError;
+    cb.on_crashed = onViewCrashed;
+    cb.on_download = onViewDownload;
+    cb.on_message = onViewMessage;
+    cb.on_dialog = onViewDialog;
+    cb.on_context_menu = onViewContextMenu;
+    cb.on_close_window = onViewCloseWindow;
+    cb.on_unresponsive = onViewUnresponsive;
+    cb.on_activate_view = onViewActivate;
+    cb.on_command_dropped = onViewCommandDropped;
+
+    RECT rc;
+
+    GetClientRect(w->hwnd, &rc);
+
+    int cw = rc.right > 0 ? rc.right : pw;
+    int ch = rc.bottom > 0 ? rc.bottom : ph;
+
+    w->view = agave_webview_create(w->hwnd, 0, 0, cw, ch, &cb, w);
+
+    if (!w->view) {
+        appLog("agave_webview_create failed");
+        DestroyWindow(w->hwnd);
+        w->hwnd = NULL;
+        return false;
+    }
+
+    agave_webview_set_device_scale(w->view, MulDiv(windowDpi(w->hwnd), 100, 96));
+    w->lastMaximized = IsZoomed(w->hwnd) ? 1 : 0;
+
+    return true;
+}
+
+static void showAppWindow(AppWindow* w, bool focusOnly)
+{
+    if (!w || !w->hwnd)
+        return;
+
+    if (!w->shown) {
+        w->shown = true;
+        w->lastMaximized = IsZoomed(w->hwnd) ? 1 : 0;
+        ShowWindow(w->hwnd, SW_SHOW);
+        UpdateWindow(w->hwnd);
+    }
+
+    if (focusOnly) {
+        SetForegroundWindow(w->hwnd);
+        if (w->view)
+            agave_webview_set_focus(w->view);
+        return;
+    }
+
+    SetForegroundWindow(w->hwnd);
+
+    if (w->view) {
+        RECT rc;
+
+        GetClientRect(w->hwnd, &rc);
+        agave_webview_set_rect(w->view, 0, 0, rc.right, rc.bottom);
+        agave_webview_set_visible(w->view, 1);
+        agave_webview_set_focus(w->view);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* app realm (native bridge)                                                 */
+/* ------------------------------------------------------------------------- */
+
+static std::string nativeHandle(const std::string& op, const std::string& arg)
+{
+    if (op == "log") {
+        std::string text;
+
+        if (jsonString(arg, "text", &text))
+            appLog("[app] %s", text.c_str());
+        return "{\"ok\":true}";
+    }
+
+    if (op == "window.create") {
+        AppWindow* w = new AppWindow();
+        double d;
+        std::string s;
+        bool b;
+
+        w->id = g.nextWindowId++;
+
+        if (jsonNumber(arg, "width", &d) && d >= 100)
+            w->width = (int)d;
+        if (jsonNumber(arg, "height", &d) && d >= 100)
+            w->height = (int)d;
+        if (jsonNumber(arg, "minWidth", &d) && d > 0)
+            w->minWidth = (int)d;
+        if (jsonNumber(arg, "minHeight", &d) && d > 0)
+            w->minHeight = (int)d;
+        if (jsonString(arg, "title", &s))
+            w->title = s;
+
+        std::string preload;
+
+        if (jsonString(arg, "preload", &preload) && !preload.empty()) {
+            if (!buildPreloadBundle(preload, &w->preloadBundle))
+                appLog("preload bundle failed; continuing without app preload");
+        }
+
+        if (!createAppWindow(w)) {
+            delete w;
+            return "{\"ok\":false,\"error\":\"create window failed\"}";
+        }
+
+        g.windows.push_back(w);
+
+        bool showNow = true;
+
+        if (jsonBool(arg, "show", &b))
+            showNow = b;
+
+        appLog("window created id=%d size=%dx%d show=%d", w->id, w->width, w->height, showNow ? 1 : 0);
+
+        if (showNow)
+            showAppWindow(w, false);
+
+        char res[128];
+        _snprintf(res, sizeof(res) - 1, "{\"id\":%d}", w->id);
+        res[sizeof(res) - 1] = 0;
+        return res;
+    }
+
+    if (op == "window.loadFile" || op == "window.loadURL") {
+        double id = 0;
+
+        if (!jsonNumber(arg, "id", &id))
+            return "{\"ok\":false,\"error\":\"missing id\"}";
+
+        AppWindow* w = findWindow((int)id);
+
+        if (!w || !w->view)
+            return "{\"ok\":false,\"error\":\"no window\"}";
+
+        if (op == "window.loadFile") {
+            std::string path;
+
+            if (!jsonString(arg, "path", &path))
+                return "{\"ok\":false,\"error\":\"missing path\"}";
+
+            std::string url = fileUrlFromPath(path);
+
+            appLog("loadFile -> %s", url.c_str());
+            agave_webview_navigate(w->view, url.c_str());
+        } else {
+            std::string url;
+
+            if (!jsonString(arg, "url", &url))
+                return "{\"ok\":false,\"error\":\"missing url\"}";
+
+            if (!isHttpUrl(url) && url.compare(0, 7, "file://") != 0)
+                return "{\"ok\":false,\"error\":\"unsupported url\"}";
+
+            appLog("loadURL -> %s", url.c_str());
+            agave_webview_navigate(w->view, url.c_str());
+        }
+
+        return "{\"ok\":true}";
+    }
+
+    if (op == "window.reload") {
+        double id = 0;
+
+        if (!jsonNumber(arg, "id", &id))
+            return "{\"ok\":false}";
+
+        AppWindow* w = findWindow((int)id);
+
+        if (w && w->view)
+            agave_webview_reload(w->view);
+
+        return "{\"ok\":true}";
+    }
+
+    if (op.rfind("window.", 0) == 0) {
+        double id = 0;
+        std::string sub = op.substr(7);
+
+        if (!jsonNumber(arg, "id", &id))
+            return "{\"ok\":false}";
+
+        AppWindow* w = findWindow((int)id);
+
+        if (sub == "isDestroyed")
+            return (w && w->hwnd) ? "{\"destroyed\":false}" : "{\"destroyed\":true}";
+
+        if (!w || !w->hwnd)
+            return "{\"ok\":false,\"maximized\":false}";
+
+        if (sub == "show") {
+            showAppWindow(w, false);
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "hide") {
+            ShowWindow(w->hwnd, SW_HIDE);
+            if (w->view)
+                agave_webview_set_visible(w->view, 0);
+            w->shown = false;
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "minimize") {
+            ShowWindow(w->hwnd, SW_MINIMIZE);
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "maximize") {
+            ShowWindow(w->hwnd, SW_MAXIMIZE);
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "unmaximize") {
+            ShowWindow(w->hwnd, SW_RESTORE);
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "close" || sub == "destroy") {
+            PostMessageW(w->hwnd, WM_CLOSE, 0, 0);
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "isMaximized") {
+            return IsZoomed(w->hwnd) ? "{\"maximized\":true}" : "{\"maximized\":false}";
+        }
+
+        if (sub == "setTitle") {
+            std::string title;
+
+            if (jsonString(arg, "title", &title)) {
+                w->title = title;
+                SetWindowTextW(w->hwnd, utf8ToWide(title).c_str());
+            }
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "setBounds") {
+            RECT r;
+            double x, y, ww, hh;
+
+            GetWindowRect(w->hwnd, &r);
+
+            if (jsonNumber(arg, "x", &x) && jsonNumber(arg, "y", &y) &&
+                jsonNumber(arg, "width", &ww) && jsonNumber(arg, "height", &hh)) {
+                int dpi = windowDpi(w->hwnd);
+                SetWindowPos(w->hwnd, NULL, (int)x, (int)y,
+                             MulDiv((int)ww, dpi, 96), MulDiv((int)hh, dpi, 96),
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return "{\"ok\":true}";
+        }
+
+        if (sub == "getBounds") {
+            RECT r;
+
+            GetWindowRect(w->hwnd, &r);
+
+            int dpi = windowDpi(w->hwnd);
+            char out[160];
+
+            _snprintf(out, sizeof(out) - 1, "{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d}",
+                      (int)r.left, (int)r.top, MulDiv((int)(r.right - r.left), 96, dpi),
+                      MulDiv((int)(r.bottom - r.top), 96, dpi));
+            out[sizeof(out) - 1] = 0;
+            return out;
+        }
+
+        return "{\"ok\":false,\"error\":\"unknown window op\"}";
+    }
+
+    if (op == "view.send") {
+        /* `arg` is the raw envelope JSON from the app realm. */
+        if (!arg.empty())
+            queueViewEnvelope(arg);
+        return "{\"ok\":true}";
+    }
+
+    if (op == "app.quit") {
+        g.quitting = true;
+
+        if (!g.quitPosted) {
+            g.quitPosted = true;
+            appLog("app.quit");
+            PostQuitMessage(0);
+        }
+        return "{\"ok\":true}";
+    }
+
+    if (op == "app.setAppUserModelId") {
+        std::string id;
+
+        if (jsonString(arg, "id", &id))
+            appLog("AppUserModelId=%s", id.c_str());
+        return "{\"ok\":true}";
+    }
+
+    if (op == "app.getVersion") {
+        std::string out = "{\"version\":";
+        appendJsonEscaped(&out, g.version);
+        out += "}";
+        return out;
+    }
+
+    if (op == "app.getName") {
+        std::string out = "{\"name\":";
+        appendJsonEscaped(&out, g.name);
+        out += "}";
+        return out;
+    }
+
+    if (op == "app.getPath") {
+        std::string what;
+        std::string p = g.appDir;
+
+        if (jsonString(arg, "name", &what)) {
+            if (what == "userData" || what == "appData" || what == "temp") {
+                wchar_t tmp[MAX_PATH];
+
+                if (GetTempPathW(MAX_PATH, tmp))
+                    p = wideToUtf8(tmp);
+            }
+        }
+
+        std::string out = "{\"path\":";
+        appendJsonEscaped(&out, p);
+        out += "}";
+        return out;
+    }
+
+    if (op == "app.getFileIcon") {
+        std::string path;
+        std::string url;
+
+        if (jsonString(arg, "path", &path))
+            url = getFileIconDataUrl(path);
+
+        if (url.empty())
+            return "{\"url\":null}";
+
+        return "{\"url\":\"" + url + "\"}";
+    }
+
+    if (op == "clipboard.writeText") {
+        std::string text;
+        bool ok = false;
+
+        if (jsonString(arg, "text", &text)) {
+            HWND owner = NULL;
+
+            for (size_t i = 0; i < g.windows.size(); ++i) {
+                if (g.windows[i] && g.windows[i]->hwnd) {
+                    owner = g.windows[i]->hwnd;
+                    break;
+                }
+            }
+
+            ok = clipboardWriteText(text, owner);
+        }
+
+        return ok ? "{\"ok\":true}" : "{\"ok\":false}";
+    }
+
+    if (op == "clipboard.readText") {
+        std::string text;
+
+        if (OpenClipboard(NULL)) {
+            HANDLE h = GetClipboardData(CF_UNICODETEXT);
+
+            if (h) {
+                const wchar_t* p = (const wchar_t*)GlobalLock(h);
+
+                if (p) {
+                    text = wideToUtf8(std::wstring(p));
+                    GlobalUnlock(h);
+                }
+            }
+            CloseClipboard();
+        }
+
+        std::string out = "{\"text\":";
+        appendJsonEscaped(&out, text);
+        out += "}";
+        return out;
+    }
+
+    if (op == "shell.showItemInFolder") {
+        std::string path;
+        bool ok = false;
+
+        if (jsonString(arg, "path", &path))
+            ok = shellRevealPath(path);
+
+        return ok ? "{\"ok\":true}" : "{\"ok\":false}";
+    }
+
+    if (op == "shell.openExternal") {
+        std::string url;
+        bool ok = false;
+
+        if (jsonString(arg, "url", &url))
+            ok = shellOpenExternal(url);
+
+        return ok ? "{\"ok\":true}" : "{\"ok\":false}";
+    }
+
+    return "{\"ok\":false,\"error\":\"unknown op\"}";
+}
+
+static int nativeCall(AntbEngine* engine, AntbValue* self, AntbValue** args,
+                      int argc, AntbValue* out, void* user)
+{
+    std::string op;
+    std::string arg;
+    (void)self;
+    (void)user;
+
+    if (argc > 0 && args[0]) {
+        char* s = antb_to_utf8(args[0]);
+
+        if (s) {
+            op = s;
+            antb_free(s);
+        }
+    }
+
+    if (argc > 1 && args[1]) {
+        char* s = antb_to_utf8(args[1]);
+
+        if (s) {
+            arg = s;
+            antb_free(s);
+        }
+    }
+
+    std::string result;
+
+    if (op == "view.send") {
+        queueViewEnvelope(arg);
+        result = "{\"ok\":true}";
+    } else {
+        result = nativeHandle(op, arg);
+    }
+
+    AntbValue* v = antb_make_string(engine, result.c_str());
+
+    if (!v)
+        return 0;
+
+    antb_value_assign(out, v);
+    antb_value_release(v);
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* app realm pump                                                            */
+/* ------------------------------------------------------------------------- */
+
+static bool evalInApp(const std::string& fn, const std::string& arg)
+{
+    if (!g.appEngine)
+        return false;
+
+    std::string script = fn + "(" + jsQuote(arg) + ");";
+    char* err = NULL;
+
+    AntbValue* r = antb_eval_script(g.appEngine, script.data(), (int)script.size(), &err);
+
+    if (r) {
+        antb_value_release(r);
+        return true;
+    }
+
+    appLog("[app] eval %s failed: %s", fn.c_str(), err ? err : "unknown error");
+
+    if (err)
+        antb_free(err);
+
+    return false;
+}
+
+static void pushEvalToView(const std::string& envelope)
+{
+    AppWindow* target = NULL;
+
+    for (size_t i = 0; i < g.windows.size(); ++i) {
+        if (g.windows[i] && g.windows[i]->view) {
+            target = g.windows[i];
+            break;
+        }
+    }
+
+    if (!target)
+        return;
+
+    std::string script = "window.__agaveAppDeliver(" + jsQuote(envelope) + ");";
+    int rc = agave_webview_eval(target->view, script.c_str());
+
+    if (rc != AGW_CMD_OK)
+        appLog("[view] eval not queued (%d)", rc);
+}
+
+static void pumpApp(void)
+{
+    if (!g.appEngine) {
+        if (!g.quitPosted && GetTickCount() - g.lastWindowClosedTick > 2000) {
+            g.quitPosted = true;
+            PostQuitMessage(0);
+        }
+        return;
+    }
+
+    /* Drain host -> app events, pump JS, then flush app -> view messages. */
+    for (int round = 0; round < 2; ++round) {
+        while (!g.appEvents.empty()) {
+            AppEvent ev = g.appEvents.front();
+
+            g.appEvents.pop_front();
+            evalInApp(ev.fn, ev.arg);
+        }
+
+        antb_pump(g.appEngine);
+
+        char* pending = antb_take_pending_error(g.appEngine);
+
+        if (pending) {
+            appLog("[app] pending error: %s", pending);
+            antb_free(pending);
+        }
+    }
+
+    while (!g.viewOutbox.empty()) {
+        std::string env = g.viewOutbox.front();
+
+        g.viewOutbox.pop_front();
+        pushEvalToView(env);
+    }
+
+    if (!g.latestSample.empty()) {
+        std::string sample = g.latestSample;
+
+        g.latestSample.clear();
+        pushEvalToView(sample);
+    }
+
+    /* Safety net: if the last window is gone and the app never quit itself,
+     * leave instead of running an invisible message loop forever. */
+    if (!g.quitting && g.lastWindowClosedTick &&
+        GetTickCount() - g.lastWindowClosedTick > 1500) {
+        bool anyAlive = false;
+
+        for (size_t i = 0; i < g.windows.size(); ++i) {
+            if (g.windows[i] && g.windows[i]->hwnd) {
+                anyAlive = true;
+                break;
+            }
+        }
+
+        if (!anyAlive) {
+            appLog("all windows closed and app did not quit; exiting");
+            g.quitting = true;
+            g.quitPosted = true;
+            PostQuitMessage(0);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* startup                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static bool readPackageMeta(void)
+{
+    std::string raw;
+
+    if (!readFileWide(utf8ToWide(joinPath(g.appDir, "package.json")), &raw))
+        return false;
+
+    std::string s;
+
+    if (jsonString(raw, "main", &s) && !s.empty())
+        g.mainPath = joinPath(g.appDir, s);
+    else
+        g.mainPath = joinPath(g.appDir, "main.js");
+
+    if (jsonString(raw, "version", &s) && !s.empty())
+        g.version = s;
+
+    if (jsonString(raw, "name", &s) && !s.empty())
+        g.name = s;
+
+    return true;
+}
+
+extern "C" void agave_init_napi_forwarders(void);
+
+static bool startAppRealm(void)
+{
+    agave_init_napi_forwarders();
+
+    void* anchor = &g;
+    g.appEngine = antb_engine_create(&anchor);
+
+    if (!g.appEngine) {
+        appLog("antb_engine_create failed");
+        return false;
+    }
+
+    appLog("antb_engine_create ok");
+
+    std::string config = "{\"appDir\":";
+    appendJsonEscaped(&config, normalizeSlashes(g.appDir));
+    config += ",\"mainPath\":";
+    appendJsonEscaped(&config, normalizeSlashes(g.mainPath));
+    config += ",\"runtimeDir\":";
+    appendJsonEscaped(&config, normalizeSlashes(g.runtimeDir));
+    config += ",\"version\":";
+    appendJsonEscaped(&config, g.version);
+    config += ",\"name\":";
+    appendJsonEscaped(&config, g.name);
+    config += "}";
+
+    AntbValue* global = antb_global(g.appEngine);
+    appLog("antb_global=%p", (void*)global);
+
+    if (!global) {
+        appLog("antb_global failed");
+        return false;
+    }
+
+    AntbValue* native = antb_make_object(g.appEngine);
+    appLog("native object=%p", (void*)native);
+    antb_define_method(g.appEngine, native, "call", nativeCall, NULL);
+    appLog("native method defined");
+    antb_set_prop(g.appEngine, global, "__agaveAppNative", native);
+    antb_value_release(native);
+    appLog("native installed");
+
+    AntbValue* cfg = antb_make_string(g.appEngine, config.c_str());
+    antb_set_prop(g.appEngine, global, "__agaveAppConfig", cfg);
+    antb_value_release(cfg);
+    antb_value_release(global);
+    appLog("config installed: %s", config.c_str());
+
+    std::string bootstrapPath = joinPath(g.runtimeDir, "bootstrap.js");
+    std::string source;
+
+    if (!readFileAnsi(bootstrapPath, &source) || source.empty()) {
+        appLog("runtime bootstrap.js missing: %s", bootstrapPath.c_str());
+        return false;
+    }
+
+    antb_set_filename(g.appEngine, normalizeSlashes(bootstrapPath).c_str());
+
+    char* err = NULL;
+    AntbValue* r = antb_eval_script(g.appEngine, source.data(), (int)source.size(), &err);
+
+    if (!r) {
+        appLog("app bootstrap failed: %s", err ? err : "unknown error");
+
+        std::string msg = std::string("App main failed to start:\n") +
+                          (err ? err : "unknown error") + "\n\n" + g.mainPath;
+        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App", MB_ICONERROR | MB_OK);
+
+        if (err)
+            antb_free(err);
+        return false;
+    }
+
+    antb_value_release(r);
+    appLog("app realm started: %s", g.mainPath.c_str());
+    return true;
+}
+
+static std::string getExeDir()
+{
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+
+    if (n == 0 || n >= MAX_PATH)
+        return ".";
+
+    std::wstring w(path, n);
+    size_t slash = w.find_last_of(L"\\/");
+
+    if (slash != std::wstring::npos)
+        w.resize(slash);
+
+    return wideToUtf8(w);
+}
+
+static std::string resolveFullPath(const std::wstring& in)
+{
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = GetFullPathNameW(in.c_str(), MAX_PATH * 4, buf, NULL);
+
+    if (n == 0 || n >= MAX_PATH * 4)
+        return wideToUtf8(in);
+
+    std::wstring w(buf, n);
+
+    while (w.size() > 3 && (w.back() == L'\\' || w.back() == L'/'))
+        w.pop_back();
+
+    return wideToUtf8(w);
+}
+
+static void cleanupTempBundle(void)
+{
+    if (!g.preloadBundlePath.empty()) {
+        DeleteFileW(utf8ToWide(g.preloadBundlePath).c_str());
+        g.preloadBundlePath.clear();
+    }
+}
+
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
+{
+    (void)previous;
+    (void)commandLine;
+    (void)show;
+
+    g.instance = instance;
+    g.exeDir = getExeDir();
+    g.runtimeDir = joinPath(g.exeDir, "app_runtime");
+    g.systemDpi = 96;
+
+    {
+        wchar_t tempDir[MAX_PATH];
+        DWORD n = GetTempPathW(MAX_PATH, tempDir);
+
+        if (n > 0 && n < MAX_PATH) {
+            g.logPath = wideToUtf8(std::wstring(tempDir, n) + L"agave_app.log");
+            g_logFile = fopen(g.logPath.c_str(), "a");
+
+            if (!g_logFile)
+                OutputDebugStringA("agave_app: temp log open failed\n");
+        }
+
+        if (!g_logFile) {
+            g.logPath = joinPath(g.exeDir, "agave_app.log");
+            g_logFile = fopen(g.logPath.c_str(), "a");
+        }
+    }
+
+    appLog("=== agave_app start (pid %lu) ===", (unsigned long)GetCurrentProcessId());
+
+    enableDpiAwareness();
+    g.systemDpi = systemDpi();
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+
+    GdiplusStartupInput gdipInput;
+    g.gdiplusStarted = (GdiplusStartup(&g.gdiplusToken, &gdipInput, NULL) == Ok);
+
+    /* Parse the app directory from the wide command line (UTF-8 safe). */
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+
+    if (argv && argc > 1) {
+        for (int i = 1; i < argc; ++i) {
+            if (argv[i][0] == L'-')
+                continue;
+            g.appDir = resolveFullPath(argv[i]);
+            break;
+        }
+    }
+
+    if (argv)
+        LocalFree(argv);
+
+    if (g.appDir.empty()) {
+        MessageBoxW(NULL, L"Usage: agave_app.exe <appDir>", L"Agave App", MB_ICONERROR | MB_OK);
+        return 1;
+    }
+
+    if (!readPackageMeta()) {
+        std::string msg = "Cannot read package.json in:\n" + g.appDir;
+        appLog("%s", msg.c_str());
+        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App", MB_ICONERROR | MB_OK);
+        return 1;
+    }
+
+    appLog("appDir=%s main=%s version=%s", g.appDir.c_str(), g.mainPath.c_str(), g.version.c_str());
+
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = appWndProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.hbrBackground = NULL;
+    wc.lpszClassName = L"AgaveAppWindow";
+
+    appLog("registering window class");
+    if (!RegisterClassExW(&wc)) {
+        appLog("RegisterClassExW failed: %lu", (unsigned long)GetLastError());
+        return 1;
+    }
+    appLog("window class registered");
+
+    if (!startAppRealm()) {
+        cleanupTempBundle();
+        if (g.appEngine)
+            antb_engine_destroy(g.appEngine);
+        return 1;
+    }
+
+    /* Run app.whenReady().then(...) and createWindow(). */
+    pumpApp();
+
+    UINT_PTR timer = SetTimer(NULL, 1, 10, NULL);
+    MSG msg;
+
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_TIMER && msg.hwnd == NULL) {
+            pumpApp();
+            continue;
+        }
+
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if (timer)
+        KillTimer(NULL, timer);
+
+    appLog("=== message loop ended ===");
+
+    for (size_t i = 0; i < g.windows.size(); ++i) {
+        AppWindow* w = g.windows[i];
+
+        if (!w)
+            continue;
+
+        if (w->view) {
+            agave_webview_destroy(w->view);
+            w->view = NULL;
+        }
+
+        if (w->hwnd) {
+            DestroyWindow(w->hwnd);
+            w->hwnd = NULL;
+        }
+
+        delete w;
+    }
+
+    g.windows.clear();
+
+    if (g.appEngine) {
+        antb_engine_destroy(g.appEngine);
+        g.appEngine = NULL;
+    }
+
+    cleanupTempBundle();
+
+    if (g.gdiplusStarted)
+        GdiplusShutdown(g.gdiplusToken);
+
+    CoUninitialize();
+
+    if (g_logFile) {
+        fclose(g_logFile);
+        g_logFile = NULL;
+    }
+
+    return 0;
+}

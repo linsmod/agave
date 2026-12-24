@@ -579,6 +579,14 @@ typedef int (*MC_DIALOG_HOOK)(int type, const char* utf8_message,
 MACROSS_API void macross_set_dialog_hook(MC_DIALOG_HOOK hook);
 
 /**
+ * \brief Host bootstrap (preload) script.
+ *
+ * The script at this absolute UTF-8 path is evaluated once in every realm after
+ * the engine shims and before the page's own scripts. NULL or "" disables it.
+ */
+MACROSS_API void macross_set_preload_script(const char* utf8_path);
+
+/**
  * \fn MC_STATUS macross_view_get_scale_factor(MaCrossView* view, int* precent)
  * 
  * \param view  	Pointer to an existing webview object.

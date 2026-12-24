@@ -445,6 +445,11 @@ void macross_set_dialog_hook(MC_DIALOG_HOOK hook)
     AntRuntime::setDialogHook((AntRuntime::DialogHook)hook);
 }
 
+void macross_set_preload_script(const char* utf8_path)
+{
+    AntRuntime::setPreloadScript(utf8_path);
+}
+
 MC_STATUS macross_view_set_scale_factor(MaCrossView* view, int scale)
 {
 	if (!view)

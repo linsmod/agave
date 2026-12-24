@@ -27,6 +27,10 @@ typedef int (*DialogHook)(int type, const char* message, const char* defaultValu
                           char* result, int resultSize);
 void setDialogHook(DialogHook hook);
 
+/* Host bootstrap script: evaluated once per realm after prelude/polyfills and
+ * before the page's own scripts. Pass NULL or "" to disable. */
+void setPreloadScript(const char* path);
+
 /* Creates the JS engine. Safe to call more than once; returns false on failure. */
 bool start();
 
