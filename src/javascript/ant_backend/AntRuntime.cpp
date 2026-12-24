@@ -15129,6 +15129,11 @@ static WebCore::String readClassTokens(WebCore::Element* el)
 
 static void writeClassTokens(WebCore::Element* el, const WebCore::String& tokens)
 {
+    /* classList.add/remove/toggle are no-ops when the token list does not
+     * actually change; writing the same attribute would still invalidate the
+     * element's style and dirty its whole box. */
+    if (readClassTokens(el) == tokens)
+        return;
     WebCore::ExceptionCode ec = 0;
     el->setAttribute(WebCore::String("class"), tokens, ec);
 }
@@ -16251,8 +16256,10 @@ int globalClassOp(AntbEngine* engine, AntbValue*, AntbValue** args, int argc,
                 writeClassTokens(el, tokens.isEmpty() ? name : tokens + " " + name);
             contains = true;
         } else if (!strcmp(op, "remove")) {
-            writeClassTokens(el, tokensWithout(tokens, name));
-            contains = false;
+            if (contains) {
+                writeClassTokens(el, tokensWithout(tokens, name));
+                contains = false;
+            }
         } else if (!strcmp(op, "toggle")) {
             if (contains) {
                 writeClassTokens(el, tokensWithout(tokens, name));
@@ -16314,21 +16321,8 @@ static int classListRemove(AntbEngine*, AntbValue*, AntbValue** args, int argc, 
     {
         WebCore::String name = WebCore::String::fromUTF8(token);
         WebCore::String tokens = readClassTokens(el);
-        WebCore::String rebuilt;
-        unsigned start = 0;
-
-        for (unsigned i = 0; i <= tokens.length(); ++i) {
-            if (i == tokens.length() || tokens[i] == ' ') {
-                if (i > start) {
-                    WebCore::String part = tokens.substring(start, i - start);
-                    if (part != name)
-                        rebuilt = rebuilt.isEmpty() ? part : rebuilt + " " + part;
-                }
-                start = i + 1;
-            }
-        }
-
-        writeClassTokens(el, rebuilt);
+        if (tokenListContains(tokens, name))
+            writeClassTokens(el, tokensWithout(tokens, name));
     }
 
     antb_free(token);

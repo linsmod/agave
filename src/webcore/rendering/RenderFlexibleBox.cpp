@@ -28,6 +28,10 @@
 #include "CharacterNames.h"
 #include "RenderLayer.h"
 #include "RenderView.h"
+#include "Element.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 using namespace std;
 
@@ -56,6 +60,32 @@ struct LineItem {
     bool frozen;
     int violationSign;  /* +1 clamped up to min, -1 clamped down to max, 0 none */
 };
+
+/* A flex item with an explicit flex-basis and a non-automatic min main size
+ * does not need a trial layout at its natural size: its base size comes from
+ * the basis alone.  Laying it out at the container's stale natural size made
+ * every flex pass relayout the whole subtree twice (e.g. a `flex:1` table
+ * column measured at 887px and then 1310px), repainting every cell. */
+static bool flexBasisSkipsMeasurement(RenderObject* child, bool horizontal, int innerMain)
+{
+    if (child->isPositioned() || child->style()->boxFlex() <= 0.0f)
+        return false;
+    if (child->style()->marginLeft().isPercent() || child->style()->marginRight().isPercent() ||
+        child->style()->marginTop().isPercent() || child->style()->marginBottom().isPercent())
+        return false;
+    Length basis = child->style()->flexBasis();
+    if (basis.isAuto() || !(basis.isFixed() || basis.isPercent() || basis.isCalculated()))
+        return false;
+    if (horizontal) {
+        if (child->style()->minWidthIsAuto())
+            return false;
+    } else {
+        if (child->style()->minHeight().isAuto())
+            return false;
+    }
+    (void)innerMain;
+    return true;
+}
 }
 
 class FlexBoxIterator {
@@ -302,10 +332,16 @@ void RenderFlexibleBox::layoutBlock(bool relayoutChildren)
     calcHeight();
     m_overflowWidth = m_width;
 
-    if (previousWidth != m_width || previousHeight != m_height ||
-        (parent()->isFlexibleBox() && parent()->style()->boxOrient() == HORIZONTAL &&
-         parent()->style()->boxAlign() == BSTRETCH))
+    if (previousWidth != m_width || previousHeight != m_height)
         relayoutChildren = true;
+
+    if (getenv("AGB_FLEXDBG") && node() && node()->isElementNode()) {
+        WebCore::String cls = static_cast<WebCore::Element*>(node())->getAttribute("class");
+        CString c8 = cls.utf8();
+        const char* cs = c8.data() ? c8.data() : "";
+        if (!strcmp(cs, "row") || !strcmp(cs, "content") || !strcmp(cs, "table-wrap") || !strcmp(cs, "details") || !strcmp(cs, "table-body") || !strcmp(cs, "thead") || !strcmp(cs, "pagerow") || !strcmp(cs, "tabs") || !strcmp(cs, "tab") || !strcmp(cs, "vitals") || !strcmp(cs, "titlebar") || !strcmp(cs, "statusbar") || !strcmp(cs, "cell"))
+            fprintf(stderr, "[flexdbg] %p class=%s w=%d h=%d prevW=%d prevH=%d relayout=%d self=%d child=%d\n", (void*)this, cs, m_width, m_height, previousWidth, previousHeight, (int)relayoutChildren, (int)selfNeedsLayout(), (int)normalChildNeedsLayout());
+    }
 
     /* Cross-axis placement runs below, after `m_height` is zeroed for the
      * flex pass. Keep the resolved height (any specified/percentage height
@@ -330,10 +366,41 @@ void RenderFlexibleBox::layoutBlock(bool relayoutChildren)
             m_layer->setHasVerticalScrollbar(true);
     }
 
+    // Flexing lays children out in multiple passes.  The intermediate passes
+    // only measure natural sizes and are followed by the final flex
+    // distribution; repainting them made every sample invalidate a huge band
+    // that immediately returned to its previous size.  Save each direct
+    // child's pre-flex bounds, suppress its own repaint checks during the
+    // passes, then compare against the pre-flex bounds once the final
+    // geometry is settled.
+    struct SavedChildBounds {
+        RenderObject* child;
+        IntRect bounds;
+        IntRect outline;
+    };
+    Vector<SavedChildBounds> savedChildBounds;
+    for (RenderObject* c = firstChild(); c; c = c->nextSibling()) {
+        if (c->isPositioned())
+            continue;
+        SavedChildBounds s;
+        s.child = c;
+        s.bounds = c->absoluteClippedOverflowRect();
+        s.outline = c->absoluteOutlineBox();
+        savedChildBounds.append(s);
+        c->setFlexSuppressRepaint(true);
+    }
+
     if (isHorizontal())
         layoutHorizontalBox(relayoutChildren);
     else
         layoutVerticalBox(relayoutChildren);
+
+    for (unsigned i = 0; i < savedChildBounds.size(); ++i) {
+        RenderObject* c = savedChildBounds[i].child;
+        c->setFlexSuppressRepaint(false);
+        if (c->checkForRepaintDuringLayout())
+            c->repaintAfterLayoutIfNeeded(savedChildBounds[i].bounds, savedChildBounds[i].outline);
+    }
 
     int oldHeight = m_height;
     calcHeight();
@@ -439,15 +506,20 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
 
         child->setOverrideSize(-1);
         child->calcVerticalMargins();
-        child->layoutIfNeeded();
+        Length basis = child->style()->flexBasis();
+        bool skipMeasure = m_preFlexHeight > 0 && flexBasisSkipsMeasurement(child, true, innerWidth);
+        int pendingBasis = 0;
+        if (skipMeasure)
+            pendingBasis = max(0, basis.calcValue(innerWidth));
+        else
+            child->layoutIfNeeded();
 
         int bordersPlusPadding = child->borderLeft() + child->borderRight()
                                + child->paddingLeft() + child->paddingRight();
-        Length basis = child->style()->flexBasis();
         int contentW;
 
         if (!basis.isAuto())
-            contentW = max(0, basis.calcValue(innerWidth));
+            contentW = skipMeasure ? pendingBasis : max(0, basis.calcValue(innerWidth));
         else if (child->style()->width().isAuto())
             contentW = max(0, child->maxPrefWidth() - bordersPlusPadding);
         else
@@ -648,15 +720,9 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
                       + child->paddingLeft() + child->paddingRight();
 
         child->setOverrideSize(borderBox);
-        child->setChildNeedsLayout(true, false);
-        {
-            bool hadLayout = child->needsLayout();
-            child->layoutIfNeeded();
-            if (flexDebugEnabled())
-                fprintf(stderr, "[flex] widthpass box=%p child=%p needed=%d h=%d stretch=%d\n",
-                        (void*)this, (void*)child, hadLayout ? 1 : 0, child->height(),
-                        m_stretchingChildren ? 1 : 0);
-        }
+        if (child->needsLayout() || child->width() != items[i].contentWidth)
+            child->setChildNeedsLayout(true, false);
+        child->layoutIfNeeded();
         items[i].outerWidth = child->width() + child->marginLeft() + child->marginRight();
         items[i].outerHeight = child->height() + child->marginTop() + child->marginBottom();
     }
@@ -693,6 +759,8 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
         for (unsigned i = 0; i < items.size(); ++i) {
             RenderObject* child = items[i].child;
             if (!child->style()->height().isAuto())
+                continue;
+            if (!child->needsLayout() && items[i].outerHeight == tallest)
                 continue;
             child->setChildNeedsLayout(true, false);
             child->layoutIfNeeded();
@@ -1475,8 +1543,26 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
             // Add in the child's marginTop to our height.
             m_height += child->marginTop();
     
-            // Now do a layout.
-            child->layoutIfNeeded();
+            // Now do a layout.  A flexible child with a definite flex-basis and
+            // a non-automatic min main size knows its base height without a
+            // trial layout; skip it here so it is only laid out once at its
+            // final stretched height instead of oscillating between natural
+            // and stretched heights (which relaid and repainted its subtree
+            // on every flex pass).
+            bool skipMeasure = !m_flexingChildren && m_preFlexHeight > 0 &&
+                flexBasisSkipsMeasurement(child, false, max(0, m_preFlexHeight - borderTop() - borderBottom() - paddingTop() - paddingBottom()));
+            int measuredHeight = 0;
+            if (skipMeasure) {
+                int verticalMain = max(0, m_preFlexHeight - borderTop() - borderBottom() - paddingTop() - paddingBottom());
+                int basisContent = max(0, child->style()->flexBasis().calcValue(verticalMain));
+                int basisBorderBox = basisContent + child->borderTop() + child->borderBottom()
+                                   + child->paddingTop() + child->paddingBottom();
+                child->setOverrideSize(basisBorderBox);
+                measuredHeight = basisBorderBox;
+            } else {
+                child->layoutIfNeeded();
+                measuredHeight = child->height();
+            }
     
             // We can place the child now, using our value of box-align.
             int childX = borderLeft() + paddingLeft();
@@ -1501,7 +1587,7 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
     
             // Place the child.
             placeChild(child, childX, m_height);
-            m_height += child->height() + child->marginBottom();
+            m_height += measuredHeight + child->marginBottom();
     
             if (child->isRenderBlock())
                 static_cast<RenderBlock*>(child)->addVisualOverflow(static_cast<RenderBlock*>(child)->floatRect());
@@ -1798,3 +1884,4 @@ const char *RenderFlexibleBox::renderName() const
 }
 
 } // namespace WebCore
+

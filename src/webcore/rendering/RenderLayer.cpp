@@ -274,9 +274,14 @@ void RenderLayer::updateLayerPositions(bool doFullRepaint, bool checkForRepaint)
         if (checkForRepaint) {
             if (view && !view->printing()) {
                 if (m_needsFullRepaint) {
+                    if (getenv("AGB_DIRTY_LOG") && (long long)m_repaintRect.width() * m_repaintRect.height() > 60000) fprintf(stderr, "[layer-old] %dx%d@%d,%d\n", m_repaintRect.width(), m_repaintRect.height(), m_repaintRect.x(), m_repaintRect.y());
+                    setDirtyOrigin(m_object, __LINE__);
                     view->repaintViewRectangle(m_repaintRect);
-                    if (newRect != m_repaintRect)
+                    if (newRect != m_repaintRect) {
+                        if (getenv("AGB_DIRTY_LOG") && (long long)newRect.width() * newRect.height() > 60000) fprintf(stderr, "[layer-new] %dx%d@%d,%d\n", newRect.width(), newRect.height(), newRect.x(), newRect.y());
+                        setDirtyOrigin(m_object, __LINE__);
                         view->repaintViewRectangle(newRect);
+                    }
                 } else
                     m_object->repaintAfterLayoutIfNeeded(m_repaintRect, m_outlineBox);
             }
@@ -796,6 +801,11 @@ void RenderLayer::scrollToOffset(int x, int y, bool updateScrollbars, bool repai
         if (x > maxX) x = maxX;
         if (y > maxY) y = maxY;
     }
+    
+    // Setting scrollTop/scrollLeft to the value it already has must not
+    // reposition layers, fire scroll events or repaint the whole scroll box.
+    if (x == m_scrollX + m_scrollOriginX && y == m_scrollY)
+        return;
     
     // FIXME: Eventually, we will want to perform a blit.  For now never
     // blit, since the check for blitting is going to be very
@@ -1352,6 +1362,12 @@ RenderLayer::updateScrollInfoAfterLayout()
     // overflow:auto may need to lay out again if scrollbars got added/removed.
     bool scrollbarsChanged = (m_object->hasAutoHorizontalScrollbar() && haveHorizontalBar != horizontalOverflow) || 
                              (m_object->hasAutoVerticalScrollbar() && haveVerticalBar != verticalOverflow);    
+    if (getenv("AGB_SCROLLDBG") && m_object->node() && m_object->node()->isElementNode()) {
+        WebCore::String cls = static_cast<WebCore::Element*>(m_object->node())->getAttribute("class");
+        CString c8 = cls.utf8();
+        if (!strcmp(c8.data() ? c8.data() : "", "table-body"))
+            fprintf(stderr, "[scroll] changed=%d haveV=%d vOver=%d hV=%d hOver=%d sh=%d ch=%d\n", (int)scrollbarsChanged, (int)haveVerticalBar, (int)verticalOverflow, (int)haveHorizontalBar, (int)horizontalOverflow, scrollHeight(), m_object->clientHeight());
+    }    
     if (scrollbarsChanged) {
         if (m_object->hasAutoHorizontalScrollbar())
             setHasHorizontalScrollbar(horizontalOverflow);

@@ -48,6 +48,7 @@
 #include <windows.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <algorithm>
 #include "WebEngine.h"
 #include "WebEncoding.h"
 #include "WebCallback.h"
@@ -101,6 +102,18 @@ public:
 		ps_set_filter(m_context, FILTER_NEAREST);
 	}
 
+	void addDirtyRect(const IntRect& r)
+	{
+		// Keep the exact damage list bounded; if it grows beyond this, fall
+		// back to the union rect (correct, just less selective).
+		if (m_dirtyRects.size() >= 4096) {
+			m_dirtyRects.clear();
+			m_dirtyRects.append(m_drawRect);
+		} else {
+			m_dirtyRects.append(r);
+		}
+	}
+
 	struct _mc_view* m_view;
 	unsigned char* m_buffer;
 	int m_width;
@@ -111,6 +124,7 @@ public:
 	ps_context* m_context;
 	// webkit object
 	IntRect m_drawRect;
+	Vector<IntRect> m_dirtyRects;
 	IntSize m_minLayoutSize;
 	IntSize m_oldLayoutSize;
     RefPtr<Frame> m_frame;
@@ -239,6 +253,89 @@ void WebView::scrollRect(int sx, int sy, int x, int y, int width, int height)
 	updateRect(x, y, width, height);
 }
 
+static int g_dbgDirtyCount = 0;
+static long long g_dbgDirtyArea = 0;
+static IntSize g_dbgDirtyMax(0, 0);
+static IntPoint g_dbgDirtyMaxPos(0, 0);
+
+static bool dirtyRectLessY(const IntRect& a, const IntRect& b)
+{
+	if (a.y() != b.y())
+		return a.y() < b.y();
+	if (a.x() != b.x())
+		return a.x() < b.x();
+	return a.height() < b.height();
+}
+
+static bool dirtyRectLessX(const IntRect& a, const IntRect& b)
+{
+	if (a.x() != b.x())
+		return a.x() < b.x();
+	return a.right() < b.right();
+}
+
+/* Merge the frame's damage rects into a small set of disjoint paint clips.
+ * One union rect made a handful of changed table cells repaint the whole
+ * viewport; grouping rects into horizontal bands (and nearby x clusters
+ * inside each band) keeps all pixels covered while letting the paint walk
+ * cull everything outside each clip. */
+static void buildPaintClips(const Vector<IntRect>& dirty, const IntRect& fallback, int viewW, int viewH, Vector<IntRect>& clips)
+{
+	clips.clear();
+	IntRect viewport(0, 0, viewW, viewH);
+	Vector<IntRect> src;
+	for (unsigned idx = 0; idx < dirty.size(); ++idx) {
+		IntRect r = dirty[idx];
+		r.intersect(viewport);
+		if (!r.isEmpty())
+			src.append(r);
+	}
+	if (src.isEmpty()) {
+		if (!fallback.isEmpty())
+			clips.append(fallback);
+		return;
+	}
+
+	std::sort(src.begin(), src.end(), dirtyRectLessY);
+
+	const int yGap = 6;
+	const int xGap = 32;
+	unsigned i = 0;
+	while (i < src.size()) {
+		unsigned j = i;
+		int top = src[i].y();
+		int bottom = src[i].bottom();
+		while (j < src.size() && src[j].y() <= bottom + yGap) {
+			int b = src[j].bottom();
+			if (b > bottom)
+				bottom = b;
+			++j;
+		}
+		std::sort(src.begin() + i, src.begin() + j, dirtyRectLessX);
+		unsigned k = i;
+		while (k < j) {
+			unsigned m = k;
+			int left = src[k].x();
+			int right = src[k].right();
+			while (m < j && src[m].x() <= right + xGap) {
+				int r = src[m].right();
+				if (r > right)
+					right = r;
+				++m;
+			}
+			clips.append(IntRect(left, top, right - left, bottom - top));
+			k = m;
+		}
+		i = j;
+	}
+
+	if (clips.size() > 24) {
+		clips.clear();
+		if (!fallback.isEmpty())
+			clips.append(fallback);
+	}
+}
+
 void WebView::updateRect(int x, int y, int width, int height)
 {
 	/* The host surface is exactly the viewport, so anything outside it cannot be
@@ -253,6 +350,17 @@ void WebView::updateRect(int x, int y, int width, int height)
 		return;
 
 	d->m_drawRect.unite(rect);
+	d->addDirtyRect(rect);
+	if (getenv("AGB_RECTS_LOG")) {
+		const char* we = dirtyOriginWhichEl();
+		fprintf(stderr, "[dr] %d,%d %dx%d el=%s reason=%d\n", rect.x(), rect.y(), rect.width(), rect.height(), (we && we[0]) ? we : "?", dirtyOriginReason());
+	}
+	if (getenv("AGB_DIRTY_LOG")) {
+		g_dbgDirtyCount++;
+		g_dbgDirtyArea += (long long)rect.width() * rect.height();
+		if ((long long)rect.width() * rect.height() > (long long)g_dbgDirtyMax.width() * g_dbgDirtyMax.height()) { g_dbgDirtyMax = rect.size(); g_dbgDirtyMaxPos = rect.location(); }
+		if ((long long)rect.width() * rect.height() > 60000) fprintf(stderr, "[bigdirty] %dx%d@%d,%d\n", rect.width(), rect.height(), rect.x(), rect.y());
+	}
 
 	if (cb_invalidate_rect) {
 		IntRect rc = d->m_drawRect;
@@ -263,7 +371,11 @@ void WebView::updateRect(int x, int y, int width, int height)
 
 void WebView::setDirtyRect(int x, int y, int width, int height)
 {
-	d->m_drawRect.unite(IntRect(x, y, width, height));
+	IntRect rect(x, y, width, height);
+	d->m_drawRect.unite(rect);
+	rect.intersect(IntRect(0, 0, d->m_width, d->m_height));
+	if (!rect.isEmpty())
+		d->addDirtyRect(rect);
 }
 
 _mc_size WebView::getSize(void) const
@@ -347,12 +459,34 @@ void WebView::paintView(void)
 		 * (a partially decoded image asks for the next slice), and that request
 		 * must survive into the next frame instead of being cleared here. */
 		d->m_drawRect = IntRect(0, 0, 0, 0);
+		Vector<IntRect> clips;
+		int clipCount = 0;
+		long long clipArea = 0;
 		if (!painted.isEmpty()) {
-			GraphicsContext gc(d->m_context);
-			gc.save();
-			gc.clip(painted);
-			d->m_frameView->paint(&gc, painted);
-			gc.restore();
+			if (getenv("AGB_PAINT_FULL")) {
+				clips.append(painted);
+				d->m_dirtyRects.clear();
+			} else if (getenv("AGB_PAINT_ONE_CLIP")) {
+				clips.append(painted);
+				d->m_dirtyRects.clear();
+			} else {
+				buildPaintClips(d->m_dirtyRects, painted, d->m_width, d->m_height, clips);
+				d->m_dirtyRects.clear();
+			}
+			if (clips.isEmpty())
+				clips.append(painted);
+			clipCount = (int)clips.size();
+			for (unsigned ci = 0; ci < clips.size(); ++ci) {
+				const IntRect& clip = clips[ci];
+				clipArea += (long long)clip.width() * clip.height();
+				GraphicsContext gc(d->m_context);
+				gc.save();
+				gc.clip(clip);
+				d->m_frameView->paint(&gc, clip);
+				gc.restore();
+			}
+		} else {
+			d->m_dirtyRects.clear();
 		}
 		QueryPerformanceCounter(&t2);
 
@@ -360,6 +494,14 @@ void WebView::paintView(void)
 		paintMs  = (double)(t2.QuadPart - t1.QuadPart) * 1000.0 / (double)freq.QuadPart;
 
 		double decodeMs = imageDecodeStatsPeekMs();
+
+		if (getenv("AGB_DIRTY_LOG") && !painted.isEmpty()) {
+			fprintf(stderr, "[dirty] n=%d sum=%lld max=%dx%d@%d,%d union=%dx%d@%d,%d clips=%d clipsum=%lld paint=%.1fms\n",
+			        g_dbgDirtyCount, g_dbgDirtyArea, g_dbgDirtyMax.width(), g_dbgDirtyMax.height(), g_dbgDirtyMaxPos.x(), g_dbgDirtyMaxPos.y(),
+			        painted.width(), painted.height(), painted.x(), painted.y(), clipCount, clipArea, paintMs);
+			fflush(stderr);
+			g_dbgDirtyCount = 0; g_dbgDirtyArea = 0; g_dbgDirtyMax = IntSize(0, 0);
+		}
 
 		imageDecodeStatsEndFrame();
 

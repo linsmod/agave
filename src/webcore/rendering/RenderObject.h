@@ -697,6 +697,7 @@ public:
 
     // Repaint only if our old bounds and new bounds are different.
     bool repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const IntRect& oldOutlineBox);
+    void setFlexSuppressRepaint(bool b) { m_flexSuppressRepaint = b; }
 
     // Repaint only if the object moved.
     virtual void repaintDuringLayoutIfMoved(const IntRect& rect);
@@ -899,6 +900,7 @@ private:
     bool m_inline                    : 1;
     bool m_replaced                  : 1;
     bool m_isDragging                : 1;
+    bool m_flexSuppressRepaint       : 1;
 
     bool m_hasLayer                  : 1;
     bool m_hasOverflowClip           : 1;
@@ -929,6 +931,12 @@ inline FloatPoint adjustFloatPointForAbsoluteZoom(const FloatPoint& point, Rende
     return FloatPoint(point.x() / zoomFactor, point.y() / zoomFactor);
 }
 
+// Debug origin of the dirty rect currently being reported (which element and
+// the invalidation callsite line).
+void setDirtyOrigin(RenderObject* object, int reason);
+const char* dirtyOriginWhichEl();
+int dirtyOriginReason();
+
 } // namespace WebCore
 
 #ifndef NDEBUG
@@ -937,3 +945,4 @@ void showTree(const WebCore::RenderObject*);
 #endif
 
 #endif // RenderObject_h
+

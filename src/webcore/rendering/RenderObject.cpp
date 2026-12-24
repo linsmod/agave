@@ -63,12 +63,79 @@
 #include "TextResourceDecoder.h"
 #include "TextStream.h"
 #include <algorithm>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <string.h>
 
 #ifndef NDEBUG
 #include <stdio.h>
 #endif
 
 using namespace std;
+
+namespace WebCore {
+
+static char g_dirtyWhichEl[200] = "";
+static int g_dirtyReason = 0;
+
+static void appendDirtyString(char* dst, const char* src, size_t cap)
+{
+    if (!src || !src[0])
+        return;
+    size_t cur = strlen(dst);
+    if (cur + 1 >= cap)
+        return;
+    strncat(dst, src, cap - cur - 1);
+}
+
+void setDirtyOrigin(RenderObject* object, int reason)
+{
+    if (!object) {
+        g_dirtyWhichEl[0] = 0;
+        g_dirtyReason = 0;
+        return;
+    }
+    g_dirtyWhichEl[0] = 0;
+    const char* rn = object->renderName();
+    appendDirtyString(g_dirtyWhichEl, rn ? rn : "?", sizeof(g_dirtyWhichEl));
+    Node* n = object->node();
+    while (n && n->isTextNode())
+        n = n->parentNode();
+    if (n && n->isElementNode()) {
+        Element* e = static_cast<Element*>(n);
+        g_dirtyWhichEl[0] = 0;
+        String tag = e->tagName();
+        CString t8 = tag.utf8();
+        appendDirtyString(g_dirtyWhichEl, t8.data(), sizeof(g_dirtyWhichEl));
+        String id = e->getAttribute("id");
+        CString i8 = id.utf8();
+        if (i8.data() && i8.data()[0]) {
+            appendDirtyString(g_dirtyWhichEl, "#", sizeof(g_dirtyWhichEl));
+            appendDirtyString(g_dirtyWhichEl, i8.data(), sizeof(g_dirtyWhichEl));
+        }
+        String cls = e->getAttribute("class");
+        CString c8 = cls.utf8();
+        if (c8.data() && c8.data()[0]) {
+            appendDirtyString(g_dirtyWhichEl, ".", sizeof(g_dirtyWhichEl));
+            appendDirtyString(g_dirtyWhichEl, c8.data(), sizeof(g_dirtyWhichEl));
+        }
+    }
+    g_dirtyReason = reason;
+}
+
+const char* dirtyOriginWhichEl()
+{
+    return g_dirtyWhichEl;
+}
+
+int dirtyOriginReason()
+{
+    return g_dirtyReason;
+}
+
+} // namespace WebCore
 
 namespace WebCore {
 
@@ -197,6 +264,7 @@ RenderObject::RenderObject(Node* node)
     , m_inline(true)
     , m_replaced(false)
     , m_isDragging(false)
+    , m_flexSuppressRepaint(false)
     , m_hasLayer(false)
     , m_hasOverflowClip(false)
     , m_hasOverrideSize(false)
@@ -1835,7 +1903,23 @@ void RenderObject::repaint(bool immediate)
     RenderView* view = static_cast<RenderView*>(o);
     if (view->printing())
         return; // Don't repaint if we're printing.
-    view->repaintViewRectangle(absoluteClippedOverflowRect(), immediate);
+    IntRect dbgR = absoluteClippedOverflowRect();
+    if (getenv("AGB_DIRTY_LOG") && (long long)dbgR.width() * dbgR.height() > 60000) {
+        WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class");
+        CString c8 = cls.utf8();
+        fprintf(stderr, "[repaint] %s %s %dx%d@%d,%d\n", renderName(), c8.data() ? c8.data() : "", dbgR.width(), dbgR.height(), dbgR.x(), dbgR.y());
+        if (!strcmp(c8.data() ? c8.data() : "", "table-body")) {
+            void* bt[10];
+            USHORT n = CaptureStackBackTrace(1, 10, bt, NULL);
+            HMODULE hm = GetModuleHandleA("libagave.dll");
+            fprintf(stderr, "[bt]");
+            for (int bi = 0; bi < (int)n; ++bi)
+                fprintf(stderr, " %llx", (unsigned long long)((char*)bt[bi] - (char*)hm));
+            fprintf(stderr, "\n");
+        }
+        fflush(stderr);
+    }
+    if (getenv("AGB_REPAINT_LOG")) { WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class"); CString c8 = cls.utf8(); fprintf(stderr, "[robrep] %s class=%s %dx%d@%d,%d\n", renderName(), c8.data() ? c8.data() : "", dbgR.width(), dbgR.height(), dbgR.x(), dbgR.y()); } setDirtyOrigin(this, __LINE__); view->repaintViewRectangle(dbgR, immediate);
 }
 
 void RenderObject::repaintRectangle(const IntRect& r, bool immediate)
@@ -1851,17 +1935,34 @@ void RenderObject::repaintRectangle(const IntRect& r, bool immediate)
         return; // Don't repaint if we're printing.
     IntRect absRect(r);
     computeAbsoluteRepaintRect(absRect);
-    view->repaintViewRectangle(absRect, immediate);
+    if (getenv("AGB_DIRTY_LOG") && (long long)absRect.width() * absRect.height() > 60000) {
+        WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class");
+        CString c8 = cls.utf8();
+        fprintf(stderr, "[rect] %s %s %dx%d@%d,%d\n", renderName(), c8.data() ? c8.data() : "", absRect.width(), absRect.height(), absRect.x(), absRect.y());
+        fflush(stderr);
+    }
+    if (getenv("AGB_REPAINT_LOG")) { WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class"); CString c8 = cls.utf8(); fprintf(stderr, "[rectrep] %s class=%s %dx%d@%d,%d\n", renderName(), c8.data() ? c8.data() : "", absRect.width(), absRect.height(), absRect.x(), absRect.y()); } setDirtyOrigin(this, __LINE__); view->repaintViewRectangle(absRect, immediate);
 }
 
 bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const IntRect& oldOutlineBox)
 {
+    if (m_flexSuppressRepaint)
+        return false;
     RenderView* v = view();
     if (v->printing())
         return false; // Don't repaint if we're printing.
 
     IntRect newBounds = absoluteClippedOverflowRect();
     IntRect newOutlineBox;
+
+    if (getenv("AGB_DIRTY_LOG") && ((long long)oldBounds.width() * oldBounds.height() > 60000 || (long long)newBounds.width() * newBounds.height() > 60000)) {
+        WebCore::String cls;
+        if (node() && node()->isElementNode())
+            cls = static_cast<WebCore::Element*>(node())->getAttribute("class");
+        CString c8 = cls.utf8();
+        fprintf(stderr, "[afterlayout] %s %s old=%dx%d@%d,%d new=%dx%d@%d,%d full=%d\n", renderName(), c8.data() ? c8.data() : "", oldBounds.width(), oldBounds.height(), oldBounds.x(), oldBounds.y(), newBounds.width(), newBounds.height(), newBounds.x(), newBounds.y(), (int)selfNeedsLayout());
+        fflush(stderr);
+    }
 
     bool fullRepaint = selfNeedsLayout();
     // Presumably a background or a border exists if border-fit:lines was specified.
@@ -1873,8 +1974,10 @@ bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const In
             fullRepaint = true;
     }
     if (fullRepaint) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(oldBounds);
         if (newBounds != oldBounds)
+            setDirtyOrigin(this, __LINE__);
             v->repaintViewRectangle(newBounds);
         return true;
     }
@@ -1883,28 +1986,40 @@ bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const In
         return false;
 
     int deltaLeft = newBounds.x() - oldBounds.x();
-    if (deltaLeft > 0)
+    if (deltaLeft > 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(oldBounds.x(), oldBounds.y(), deltaLeft, oldBounds.height()));
-    else if (deltaLeft < 0)
+    } else if (deltaLeft < 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(newBounds.x(), newBounds.y(), -deltaLeft, newBounds.height()));
+    }
 
     int deltaRight = newBounds.right() - oldBounds.right();
-    if (deltaRight > 0)
+    if (deltaRight > 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(oldBounds.right(), newBounds.y(), deltaRight, newBounds.height()));
-    else if (deltaRight < 0)
+    } else if (deltaRight < 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(newBounds.right(), oldBounds.y(), -deltaRight, oldBounds.height()));
+    }
 
     int deltaTop = newBounds.y() - oldBounds.y();
-    if (deltaTop > 0)
+    if (deltaTop > 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(oldBounds.x(), oldBounds.y(), oldBounds.width(), deltaTop));
-    else if (deltaTop < 0)
+    } else if (deltaTop < 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(newBounds.x(), newBounds.y(), newBounds.width(), -deltaTop));
+    }
 
     int deltaBottom = newBounds.bottom() - oldBounds.bottom();
-    if (deltaBottom > 0)
+    if (deltaBottom > 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(newBounds.x(), oldBounds.bottom(), newBounds.width(), deltaBottom));
-    else if (deltaBottom < 0)
+    } else if (deltaBottom < 0) {
+        setDirtyOrigin(this, __LINE__);
         v->repaintViewRectangle(IntRect(oldBounds.x(), newBounds.bottom(), oldBounds.width(), -deltaBottom));
+    }
 
     if (newOutlineBox == oldOutlineBox)
         return false;
@@ -1925,6 +2040,7 @@ bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const In
         int right = min(newBounds.right(), oldBounds.right());
         if (rightRect.x() < right) {
             rightRect.setWidth(min(rightRect.width(), right - rightRect.x()));
+            setDirtyOrigin(this, __LINE__);
             v->repaintViewRectangle(rightRect);
         }
     }
@@ -1939,6 +2055,7 @@ bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const In
         int bottom = min(newBounds.bottom(), oldBounds.bottom());
         if (bottomRect.y() < bottom) {
             bottomRect.setHeight(min(bottomRect.height(), bottom - bottomRect.y()));
+            setDirtyOrigin(this, __LINE__);
             v->repaintViewRectangle(bottomRect);
         }
     }
@@ -3187,3 +3304,8 @@ void showTree(const WebCore::RenderObject* ro)
 }
 
 #endif
+
+
+
+
+

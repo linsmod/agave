@@ -1559,7 +1559,22 @@ void Node::setTextContent(const String &text, ExceptionCode& ec)
         case ENTITY_REFERENCE_NODE:
         case DOCUMENT_FRAGMENT_NODE: {
             ContainerNode *container = static_cast<ContainerNode *>(this);
-            
+            Node* first = container->firstChild();
+
+            // Reuse a single existing text child so setting the same text (a
+            // very common per-frame update in reactive UIs) is a no-op and a
+            // changed text only dirties the text renderer.  Rebuilding the
+            // subtree every time invalidated the whole cell/paragraph.
+            if (first && first->isTextNode() && !first->nextSibling()) {
+                if (text.isEmpty())
+                    container->removeChildren();
+                else
+                    static_cast<Text*>(first)->setData(text, ec);
+                break;
+            }
+            if (!first && text.isEmpty())
+                break;
+
             container->removeChildren();
             
             if (!text.isEmpty())
@@ -1672,3 +1687,4 @@ void showTree(const WebCore::Node* node)
 }
 
 #endif
+

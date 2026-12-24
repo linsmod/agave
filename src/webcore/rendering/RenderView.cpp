@@ -28,6 +28,8 @@
 #include "FrameView.h"
 #include "GraphicsContext.h"
 #include "RenderLayer.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 namespace WebCore {
 
@@ -214,10 +216,12 @@ void RenderView::repaintViewRectangle(const IntRect& ur, bool immediate)
 
     // We always just invalidate the root view, since we could be an iframe that is clipped out
     // or even invisible.
+    if (getenv("AGB_DIRTY_LOG") && (long long)ur.width() * ur.height() > 60000) fprintf(stderr, "[rv] %dx%d@%d,%d\n", ur.width(), ur.height(), ur.x(), ur.y());
     Element* elt = document()->ownerElement();
-    if (!elt)
+    if (!elt) {
         m_frameView->repaintRectangle(ur, immediate);
-    else if (RenderObject* obj = elt->renderer()) {
+        setDirtyOrigin(0, 0);
+    } else if (RenderObject* obj = elt->renderer()) {
         IntRect vr = viewRect();
         IntRect r = intersection(ur, vr);
         

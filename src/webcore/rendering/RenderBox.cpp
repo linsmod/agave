@@ -44,6 +44,8 @@
 #include "RenderView.h"
 #include <algorithm>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 using std::min;
 using std::max;
@@ -417,8 +419,11 @@ void RenderBox::paintBoxDecorations(PaintInfo& paintInfo, int tx, int ty)
             if (!visible.isEmpty()) {
                 if (paintInfo.rect.contains(visible))
                     paintBoxShadow(paintInfo.context, tx, ty, w, h, style());
-                else
+                else {
+                    if (getenv("AGB_DIRTY_LOG") && (long long)visible.width() * visible.height() > 60000) fprintf(stderr, "[boxshadow] %dx%d@%d,%d\n", visible.width(), visible.height(), visible.x(), visible.y());
+                    setDirtyOrigin(this, __LINE__);
                     view()->repaintViewRectangle(visible);
+                }
             }
         }
     }
@@ -571,6 +576,8 @@ void RenderBox::imageChanged(CachedImage* image)
             IntPoint phase;
             IntSize tileSize;
             backgroundRenderer->calculateBackgroundImageGeometry(bgLayer, absoluteRect.x(), absoluteRect.y(), absoluteRect.width(), absoluteRect.height(), repaintRect, phase, tileSize);
+            if (getenv("AGB_DIRTY_LOG") && (long long)repaintRect.width() * repaintRect.height() > 60000) fprintf(stderr, "[boxbg] %dx%d@%d,%d\n", repaintRect.width(), repaintRect.height(), repaintRect.x(), repaintRect.y());
+            setDirtyOrigin(this, __LINE__);
             view()->repaintViewRectangle(repaintRect);
             if (repaintRect == absoluteRect)
                 didFullRepaint = true;

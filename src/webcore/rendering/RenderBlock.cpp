@@ -22,6 +22,9 @@
 
 #include "config.h"
 #include "RenderBlock.h"
+#include "Element.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 #include "AffineTransform.h"
 
@@ -673,7 +676,7 @@ void RenderBlock::layoutBlock(bool relayoutChildren)
         RenderView* v = view();
         // Make sure the rect is still non-empty after intersecting for overflow above
         if (!repaintRect.isEmpty() && v && v->frameView())
-            v->frameView()->addRepaintInfo(this, repaintRect); // We need to do a partial repaint of our content.
+            if (getenv("AGB_REPAINT_LOG")) { WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class"); CString c8 = cls.utf8(); fprintf(stderr, "[blockrep] %s class=%s %dx%d@%d,%d\n", renderName(), c8.data() ? c8.data() : "", repaintRect.width(), repaintRect.height(), repaintRect.x(), repaintRect.y()); fflush(stderr); } v->frameView()->addRepaintInfo(this, repaintRect); // We need to do a partial repaint of our content.
     }
     setNeedsLayout(false);
 }

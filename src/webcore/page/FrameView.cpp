@@ -54,6 +54,11 @@ inline unsigned long layoutTickCount() { return 0; }
 #include "RenderPartObject.h"
 #include "RenderTheme.h"
 #include "RenderView.h"
+#include "RenderBox.h"
+#include "Element.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
 
 namespace WebCore {
 
@@ -324,6 +329,20 @@ Node* FrameView::layoutRoot() const
     return layoutPending() ? 0 : d->layoutRoot.get();
 }
 
+static RenderObject* dbgFindNodeById(RenderObject* o, const char* want)
+{
+    for (RenderObject* ch = o->firstChild(); ch; ch = ch->nextSibling()) {
+        if (ch->node() && ch->node()->isElementNode()) {
+            WebCore::String ids = static_cast<Element*>(ch->node())->getAttribute("id"); CString id8 = ids.utf8();
+            if (id8.data() && strcmp(id8.data(), want) == 0)
+                return ch;
+        }
+        if (RenderObject* r = dbgFindNodeById(ch, want))
+            return r;
+    }
+    return 0;
+}
+
 void FrameView::layout(bool allowSubtree)
 {
     if (d->midLayout)
@@ -540,6 +559,25 @@ void FrameView::layout(bool allowSubtree)
         root->view()->pushLayoutState(root);
     d->midLayout = true;
     root->layout();
+    if (getenv("AGB_LAYOUT_LOG")) {
+        static int dbgPass = 0;
+        ++dbgPass;
+        RenderObject* app = dbgFindNodeById(root, "app");
+        if (app) {
+            fprintf(stderr, "[layout] pass=%d app=%dx%d@%d,%d children:", dbgPass, static_cast<RenderBox*>(app)->width(), static_cast<RenderBox*>(app)->height(), static_cast<RenderBox*>(app)->xPos(), static_cast<RenderBox*>(app)->yPos());
+            for (RenderObject* ch = app->firstChild(); ch; ch = ch->nextSibling()) {
+                if (!ch->node() || !ch->node()->isElementNode() || !ch->isRenderBlock()) continue;
+                RenderBox* b = static_cast<RenderBox*>(ch);
+                WebCore::String cls = static_cast<Element*>(ch->node())->getAttribute("class");
+                WebCore::String id = static_cast<Element*>(ch->node())->getAttribute("id");
+                CString c8 = cls.utf8();
+                CString i8 = id.utf8();
+                fprintf(stderr, " [%s#%s d=%d %dx%d@%d,%d]", i8.data() ? i8.data() : "", c8.data() ? c8.data() : "", (int)ch->style()->display(), b->width(), b->height(), b->xPos(), b->yPos());
+            }
+            fprintf(stderr, "\n");
+            fflush(stderr);
+        }
+    }
     d->midLayout = false;
     if (subtree)
         root->view()->popLayoutState();

@@ -342,6 +342,13 @@ void HTMLElement::setInnerHTML(const String& html, ExceptionCode& ec)
         return;
     }
 
+    // Avoid tearing down and rebuilding an identical subtree.  Apps that
+    // refresh a cell via innerHTML every tick otherwise churn nodes, styles
+    // and layout even when the rendered markup did not change.
+    String incoming = createMarkup(fragment.get(), ChildrenOnly);
+    if (incoming == createMarkup(this, ChildrenOnly))
+        return;
+
     replaceChildrenWithFragment(this, fragment.release(), ec);
 }
 
