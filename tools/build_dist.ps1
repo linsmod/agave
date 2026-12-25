@@ -2,13 +2,15 @@
 #
 # Build the Release configuration (unless -SkipBuild) and stage the minimal
 # runnable agave_app distribution into <build-dir>\dist:
-#   agave_app.exe + libagave.dll + antjsb.dll
-#   app_runtime\ (bootstrap.js / electron.js / view_bridge.js)
-#   prelude.js / polyfills.js (+ internal.js / downloads.html / inspector assets)
-#   fonts\*.ttf
+#   agave_app.exe, libagave.dll, antjsb.dll      (must stay next to the exe)
+#   agave\prelude.js, agave\polyfills.js         (app-mode bootstrap scripts)
+#   agave\app_runtime\                           (bootstrap/electron/view_bridge)
+#   agave\fonts\*.ttf                            (CJK/default fonts)
 #
-# The app source itself (resources\app) is deliberately NOT copied: deploy to
-# an existing app directory and keep that directory's resources\app untouched.
+# Only app-mode resources are shipped: browser-only assets (internal.js,
+# downloads.html, inspector.js, vconsole.min.js) are intentionally omitted.
+# The app source itself (resources\app) is NOT copied: deploy to an existing
+# app directory and keep that directory's resources\app untouched.
 #
 # Usage:
 #   pwsh -File tools/build_dist.ps1
@@ -69,8 +71,10 @@ foreach ($name in $required) {
     }
 }
 $runtimeDir = Join-Path $build 'app_runtime'
-if (-not (Test-Path -LiteralPath (Join-Path $runtimeDir 'bootstrap.js'))) {
-    Fail "missing app_runtime\bootstrap.js in $build"
+foreach ($name in @('bootstrap.js', 'electron.js', 'view_bridge.js')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $runtimeDir $name))) {
+        Fail "missing app_runtime\$name in $build"
+    }
 }
 
 if (Test-Path -LiteralPath $dist) {
@@ -78,23 +82,27 @@ if (Test-Path -LiteralPath $dist) {
 }
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-$files = @('agave_app.exe', 'libagave.dll', 'antjsb.dll', 'prelude.js', 'polyfills.js',
-           'internal.js', 'downloads.html', 'inspector.js', 'vconsole.min.js')
-foreach ($name in $files) {
-    $src = Join-Path $build $name
-    if (Test-Path -LiteralPath $src) {
-        Copy-Item -LiteralPath $src -Destination (Join-Path $dist $name) -Force
-        Write-Host "staged $name"
-    }
+# Binaries that the Windows loader / imports require next to agave_app.exe.
+foreach ($name in @('agave_app.exe', 'libagave.dll', 'antjsb.dll')) {
+    Copy-Item -LiteralPath (Join-Path $build $name) -Destination (Join-Path $dist $name) -Force
+    Write-Host "staged $name"
 }
 
-Copy-Tree $runtimeDir (Join-Path $dist 'app_runtime')
-Write-Host 'staged app_runtime\'
+# All non-binary app-mode resources live under agave\.
+$assetDir = Join-Path $dist 'agave'
+New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
+foreach ($name in @('prelude.js', 'polyfills.js')) {
+    Copy-Item -LiteralPath (Join-Path $build $name) -Destination (Join-Path $assetDir $name) -Force
+    Write-Host "staged agave\$name"
+}
+
+Copy-Tree $runtimeDir (Join-Path $assetDir 'app_runtime')
+Write-Host 'staged agave\app_runtime\'
 
 $fontsDir = Join-Path $build 'fonts'
 if (Test-Path -LiteralPath $fontsDir) {
-    Copy-Tree $fontsDir (Join-Path $dist 'fonts')
-    Write-Host 'staged fonts\'
+    Copy-Tree $fontsDir (Join-Path $assetDir 'fonts')
+    Write-Host 'staged agave\fonts\'
 } else {
     Write-Host 'note: no fonts\ directory in build output (system font fallback will be used)' -ForegroundColor Yellow
 }

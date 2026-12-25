@@ -40,9 +40,11 @@ void registerBundledFonts()
     char exe[MAX_PATH];
     DWORD len = ::GetModuleFileNameA(0, exe, MAX_PATH);
     char* slash;
-    char pattern[MAX_PATH];
     WIN32_FIND_DATAA data;
     HANDLE find;
+    int found = 0;
+    size_t i;
+    static const char* subdirs[] = { "fonts\\", "agave\\fonts\\" };
 
     if (!len || len >= MAX_PATH)
         return;
@@ -52,22 +54,36 @@ void registerBundledFonts()
         return;
     *(slash + 1) = 0;
 
-    snprintf(pattern, sizeof(pattern), "%sfonts\\*.ttf", exe);
+    for (i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); ++i) {
+        char dir[MAX_PATH];
+        char pattern[MAX_PATH];
+        size_t exeLen = strlen(exe);
+        size_t subLen = strlen(subdirs[i]);
 
-    find = ::FindFirstFileA(pattern, &data);
-    if (find == INVALID_HANDLE_VALUE)
-        return;
+        if (exeLen + subLen >= sizeof(dir))
+            continue;
+        memcpy(dir, exe, exeLen);
+        memcpy(dir + exeLen, subdirs[i], subLen + 1);
+        snprintf(pattern, sizeof(pattern), "%s*.ttf", dir);
 
-    do {
-        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            char path[MAX_PATH];
+        find = ::FindFirstFileA(pattern, &data);
+        if (find == INVALID_HANDLE_VALUE)
+            continue;
 
-            snprintf(path, sizeof(path), "%sfonts\\%s", exe, data.cFileName);
-            ::AddFontResourceExA(path, FR_PRIVATE, 0);
-        }
-    } while (::FindNextFileA(find, &data));
+        do {
+            if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                char path[MAX_PATH];
 
-    ::FindClose(find);
+                snprintf(path, sizeof(path), "%s%s", dir, data.cFileName);
+                if (::AddFontResourceExA(path, FR_PRIVATE, 0))
+                    found = 1;
+            }
+        } while (::FindNextFileA(find, &data));
+
+        ::FindClose(find);
+        if (found)
+            return;
+    }
 }
 
 struct FaceCacheEntry {

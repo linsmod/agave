@@ -22,6 +22,8 @@ ant（含 CommonJS `require`、N-API、Intl）；新增薄宿主可执行文件 
 agave_app.exe [appDir]
 ├─ 无参时在 exe 同级目录 / 当前目录按 resource\app、resources\app、app 顺序查找 package.json
 ├─ 内置运行图标：examples/app_host/agave_app.ico + agave_app.rc（资源 id 101）
+├─ app 模式资源优先从 <exeDir>\agave\ 加载（prelude.js / polyfills.js / app_runtime\ / fonts\），
+│  缺失必需资源时显式 MessageBox + 日志 + 退出码 1；构建目录仍兼容 exe 同级平铺
 ├─ AppWindow：无边框窗口 + 单 AgaveWebView（WM_NCCALCSIZE / WM_NCHITTEST 拖动区命中）
 ├─ AppHost / Broker（C++，进程内）
 │    ├─ services & channels（线程安全队列；sample 用 latest(1) 合并）
@@ -89,7 +91,10 @@ agave_app.exe [appDir]
   `build-zig-native\agave_app.exe "<appDir>"`。
 - 打包/部署：`pwsh -File tools/build_dist.ps1` → `build-zig-release\dist`；
   `pwsh -File tools/deploy_dist.ps1` 拷贝到 `H:\迅雷下载\山寨版Argus-win32-x64 (1)`
-  （只覆盖 dist 内运行文件，不改 `resources\app`）。托盘 qcmd 已注册 `agave` 项目下的
+  （只覆盖 dist 内运行文件，不改 `resources\app`）。目标布局：根目录保留
+  `agave_app.exe` + `libagave.dll` + `antjsb.dll`，其余 app 模式资源收进 `agave\`
+  （`prelude.js` / `polyfills.js` / `app_runtime\` / `fonts\`），不部署浏览器专用资源；
+  启动时缺少上述任一必需资源会显式报错退出，不会继续运行。托盘 qcmd 已注册 `agave` 项目下的
   编译 Debug / 编译 Release / 打包 dist / 拷贝 dist 到 Argus 四个独立命令。
 - 页面截图：`pwsh -File tools/screenshot.ps1 -Url file:///... -Out build-zig-native\xxx.png -Wait 1200`。
 - 调试开关：`AGB_DRAG_DEBUG=1`（拖动区）、`AGB_FLEXDBG=1`（flex 布局摘要）、

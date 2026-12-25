@@ -25,8 +25,11 @@ pwsh -File tools\build_project.ps1 -BuildType Release *> build-release.log; $LAS
 pwsh -File tools\build_dist.ps1                 # 编译 Release 并暂存到 build-zig-release\dist
 pwsh -File tools\build_dist.ps1 -SkipBuild      # 只重新暂存现有 Release 产物
 pwsh -File tools\deploy_dist.ps1                # 拷贝 dist 到 H:\迅雷下载\山寨版Argus-win32-x64 (1)
-# dist 包含 agave_app.exe / libagave.dll / antjsb.dll / app_runtime\ / prelude.js /
-# polyfills.js / 内部页脚本 / fonts\；不包含 resources\app，部署时不会动目标应用的源码。
+# dist 布局：根目录只放 agave_app.exe / libagave.dll / antjsb.dll（loader 要求同目录），
+# 其余 app 模式资源收进 agave\（prelude.js / polyfills.js / app_runtime\ / fonts\）；
+# 不带 internal.js / downloads.html / inspector.js / vconsole.min.js 等浏览器资源，
+# 不包含 resources\app；目标目录里的旧平铺文件会被清理。缺 prelude/polyfills/
+# app_runtime 脚本时 agave_app.exe 启动即报错退出，不会带着残缺资源继续跑。
 # 对应的托盘命令（qcmd，proj=agave）：编译 Debug / 编译 Release / 打包 dist / 拷贝 dist 到 Argus。
 
 # B. 快速重链（只改了 1-2 个 .cpp/.c，跳过脚本的 toolchain/configure 检查）

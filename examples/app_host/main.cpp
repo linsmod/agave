@@ -753,6 +753,7 @@ struct AppEvent {
 struct AppState {
     HINSTANCE instance = NULL;
     std::string exeDir;
+    std::string resourceDir;
     std::string runtimeDir;
     std::string appDir;
     std::string mainPath;
@@ -3351,6 +3352,53 @@ static bool hasPackageJson(const std::string& dir)
     return readFileWide(utf8ToWide(joinPath(dir, "package.json")), &raw);
 }
 
+static bool pathExists(const std::string& dir, const char* name, bool wantDir)
+{
+    std::wstring path = utf8ToWide(name ? joinPath(dir, name) : dir);
+    DWORD attr = GetFileAttributesW(path.c_str());
+
+    if (attr == INVALID_FILE_ATTRIBUTES)
+        return false;
+
+    return wantDir ? (attr & FILE_ATTRIBUTE_DIRECTORY) != 0
+                   : (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+/* App-mode assets live in <exeDir>\agave\ (organized dist) or directly next
+ * to the exe (build trees / flat layouts). If the agave\ directory exists it
+ * is authoritative: stale flat files must not mask a broken deployment. */
+static std::string findResourceDir()
+{
+    std::string organized = joinPath(g.exeDir, "agave");
+
+    if (pathExists(organized, NULL, true))
+        return organized;
+
+    return g.exeDir;
+}
+
+static bool checkRequiredRuntime(const std::string& resourceDir)
+{
+    static const char* required[] = {
+        "prelude.js",
+        "polyfills.js",
+        "app_runtime\\bootstrap.js",
+        "app_runtime\\electron.js",
+        "app_runtime\\view_bridge.js"
+    };
+    bool ok = true;
+
+    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+        if (!pathExists(resourceDir, required[i], false)) {
+            appLog("FATAL: missing required app runtime resource: %s",
+                   joinPath(resourceDir, required[i]).c_str());
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
 /* No-arg startup: look for the app in the conventional relative locations,
  * first next to agave_app.exe (works for double-click / shortcuts with any
  * working directory), then relative to the current directory. */
@@ -3383,7 +3431,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
 
     g.instance = instance;
     g.exeDir = getExeDir();
-    g.runtimeDir = joinPath(g.exeDir, "app_runtime");
+    g.resourceDir = findResourceDir();
+    g.runtimeDir = joinPath(g.resourceDir, "app_runtime");
     g.systemDpi = 96;
 
     agbMallocTraceInstall();
@@ -3407,6 +3456,24 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     }
 
     appLog("=== agave_app start (pid %lu) ===", (unsigned long)GetCurrentProcessId());
+    appLog("resourceDir=%s", g.resourceDir.c_str());
+
+    if (!checkRequiredRuntime(g.resourceDir)) {
+        std::string msg = "Missing required app runtime resources in:\n" + g.resourceDir +
+                          "\n\nA complete agave_app distribution needs prelude.js, polyfills.js "
+                          "and app_runtime\\{bootstrap,electron,view_bridge}.js.";
+        appLog("FATAL: %s", msg.c_str());
+        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - missing runtime",
+                    MB_ICONERROR | MB_OK);
+        return 1;
+    }
+
+    /* Keep libagave's bootstrap loader pointed at the resolved resource dir
+     * (it defaults to the exe directory, which is wrong for the agave\ layout). */
+    SetEnvironmentVariableW(L"AGB_PRELUDE",
+                            utf8ToWide(joinPath(g.resourceDir, "prelude.js")).c_str());
+    SetEnvironmentVariableW(L"AGB_POLYFILLS",
+                            utf8ToWide(joinPath(g.resourceDir, "polyfills.js")).c_str());
 
     enableDpiAwareness();
     g.systemDpi = systemDpi();
