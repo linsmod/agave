@@ -31,6 +31,11 @@ void setDialogHook(DialogHook hook);
  * before the page's own scripts. Pass NULL or "" to disable. */
 void setPreloadScript(const char* path);
 
+/* Same as setPreloadScript(), but the bootstrap script is supplied inline.
+ * Preferred by hosts that already hold the merged preload source in memory:
+ * it avoids writing a temporary JS file into %TEMP% or the install directory. */
+void setPreloadScriptSource(const char* source);
+
 /* Creates the JS engine. Safe to call more than once; returns false on failure. */
 bool start();
 

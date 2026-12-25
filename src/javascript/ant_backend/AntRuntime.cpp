@@ -1272,6 +1272,7 @@ static std::set<AntbRealm*>* g_preludedRealms = NULL;
 static std::set<AntbRealm*>* g_polyfilledRealms = NULL;
 static std::set<AntbRealm*>* g_preloadedRealms = NULL;
 static std::string g_preloadScriptPath;
+static std::string g_preloadScriptSource;
 
 static void forgetRealmScripts()
 {
@@ -1475,7 +1476,8 @@ enum CanvasCtxOp {
     CV_QUADRATIC, CV_BEZIER, CV_ARC, CV_ARC_TO, CV_RECT,
     CV_FILL, CV_STROKE, CV_CLIP, CV_DRAW_IMAGE,
     CV_CREATE_LINEAR, CV_CREATE_RADIAL, CV_CREATE_PATTERN,
-    CV_MEASURE_TEXT, CV_SET_TRANSFORM, CV_SET_LINE_DASH, CV_GET_LINE_DASH,
+    CV_MEASURE_TEXT, CV_SET_TRANSFORM, CV_TRANSFORM, CV_RESET_TRANSFORM,
+    CV_SET_LINE_DASH, CV_GET_LINE_DASH,
     CV_GET_IMAGE_DATA, CV_PUT_IMAGE_DATA, CV_IS_POINT_IN_PATH,
     CV_FILL_TEXT, CV_STROKE_TEXT
 };
@@ -6248,7 +6250,7 @@ static void loadPreloadScript(void)
     FILE* file = NULL;
     long size = 0;
 
-    if (!g_engine || g_preloadScriptPath.empty())
+    if (!g_engine || (g_preloadScriptPath.empty() && g_preloadScriptSource.empty()))
         return;
 
     realm = antb_realm_current(g_engine);
@@ -6260,6 +6262,22 @@ static void loadPreloadScript(void)
     if (g_preloadedRealms->count(realm))
         return;
     g_preloadedRealms->insert(realm);
+
+    if (!g_preloadScriptSource.empty()) {
+        const std::string& source = g_preloadScriptSource;
+        buffer = (char*)malloc(source.size() + 1);
+
+        if (buffer) {
+            memcpy(buffer, source.data(), source.size());
+            buffer[source.size()] = 0;
+
+            if (!antbEvalPage(buffer, (int)source.size(), NULL))
+                fprintf(stderr, "[agave] preload script source failed to evaluate\n");
+
+            free(buffer);
+        }
+        return;
+    }
 
     file = fopen(g_preloadScriptPath.c_str(), "rb");
     if (!file) {
@@ -7715,7 +7733,8 @@ static void ensureCanvasContextClass(AntbEngine* engine)
     antb_class_add_method(engine, g_canvasCtxClass, "fillText", canvasCtxMethod, (void*)(intptr_t)CV_FILL_TEXT);
     antb_class_add_method(engine, g_canvasCtxClass, "strokeText", canvasCtxMethod, (void*)(intptr_t)CV_STROKE_TEXT);
     antb_class_add_method(engine, g_canvasCtxClass, "setTransform", canvasCtxMethod, (void*)(intptr_t)CV_SET_TRANSFORM);
-    antb_class_add_method(engine, g_canvasCtxClass, "transform", canvasCtxMethod, (void*)(intptr_t)CV_SET_TRANSFORM);
+    antb_class_add_method(engine, g_canvasCtxClass, "transform", canvasCtxMethod, (void*)(intptr_t)CV_TRANSFORM);
+    antb_class_add_method(engine, g_canvasCtxClass, "resetTransform", canvasCtxMethod, (void*)(intptr_t)CV_RESET_TRANSFORM);
     antb_class_add_method(engine, g_canvasCtxClass, "setLineDash", canvasCtxMethod, (void*)(intptr_t)CV_SET_LINE_DASH);
     antb_class_add_method(engine, g_canvasCtxClass, "getLineDash", canvasCtxMethod, (void*)(intptr_t)CV_GET_LINE_DASH);
     antb_class_add_method(engine, g_canvasCtxClass, "getImageData", canvasCtxMethod, (void*)(intptr_t)CV_GET_IMAGE_DATA);
@@ -16906,6 +16925,163 @@ static int canvasNoop(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, voi
     return 1;
 }
 
+static std::string canvasObjectString(AntbEngine* engine, AntbValue* obj, const char* key)
+{
+    AntbValue* prop = obj ? antb_get_prop(engine, obj, key) : NULL;
+
+    return (prop && antb_is_string(prop)) ? canvasValueString(prop) : std::string();
+}
+
+static double canvasObjectNumber(AntbEngine* engine, AntbValue* obj, const char* key, double fallback)
+{
+    AntbValue* prop = obj ? antb_get_prop(engine, obj, key) : NULL;
+
+    return (prop && antb_is_number(prop)) ? antb_to_number(prop) : fallback;
+}
+
+static bool canvasGradientFromObject(AntbEngine* engine, WebCore::CanvasRenderingContext2D* ctx,
+                                     AntbValue* value, PassRefPtr<WebCore::CanvasGradient>* out)
+{
+    std::string kind = canvasObjectString(engine, value, "__agaveGradient");
+
+    if (kind.empty())
+        return false;
+
+    RefPtr<WebCore::CanvasGradient> gradient;
+    if (kind == "linear") {
+        gradient = ctx->createLinearGradient(
+            (float)canvasObjectNumber(engine, value, "__agaveX0", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveY0", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveX1", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveY1", 0));
+    } else if (kind == "radial") {
+        gradient = ctx->createRadialGradient(
+            (float)canvasObjectNumber(engine, value, "__agaveX0", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveY0", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveR0", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveX1", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveY1", 0),
+            (float)canvasObjectNumber(engine, value, "__agaveR1", 0));
+    } else {
+        return false;
+    }
+
+    if (!gradient)
+        return false;
+
+    AntbValue* stops = antb_get_prop(engine, value, "__agaveStops");
+    AntbValue* lengthValue = stops ? antb_get_prop(engine, stops, "length") : NULL;
+    int count = lengthValue ? (int)antb_to_number(lengthValue) : 0;
+
+    for (int i = 0; i + 1 < count; i += 2) {
+        AntbValue* offsetValue = antb_array_get(stops, i);
+        AntbValue* colorValue = antb_array_get(stops, i + 1);
+
+        if (!offsetValue || !colorValue)
+            continue;
+        if (antb_is_string(colorValue)) {
+            std::string color = canvasValueString(colorValue);
+            gradient->addColorStop((float)antb_to_number(offsetValue),
+                                   WebCore::String::fromUTF8(color.c_str()));
+        }
+    }
+
+    *out = gradient;
+    return true;
+}
+
+/* Gradient objects stay plain JS records (type, coordinates, stop list) and
+ * materialise a CanvasGradient when assigned to fillStyle/strokeStyle. The
+ * runtime has no JS finalizers, so this avoids leaking native gradients on
+ * every chart repaint. */
+static int canvasGradientAddColorStop(AntbEngine* engine, AntbValue* self, AntbValue** args,
+                                      int argc, AntbValue*, void*)
+{
+    if (!self || argc < 2)
+        return 1;
+
+    AntbValue* stops = antb_get_prop(engine, self, "__agaveStops");
+
+    if (!stops) {
+        stops = antb_make_array(engine);
+        if (!stops)
+            return 1;
+        antb_set_prop(engine, self, "__agaveStops", stops);
+        antb_value_release(stops);
+    }
+
+    {
+        AntbValue* offset = antb_make_number(engine, antb_to_number(args[0]));
+        std::string colorText = canvasArgString(args, argc, 1);
+        AntbValue* color = antb_make_string(engine, colorText.c_str());
+
+        if (offset && color) {
+            antb_array_push(engine, stops, offset);
+            antb_array_push(engine, stops, color);
+        }
+        if (offset) antb_value_release(offset);
+        if (color) antb_value_release(color);
+    }
+
+    return 1;
+}
+
+static void canvasSetNumberProp(AntbEngine* engine, AntbValue* obj, const char* key, double v)
+{
+    AntbValue* value = antb_make_number(engine, v);
+    if (value) {
+        antb_set_prop(engine, obj, key, value);
+        antb_value_release(value);
+    }
+}
+
+static void canvasSetStringProp(AntbEngine* engine, AntbValue* obj, const char* key, const char* v)
+{
+    AntbValue* value = antb_make_string(engine, v ? v : "");
+    if (value) {
+        antb_set_prop(engine, obj, key, value);
+        antb_value_release(value);
+    }
+}
+
+static int canvasNewGradient(AntbEngine* engine, AntbValue* out, bool radial,
+                             AntbValue** args, int argc)
+{
+    AntbValue* obj = antb_make_object(engine);
+
+    if (!obj)
+        return 1;
+
+    canvasSetStringProp(engine, obj, "__agaveGradient", radial ? "radial" : "linear");
+
+    if (radial) {
+        canvasSetNumberProp(engine, obj, "__agaveX0", canvasArgNumber(args, argc, 0));
+        canvasSetNumberProp(engine, obj, "__agaveY0", canvasArgNumber(args, argc, 1));
+        canvasSetNumberProp(engine, obj, "__agaveR0", canvasArgNumber(args, argc, 2));
+        canvasSetNumberProp(engine, obj, "__agaveX1", canvasArgNumber(args, argc, 3));
+        canvasSetNumberProp(engine, obj, "__agaveY1", canvasArgNumber(args, argc, 4));
+        canvasSetNumberProp(engine, obj, "__agaveR1", canvasArgNumber(args, argc, 5));
+    } else {
+        canvasSetNumberProp(engine, obj, "__agaveX0", canvasArgNumber(args, argc, 0));
+        canvasSetNumberProp(engine, obj, "__agaveY0", canvasArgNumber(args, argc, 1));
+        canvasSetNumberProp(engine, obj, "__agaveX1", canvasArgNumber(args, argc, 2));
+        canvasSetNumberProp(engine, obj, "__agaveY1", canvasArgNumber(args, argc, 3));
+    }
+
+    {
+        AntbValue* stops = antb_make_array(engine);
+        if (stops) {
+            antb_set_prop(engine, obj, "__agaveStops", stops);
+            antb_value_release(stops);
+        }
+    }
+
+    antb_define_method(engine, obj, "addColorStop", canvasGradientAddColorStop, NULL);
+    antb_value_assign(out, obj);
+    antb_value_release(obj);
+    return 1;
+}
+
 /* Shared body used for both gradient flavours: callers only ever call
  * addColorStop on the result, so the placeholder carries that method. */
 static int canvasReturnGradient(AntbEngine* engine, AntbValue* out)
@@ -17063,6 +17239,8 @@ static int canvasCtxMethod(AntbEngine* engine, AntbValue* self, AntbValue** args
         }
         break;
     case CV_CREATE_LINEAR:
+        canvasReturnGradient(engine, out);
+        break;
     case CV_CREATE_RADIAL:
         canvasReturnGradient(engine, out);
         break;
@@ -17070,9 +17248,10 @@ static int canvasCtxMethod(AntbEngine* engine, AntbValue* self, AntbValue** args
         {
             AntbValue* obj = antb_make_object(engine);
             std::string text = canvasArgString(args, argc, 0);
+            WebCore::String s = WebCore::String::fromUTF8(text.c_str());
 
             if (obj) {
-                AntbValue* width = antb_make_number(engine, text.size() * 6.0);
+                AntbValue* width = antb_make_number(engine, ctx->measureText(s));
                 if (width) {
                     antb_set_prop(engine, obj, "width", width);
                     antb_value_release(width);
@@ -17089,7 +17268,16 @@ static int canvasCtxMethod(AntbEngine* engine, AntbValue* self, AntbValue** args
     case CV_GET_LINE_DASH:
         {
             AntbValue* arr = antb_make_array(engine);
+            const WTF::Vector<float>& dash = ctx->lineDash();
+
             if (arr) {
+                for (size_t i = 0; i < dash.size(); ++i) {
+                    AntbValue* n = antb_make_number(engine, dash[i]);
+                    if (n) {
+                        antb_array_push(engine, arr, n);
+                        antb_value_release(n);
+                    }
+                }
                 antb_value_assign(out, arr);
                 antb_value_release(arr);
             }
@@ -17100,12 +17288,56 @@ static int canvasCtxMethod(AntbEngine* engine, AntbValue* self, AntbValue** args
         break;
     case CV_FILL_TEXT:
     case CV_STROKE_TEXT:
-        /* This rasteriser generation has no glyph rendering yet. The methods
-         * must exist: lottie's renderer probes canvas text support by calling
-         * fillText, and an absent method kills the whole feature detect. */
+        {
+            std::string text = canvasArgString(args, argc, 0);
+            WebCore::String s = WebCore::String::fromUTF8(text.c_str());
+            float x = (float)canvasArgNumber(args, argc, 1);
+            float y = (float)canvasArgNumber(args, argc, 2);
+
+            if (op == CV_FILL_TEXT)
+                ctx->fillText(s, x, y);
+            else
+                ctx->strokeText(s, x, y);
+        }
         break;
     case CV_SET_TRANSFORM:
+        ctx->setTransform((float)canvasArgNumber(args, argc, 0),
+                          (float)canvasArgNumber(args, argc, 1),
+                          (float)canvasArgNumber(args, argc, 2),
+                          (float)canvasArgNumber(args, argc, 3),
+                          (float)canvasArgNumber(args, argc, 4),
+                          (float)canvasArgNumber(args, argc, 5));
+        break;
+    case CV_TRANSFORM:
+        ctx->transform((float)canvasArgNumber(args, argc, 0),
+                       (float)canvasArgNumber(args, argc, 1),
+                       (float)canvasArgNumber(args, argc, 2),
+                       (float)canvasArgNumber(args, argc, 3),
+                       (float)canvasArgNumber(args, argc, 4),
+                       (float)canvasArgNumber(args, argc, 5));
+        break;
+    case CV_RESET_TRANSFORM:
+        ctx->resetTransform();
+        break;
     case CV_SET_LINE_DASH:
+        {
+            WTF::Vector<float> seq;
+
+            if (argc >= 1 && args[0]) {
+                AntbValue* lengthValue = antb_get_prop(engine, args[0], "length");
+                int count = lengthValue ? (int)antb_to_number(lengthValue) : 0;
+
+                if (count > 4096)
+                    count = 4096;
+                for (int i = 0; i < count; ++i) {
+                    AntbValue* item = antb_array_get(args[0], i);
+                    if (item)
+                        seq.append((float)antb_to_number(item));
+                }
+            }
+            ctx->setLineDash(seq);
+        }
+        break;
     case CV_PUT_IMAGE_DATA:
     case CV_CREATE_PATTERN:
     default:
@@ -17154,6 +17386,12 @@ static int canvasCtxGetter(AntbEngine* engine, AntbValue* self, const char* name
     if (!strcmp(name, "globalAlpha"))   return canvasReturnNumber(engine, out, ctx->globalAlpha());
     if (!strcmp(name, "globalCompositeOperation"))
         return canvasReturnString(engine, out, ctx->globalCompositeOperation().utf8().data());
+    if (!strcmp(name, "font"))
+        return canvasReturnString(engine, out, ctx->font().utf8().data());
+    if (!strcmp(name, "textAlign"))
+        return canvasReturnString(engine, out, ctx->textAlign().utf8().data());
+    if (!strcmp(name, "textBaseline"))
+        return canvasReturnString(engine, out, ctx->textBaseline().utf8().data());
 
     if (!strcmp(name, "isContextLost"))
         return canvasReturnNumber(engine, out, 0);
@@ -17197,6 +17435,18 @@ static int canvasCtxSetter(AntbEngine* engine, AntbValue* self, const char* name
     if (!strcmp(name, "shadowColor"))   { ctx->setShadowColor(WebCore::String::fromUTF8(canvasValueString(value).c_str())); return 1; }
     if (!strcmp(name, "globalCompositeOperation")) {
         ctx->setGlobalCompositeOperation(WebCore::String::fromUTF8(canvasValueString(value).c_str()));
+        return 1;
+    }
+    if (!strcmp(name, "font")) {
+        ctx->setFont(WebCore::String::fromUTF8(canvasValueString(value).c_str()));
+        return 1;
+    }
+    if (!strcmp(name, "textAlign")) {
+        ctx->setTextAlign(WebCore::String::fromUTF8(canvasValueString(value).c_str()));
+        return 1;
+    }
+    if (!strcmp(name, "textBaseline")) {
+        ctx->setTextBaseline(WebCore::String::fromUTF8(canvasValueString(value).c_str()));
         return 1;
     }
 
@@ -21215,6 +21465,13 @@ void setDialogHook(DialogHook hook)
 void setPreloadScript(const char* path)
 {
     g_preloadScriptPath = path ? path : "";
+    g_preloadScriptSource.clear();
+}
+
+void setPreloadScriptSource(const char* source)
+{
+    g_preloadScriptSource = source ? source : "";
+    g_preloadScriptPath.clear();
 }
 
 } /* namespace AntRuntime */

@@ -92,6 +92,22 @@ namespace WebCore {
         void scale(float sx, float sy);
         void rotate(float angleInRadians);
         void translate(float tx, float ty);
+        void setTransform(float a, float b, float c, float d, float e, float f);
+        void transform(float a, float b, float c, float d, float e, float f);
+        void resetTransform();
+
+        void setLineDash(const Vector<float>&);
+        const Vector<float>& lineDash() const;
+
+        String font() const;
+        void setFont(const String&);
+        String textAlign() const;
+        void setTextAlign(const String&);
+        String textBaseline() const;
+        void setTextBaseline(const String&);
+        float measureText(const String&) const;
+        void fillText(const String&, float x, float y);
+        void strokeText(const String&, float x, float y);
 
         void setStrokeColor(const String& color);
         void setStrokeColor(float grayLevel);
@@ -175,6 +191,10 @@ namespace WebCore {
             String m_shadowColor;
             float m_globalAlpha;
             CompositeOperator m_globalComposite;
+            String m_font;
+            String m_textAlign;
+            String m_textBaseline;
+            Vector<float> m_lineDash;
             bool m_appliedStrokePattern;
             bool m_appliedFillPattern;
         };
@@ -190,6 +210,8 @@ namespace WebCore {
 
         void applyStrokePattern();
         void applyFillPattern();
+        void drawText(const String&, float x, float y, bool stroke);
+        float textWidth(const String&) const;
 
         void clearPathForDashboardBackwardCompatibilityMode();
 

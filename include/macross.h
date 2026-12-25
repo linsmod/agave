@@ -587,6 +587,16 @@ MACROSS_API void macross_set_dialog_hook(MC_DIALOG_HOOK hook);
 MACROSS_API void macross_set_preload_script(const char* utf8_path);
 
 /**
+ * \fn void macross_set_preload_script_source(const char* utf8_source)
+ * \brief Sets the host bootstrap script from inline UTF-8 JavaScript source.
+ *
+ * Equivalent to macross_set_preload_script(), but avoids requiring a file on
+ * disk (useful when the merged preload bundle only exists in memory). Pass
+ * NULL or "" to clear.
+ */
+MACROSS_API void macross_set_preload_script_source(const char* utf8_source);
+
+/**
  * \fn MC_STATUS macross_view_get_scale_factor(MaCrossView* view, int* precent)
  * 
  * \param view  	Pointer to an existing webview object.

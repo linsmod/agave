@@ -725,6 +725,8 @@ struct AppWindow {
     bool readySent = false;
     int lastMaximized = 0;
     std::string title;
+    std::string iconPath;
+    HICON hIcon = NULL;
     std::string preloadBundle;
 };
 
@@ -741,7 +743,6 @@ struct AppState {
     std::string mainPath;
     std::string version = "0.0.0";
     std::string name = "app";
-    std::string preloadBundlePath;
     std::string logPath;
 
     AntbEngine* appEngine = NULL;
@@ -1249,6 +1250,10 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             }
 
             w->hwnd = NULL;
+            if (w->hIcon) {
+                DestroyIcon(w->hIcon);
+                w->hIcon = NULL;
+            }
             queueWindowEvent(w, "closed");
             g.lastWindowClosedTick = GetTickCount();
         }
@@ -1265,7 +1270,7 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
 /* preload bundle                                                            */
 /* ------------------------------------------------------------------------- */
 
-static bool buildPreloadBundle(const std::string& appPreloadUtf8, std::string* outPath)
+static bool buildPreloadBundle(const std::string& appPreloadUtf8, std::string* outBundle)
 {
     std::string bridge;
     std::string appPreload;
@@ -1287,43 +1292,10 @@ static bool buildPreloadBundle(const std::string& appPreloadUtf8, std::string* o
     bundle += appPreload;
     bundle += "\n";
 
-    std::string bundlePath;
-
-    wchar_t tempDir[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, tempDir);
-
-    if (n > 0 && n < MAX_PATH) {
-        wchar_t file[MAX_PATH];
-        _snwprintf(file, MAX_PATH - 1, L"%sagave_app_preload_%lu_%d.js",
-                   tempDir, (unsigned long)GetCurrentProcessId(), g.nextWindowId);
-        file[MAX_PATH - 1] = 0;
-
-        if (writeFileWide(file, bundle))
-            bundlePath = wideToUtf8(file);
-        else
-            appLog("temp preload bundle write failed (gle=%lu); falling back",
-                   (unsigned long)GetLastError());
-    }
-
-    if (bundlePath.empty()) {
-        char name[128];
-        _snprintf(name, sizeof(name) - 1, "agave_app_preload_%lu_%d.js",
-                  (unsigned long)GetCurrentProcessId(), g.nextWindowId);
-        name[sizeof(name) - 1] = 0;
-
-        std::string fallback = joinPath(g.runtimeDir, name);
-
-        if (!writeFileWide(utf8ToWide(fallback), bundle)) {
-            appLog("failed to write preload bundle path=%s gle=%lu", fallback.c_str(),
-                   (unsigned long)GetLastError());
-            return false;
-        }
-
-        bundlePath = fallback;
-    }
-
-    *outPath = bundlePath;
-    g.preloadBundlePath = *outPath;
+    /* Keep the merged bootstrap in memory and hand it to the view directly;
+     * writing it to %TEMP% (or the install dir as fallback) made startup depend
+     * on a writable filesystem and was observed failing with access denied. */
+    *outBundle = bundle;
     return true;
 }
 
@@ -1350,8 +1322,27 @@ static bool createAppWindow(AppWindow* w)
 
     prepareDwmFrame(w->hwnd);
 
+    /* BrowserWindow({ icon }) is a PNG in Argus; WM_SETICON wants an HICON.
+     * GDI+ already decodes PNG for app.getFileIcon(), so reuse it here so the
+     * taskbar and Alt-Tab show the app icon instead of agave_app.exe's. */
+    if (!w->iconPath.empty()) {
+        std::wstring iconFile = utf8ToWide(w->iconPath);
+        Bitmap iconBitmap(iconFile.c_str());
+
+        if (iconBitmap.GetLastStatus() == Ok) {
+            HICON icon = NULL;
+            if (iconBitmap.GetHICON(&icon) == Ok && icon) {
+                SendMessageW(w->hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+                SendMessageW(w->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+                w->hIcon = icon;
+            }
+        } else {
+            appLog("window icon decode failed: %s", w->iconPath.c_str());
+        }
+    }
+
     if (!w->preloadBundle.empty())
-        macross_set_preload_script(w->preloadBundle.c_str());
+        macross_set_preload_script_source(w->preloadBundle.c_str());
 
     AgaveWebViewCallback cb;
     memset(&cb, 0, sizeof(cb));
@@ -1456,6 +1447,8 @@ static std::string nativeHandle(const std::string& op, const std::string& arg)
             w->minHeight = (int)d;
         if (jsonString(arg, "title", &s))
             w->title = s;
+        if (jsonString(arg, "icon", &s))
+            w->iconPath = s;
 
         std::string preload;
 
@@ -3235,14 +3228,6 @@ static std::string resolveFullPath(const std::wstring& in)
     return wideToUtf8(w);
 }
 
-static void cleanupTempBundle(void)
-{
-    if (!g.preloadBundlePath.empty()) {
-        DeleteFileW(utf8ToWide(g.preloadBundlePath).c_str());
-        g.preloadBundlePath.clear();
-    }
-}
-
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
 {
     (void)previous;
@@ -3331,7 +3316,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     appLog("window class registered");
 
     if (!startAppRealm()) {
-        cleanupTempBundle();
         if (g.appEngine)
             antb_engine_destroy(g.appEngine);
         return 1;
@@ -3383,8 +3367,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
         antb_engine_destroy(g.appEngine);
         g.appEngine = NULL;
     }
-
-    cleanupTempBundle();
 
     if (g.gdiplusStarted)
         GdiplusShutdown(g.gdiplusToken);

@@ -832,6 +832,24 @@ void GraphicsContext::setMiterLimit(float m)
     ps_set_miter_limit(m_data->context, m);
 }
 
+void GraphicsContext::setLineDash(const float* dashes, int count)
+{
+    if (paintingDisabled())
+        return;
+    if (!dashes || count <= 0) {
+        ps_reset_line_dash(m_data->context);
+        return;
+    }
+    ps_set_line_dash(m_data->context, 0, dashes, (unsigned int)count);
+}
+
+void GraphicsContext::resetLineDash()
+{
+    if (paintingDisabled())
+        return;
+    ps_reset_line_dash(m_data->context);
+}
+
 void GraphicsContext::setPlatformFillColor(const Color& fill)
 {
     if (paintingDisabled())
@@ -860,6 +878,19 @@ void GraphicsContext::fillPath (const Path& path)
         return;
     ps_set_path(m_data->context, path.platformPath());
 	ps_fill(m_data->context);
+}
+
+void GraphicsContext::fillPath (const Path& path, const CanvasGradient* gradient)
+{
+    if (paintingDisabled())
+        return;
+    if (!gradient) {
+        fillPath(path);
+        return;
+    }
+    ps_set_path(m_data->context, path.platformPath());
+    ps_set_source_gradient(m_data->context, gradient->getGradient());
+    ps_fill(m_data->context);
 }
 
 /* beginPath()/addPath() build the path the SVG paint servers fill/stroke.

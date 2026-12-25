@@ -37,19 +37,156 @@
 #include "Document.h"
 #include "ExceptionCode.h"
 #include "Frame.h"
+#include "Font.h"
+#include "FontDescription.h"
+#include "FontFamily.h"
+#include "FontSelector.h"
 #include "GraphicsContext.h"
 #include "HTMLCanvasElement.h"
 #include "HTMLImageElement.h"
 #include "HTMLNames.h"
 #include "RenderHTMLCanvas.h"
 #include "Settings.h"
+#include "TextStyle.h"
 #include <wtf/MathExtras.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <string>
+#include <vector>
 
 #include "Debug.h"
 
 namespace WebCore {
 
 using namespace HTMLNames;
+
+namespace {
+
+static std::string trimmedAscii(const std::string& s)
+{
+    size_t b = 0;
+    size_t e = s.size();
+
+    while (b < e && isspace((unsigned char)s[b]))
+        ++b;
+    while (e > b && isspace((unsigned char)s[e - 1]))
+        --e;
+    return s.substr(b, e - b);
+}
+
+static std::string stripQuotes(const std::string& s)
+{
+    std::string t = trimmedAscii(s);
+
+    if (t.size() >= 2 && ((t[0] == '"' && t[t.size() - 1] == '"')
+            || (t[0] == '\'' && t[t.size() - 1] == '\'')))
+        return t.substr(1, t.size() - 2);
+    return t;
+}
+
+static std::vector<std::string> splitFontFamilies(const std::string& s)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    char quote = 0;
+
+    for (size_t i = 0; i < s.size(); ++i) {
+        char ch = s[i];
+
+        if (quote) {
+            cur.push_back(ch);
+            if (ch == quote)
+                quote = 0;
+        } else if (ch == '"' || ch == '\'') {
+            quote = ch;
+            cur.push_back(ch);
+        } else if (ch == ',') {
+            std::string fam = stripQuotes(cur);
+            if (!fam.empty())
+                out.push_back(fam);
+            cur.clear();
+        } else {
+            cur.push_back(ch);
+        }
+    }
+
+    {
+        std::string fam = stripQuotes(cur);
+        if (!fam.empty())
+            out.push_back(fam);
+    }
+
+    return out;
+}
+
+/* Canvas font strings follow the CSS shorthand, but only the pieces that
+ * affect rasterised canvas text are needed here: pixel size, weight/style and
+ * the family list. Anything unparsable falls back to 10px sans-serif. */
+static Font canvasFontForString(const String& spec)
+{
+    std::string text = spec.utf8().data();
+    std::string lower;
+    for (size_t i = 0; i < text.size(); ++i)
+        lower.push_back((char)tolower((unsigned char)text[i]));
+
+    float px = 10.0f;
+    size_t sizeEnd = std::string::npos;
+
+    for (size_t i = 0; i + 2 <= lower.size(); ++i) {
+        if (lower[i] == 'p' && lower[i + 1] == 'x'
+                && (i == 0 || !isalnum((unsigned char)lower[i - 1]))) {
+            size_t j = i;
+
+            while (j > 0 && (isdigit((unsigned char)lower[j - 1])
+                    || lower[j - 1] == '.'))
+                --j;
+            if (j < i) {
+                float parsed = (float)atof(text.substr(j, i - j).c_str());
+                if (parsed > 0.0f)
+                    px = parsed;
+                sizeEnd = i + 2;
+                break;
+            }
+        }
+    }
+
+    if (sizeEnd == std::string::npos)
+        sizeEnd = 0;
+
+    FontDescription fd;
+    fd.setComputedSize(px);
+    fd.setSpecifiedSize(px);
+    fd.setIsAbsoluteSize(true);
+    fd.setGenericFamily(FontDescription::SansSerifFamily);
+    fd.setBold(lower.find("bold") != std::string::npos);
+    fd.setItalic(lower.find("italic") != std::string::npos
+                 || lower.find("oblique") != std::string::npos);
+
+    std::vector<std::string> families;
+    if (sizeEnd < text.size())
+        families = splitFontFamilies(text.substr(sizeEnd));
+    if (families.empty())
+        families.push_back("sans-serif");
+
+    FontFamily* tail = &fd.firstFamily();
+    for (size_t i = 0; i < families.size(); ++i) {
+        if (i == 0)
+            tail->setFamily(AtomicString(families[i].c_str()));
+        else {
+            RefPtr<FontFamily> next = new FontFamily();
+            next->setFamily(AtomicString(families[i].c_str()));
+            FontFamily* raw = next.get();
+            tail->appendFamily(next.release());
+            tail = raw;
+        }
+    }
+
+    Font font(fd, 0, 0);
+    font.update(0);
+    return font;
+}
+
+}
 
 CanvasRenderingContext2D::CanvasRenderingContext2D(HTMLCanvasElement* canvas)
     : m_canvas(canvas)
@@ -74,6 +211,9 @@ CanvasRenderingContext2D::State::State()
     , m_shadowColor("black")
     , m_globalAlpha(1)
     , m_globalComposite(CompositeSourceOver)
+    , m_font("10px sans-serif")
+    , m_textAlign("start")
+    , m_textBaseline("alphabetic")
     , m_appliedStrokePattern(false)
     , m_appliedFillPattern(false)
 {
@@ -99,6 +239,10 @@ void CanvasRenderingContext2D::restore()
     if (!c)
         return;
     c->restore();
+    if (state().m_lineDash.isEmpty())
+        c->resetLineDash();
+    else
+        c->setLineDash(state().m_lineDash.data(), state().m_lineDash.size());
 }
 
 CanvasStyle* CanvasRenderingContext2D::strokeStyle() const
@@ -304,6 +448,187 @@ void CanvasRenderingContext2D::translate(float tx, float ty)
         return;
     c->translate((int)roundf(tx), (int)roundf(ty));
     state().m_path.transform(AffineTransform().translate((int)roundf(-tx), (int)roundf(-ty)));
+}
+
+void CanvasRenderingContext2D::setTransform(float a, float b, float c, float d, float e, float f)
+{
+    GraphicsContext* gc = drawingContext();
+    if (!gc)
+        return;
+
+    AffineTransform next(a, b, c, d, e, f);
+    AffineTransform old = gc->getMatrix();
+
+    if (!state().m_path.isEmpty() && next.isInvertible()) {
+        AffineTransform keep = next.inverse();
+        keep *= old;
+        state().m_path.transform(keep);
+    }
+
+    gc->setMatrix(next);
+}
+
+void CanvasRenderingContext2D::transform(float a, float b, float c, float d, float e, float f)
+{
+    GraphicsContext* gc = drawingContext();
+    if (!gc)
+        return;
+
+    AffineTransform delta(a, b, c, d, e, f);
+    if (!state().m_path.isEmpty() && delta.isInvertible())
+        state().m_path.transform(delta.inverse());
+    gc->concatCTM(delta);
+}
+
+void CanvasRenderingContext2D::resetTransform()
+{
+    setTransform(1, 0, 0, 1, 0, 0);
+}
+
+void CanvasRenderingContext2D::setLineDash(const Vector<float>& sequence)
+{
+    Vector<float> normalized;
+
+    for (size_t i = 0; i < sequence.size(); ++i) {
+        float v = sequence[i];
+        if (v < 0 || v != v || v > 1e30f)
+            return;
+        normalized.append(v);
+    }
+
+    if (normalized.size() % 2)
+        normalized.append(normalized);
+
+    state().m_lineDash = normalized;
+
+    GraphicsContext* c = drawingContext();
+    if (!c)
+        return;
+
+    /* ps_set_line_dash keeps the array pointer until the next dash change:
+     * keep it backed by the saved state, not by the local temporary. */
+    if (state().m_lineDash.isEmpty())
+        c->resetLineDash();
+    else
+        c->setLineDash(state().m_lineDash.data(), state().m_lineDash.size());
+}
+
+const Vector<float>& CanvasRenderingContext2D::lineDash() const
+{
+    return state().m_lineDash;
+}
+
+String CanvasRenderingContext2D::font() const
+{
+    return state().m_font;
+}
+
+void CanvasRenderingContext2D::setFont(const String& font)
+{
+    if (!font.isEmpty())
+        state().m_font = font;
+}
+
+String CanvasRenderingContext2D::textAlign() const
+{
+    return state().m_textAlign;
+}
+
+void CanvasRenderingContext2D::setTextAlign(const String& align)
+{
+    if (align == "start" || align == "end" || align == "left"
+            || align == "right" || align == "center")
+        state().m_textAlign = align;
+}
+
+String CanvasRenderingContext2D::textBaseline() const
+{
+    return state().m_textBaseline;
+}
+
+void CanvasRenderingContext2D::setTextBaseline(const String& baseline)
+{
+    if (baseline == "top" || baseline == "hanging" || baseline == "middle"
+            || baseline == "alphabetic" || baseline == "ideographic"
+            || baseline == "bottom")
+        state().m_textBaseline = baseline;
+}
+
+float CanvasRenderingContext2D::textWidth(const String& text) const
+{
+    if (text.isEmpty())
+        return 0;
+
+    Font f = canvasFontForString(state().m_font);
+    if (!f.primaryFont())
+        return 0;
+
+    return f.floatWidth(TextRun(text), TextStyle());
+}
+
+float CanvasRenderingContext2D::measureText(const String& text) const
+{
+    return textWidth(text);
+}
+
+void CanvasRenderingContext2D::drawText(const String& text, float x, float y, bool stroke)
+{
+    if (text.isEmpty())
+        return;
+
+    GraphicsContext* c = drawingContext();
+    if (!c)
+        return;
+
+    Font f = canvasFontForString(state().m_font);
+    if (!f.primaryFont())
+        return;
+
+    float width = f.floatWidth(TextRun(text), TextStyle());
+    float drawX = x;
+    String align = state().m_textAlign;
+
+    if (align == "right" || align == "end")
+        drawX -= width;
+    else if (align == "center")
+        drawX -= width * 0.5f;
+
+    float ascent = (float)f.ascent();
+    float descent = (float)f.descent();
+    float drawY = y;
+    String baseline = state().m_textBaseline;
+
+    if (baseline == "top" || baseline == "hanging")
+        drawY = y + ascent;
+    else if (baseline == "middle")
+        drawY = y + (ascent - descent) * 0.5f;
+    else if (baseline == "bottom" || baseline == "ideographic")
+        drawY = y - descent;
+
+    willDraw(FloatRect(drawX - 1, drawY - ascent - 1, width + 2, ascent + descent + 2));
+
+    c->save();
+    if (stroke) {
+        state().m_strokeStyle->applyStrokeColor(c);
+        c->setFillColor(c->strokeColor());
+    } else {
+        state().m_fillStyle->applyFillColor(c);
+    }
+    /* Glyph rendering always fills with the context fill colour; a gradient
+     * fillStyle has no single colour, so the previously applied fill colour
+     * remains the fallback (same behaviour as strokePattern fallbacks). */
+    f.drawText(c, TextRun(text), TextStyle(), FloatPoint(drawX, drawY));
+    c->restore();
+}
+
+void CanvasRenderingContext2D::fillText(const String& text, float x, float y)
+{
+    drawText(text, x, y, false);
+}
+
+void CanvasRenderingContext2D::strokeText(const String& text, float x, float y)
+{
+    drawText(text, x, y, true);
 }
 
 void CanvasRenderingContext2D::setStrokeColor(const String& color)

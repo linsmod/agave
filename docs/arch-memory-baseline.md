@@ -151,6 +151,11 @@ Argus 页面本身并不大：`[VSTATS]` 实测 `DOMNODES=621 DIVS=262`。因此
 - 稳态约每个 runtime 1.15MB chunks（4929 个 live block）+ 0.94MB large maps committed，两个 runtime
   合计约 4MB。原因推测：MIR context 保留大量 live metadata；`ctx/ctx_hot` 只释放当前 ctx gen；
   `jit_release_gen_scratch` 在 `MIR_remove_module` 之前调用；16KB chunk 内少量 live 数据会 pin 住整个 chunk。
+- 修复记录（2026-12-25）：`5dde9e752` 编译后删除 MIR module 时，simplify 生成的 `.lc*` 字符串/浮点常量
+  仍被生成代码直接引用 `u.data->u.els`，该内存随 `MIR_remove_module` 释放导致 Argus 约 10s 后 JIT 死循环。
+  已改为 codegen 在 `item->addr != NULL` 时优先使用保留的 section 地址（`vendor/mir/mir-gen*.c`）；
+  Argus 默认开启 JIT 连续 60s 稳定（`ws≈91MB`、`cpu≈10s`、0 次 `unresponsive`）。诊断开关：
+  `ANT_JIT_OFF`、`ANT_JIT_KEEP_MOD`、`ANT_JIT_NO_HEAP_RELEASE`、`AGB_JIT_DEBUG`。
 
 ### 3.6 stack 与 other
 

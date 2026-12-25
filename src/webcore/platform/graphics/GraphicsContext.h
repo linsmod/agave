@@ -175,6 +175,8 @@ namespace WebCore {
         void setLineCap(LineCap);
         void setLineJoin(LineJoin);
         void setMiterLimit(float);
+        void setLineDash(const float* dashes, int count);
+        void resetLineDash();
 
         void setAlpha(float);
 
@@ -187,6 +189,7 @@ namespace WebCore {
         void clipOut(const Path&);
         void strokePath (const Path&);
         void fillPath (const Path&);
+        void fillPath (const Path&, const CanvasGradient*);
 
         // Fills/strokes the path most recently built with beginPath()/addPath().
         // SVG paint servers need this: they are handed a context with the path

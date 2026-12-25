@@ -450,6 +450,11 @@ void macross_set_preload_script(const char* utf8_path)
     AntRuntime::setPreloadScript(utf8_path);
 }
 
+void macross_set_preload_script_source(const char* utf8_source)
+{
+    AntRuntime::setPreloadScriptSource(utf8_source);
+}
+
 MC_STATUS macross_view_set_scale_factor(MaCrossView* view, int scale)
 {
 	if (!view)
