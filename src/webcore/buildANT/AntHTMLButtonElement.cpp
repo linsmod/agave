@@ -9,7 +9,7 @@ static const AntbAttributeDef kHTMLButtonElementDefAttributes[] = {
     { "form", 0, "HTMLFormElement" },
     { "disabled", ANTB_ATTR_WRITABLE, "boolean" },
     { "name", ANTB_ATTR_WRITABLE, "DOMString" },
-    { "type", 0, "DOMString" },
+    { "type", ANTB_ATTR_WRITABLE, "DOMString" },
     { "value", ANTB_ATTR_WRITABLE, "DOMString" },
 };
 

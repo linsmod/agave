@@ -13110,7 +13110,7 @@ int nodeGetter(AntbEngine* engine, AntbValue* self, const char* name, AntbValue*
         WebCore::String attribute = element->getAttribute(WebCore::String(reflected->attribute));
 
         if (reflected->kind == REFLECT_BOOL) {
-            v = antb_make_number(engine, attribute.isNull() ? 0 : 1);
+            v = antb_make_boolean(engine, attribute.isNull() ? 0 : 1);
         } else if (reflected->kind == REFLECT_NUMBER) {
             int number = (attribute.isNull() || attribute.isEmpty())
                        ? (strcmp(reflected->attribute, "tabindex") == 0 ? -1 : 0)

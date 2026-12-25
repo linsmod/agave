@@ -793,6 +793,11 @@
       b.value = 'B';
       return b.value === 'B' && b.getAttribute('value') === 'B';
     })());
+    ok('button.type is writable', (function () {
+      var b = document.createElement('button');
+      b.type = 'button';
+      return b.type === 'button' && b.getAttribute('type') === 'button';
+    })());
     ok('anchor.text is its text', (function () {
       var a = document.createElement('a');
       a.textContent = 'hi';
@@ -822,7 +827,9 @@
     ok('reflected boolean via accessor', (function () {
       var t = document.createElement('div');
       t.hidden = true;
-      return !!t.hidden === true && t.hasAttribute('hidden');
+      var on = t.hidden === true && t.hasAttribute('hidden');
+      t.hidden = false;
+      return on && t.hidden === false && t.hasAttribute('hidden') === false;
     })());
     ok('read-only attribute stays read-only', (function () {
       var t = document.createElement('div');
