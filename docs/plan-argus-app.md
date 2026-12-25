@@ -76,6 +76,9 @@ agave_app.exe [appDir]
   `repaintAfterLayoutIfNeeded` 只按旧/新 bounds 差量重绘边缘；内容原地替换需整块重绘。
   修复：flex 子项 layout 前记录 `needsLayout`，事后强制 full repaint 旧+新 bounds
   （`RenderObject::repaintAfterLayoutIfNeeded(..., forceFullRepaint)`）。计数/动态文本已恢复正常。
+- HTMLParser 对 SVG 外来内容自闭合 `<path/>`/`<rect/>` 不立即闭合、后续兄弟被错误嵌套
+  → `insertNode()` 对 SVG 元素识别自闭合 token（`brokenXMLStyle`/`flat`）后不压栈；文档流
+  与 `innerHTML` 片段均覆盖于 `webcore_regress.html`。
 
 ## 4. 已知剩余差距（按影响排序）
 
@@ -95,8 +98,6 @@ agave_app.exe [appDir]
   `margin-left:auto`，auto margin 计算偏大（可能溢出或异常收缩）。回归页用与
   `.title-actions` 一致的内部固定宽度子元素撑宽。
 - grid item 的 `margin` 被忽略（`gap`/fr/repeat/auto-fill/对齐均正常）。
-- HTMLParser 对 SVG 外来内容里的自闭合 `<path/>`/`<rect/>` 不会立即 pop，后续兄弟
-  节点会被错误嵌套。
 - `element.matches(':focus-within')` 返回 false，但 computed style 正确命中
   `:focus-within`（交互回归只断言 computed style）。
 

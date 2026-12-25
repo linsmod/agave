@@ -318,7 +318,7 @@ PassRefPtr<Node> HTMLParser::parseToken(Token* t)
     }
 #endif
 
-    if (!insertNode(n.get(), t->flat)) {
+    if (!insertNode(n.get(), t->flat, t->brokenXMLStyle || t->flat)) {
         // we couldn't insert the node
 
         if (n->isElementNode()) {
@@ -356,7 +356,7 @@ static bool isTableRelated(Node* n)
     return n->hasTagName(tableTag) || isTablePart(n);
 }
 
-bool HTMLParser::insertNode(Node* n, bool flat)
+bool HTMLParser::insertNode(Node* n, bool flat, bool selfClosing)
 {
     RefPtr<Node> protectNode(n);
 
@@ -383,8 +383,10 @@ bool HTMLParser::insertNode(Node* n, bool flat)
         return handleError(n, flat, localName, tagPriority); // Try to handle the error.
 
     // don't push elements without end tags (e.g., <img>) on the stack
+    // In foreign (SVG) content "/>" closes the element immediately; in HTML
+    // content the same syntax is ignored (kept as a normal open element).
     bool parentAttached = current->attached();
-    if ((tagPriority > 0 || inSvg) && !flat) {
+    if ((tagPriority > 0 || inSvg) && !flat && !(inSvg && selfClosing)) {
         if (newNode == current) {
             // This case should only be hit when a demoted <form> is placed inside a table.
             ASSERT(localName == formTag);

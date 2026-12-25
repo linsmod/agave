@@ -100,7 +100,7 @@ private:
 
     void processCloseTag(Token*);
 
-    bool insertNode(Node*, bool flat = false);
+    bool insertNode(Node*, bool flat = false, bool selfClosing = false);
     bool handleError(Node*, bool flat, const AtomicString& localName, int tagPriority);
     
     void pushBlock(const AtomicString& tagName, int level);

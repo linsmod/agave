@@ -13,6 +13,15 @@
   <circle id="c1" cx="30" cy="10" r="4" fill="#000"></circle>
 </svg>
 <div id="after">after</div>
+<!-- Self-closing SVG elements ("<path/>", "<rect/>", "<circle/>", "<line/>")
+     must not stay on the open-element stack; siblings after them stay siblings,
+     and the HTML element after </svg> returns to the XHTML namespace. -->
+<svg id="sv2" width="60" height="20">
+  <g id="g2"><path id="p2" d="M0 0H4V4H0Z" fill="#f00"/><rect id="r2" x="10" y="0" width="6" height="6" fill="#0f0"/><circle id="c2" cx="30" cy="6" r="3" fill="#00f"/></g>
+  <line id="l2" x1="0" y1="10" x2="20" y2="10" stroke="#000"/>
+</svg>
+<div id="after2">after2</div>
+<div id="ih2"></div>
 <div id="t" class="a b"></div>
 <!-- b6abc4e: single text child kept across textContent updates; identical
      innerHTML is a no-op that preserves the existing subtree. -->

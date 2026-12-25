@@ -529,7 +529,9 @@ try {
         'svg-children=3', 'svg-child-ns=true', 'grp-parent=true', 'grp-ns=true',
         'grp-children=2:p1,r1', 'svg-nesting=true', 'svg-path-d=M0 0H10V10H0Z',
         'svg-c1-ns=true', 'svg-grad=userSpaceOnUse,true,true',
-        'after=true,true,true', 'body-svg-children=1:1',
+        'after=true,true,true', 'body-svg-children=2:2',
+        'sv2-ns=true', 'g2-children=3:p2,r2,c2', 'sv2-nesting=true',
+        'after2=true,true,true', 'frag-svg=2,fs,2,2,P,true',
         'tc-change=true,1,updated', 'tc-same=true,1,updated',
         'tc-empty=0,[]', 'tc-fresh=1,fresh',
         'ih-skip=true,2,<span>alpha</span><b>beta</b>', 'ih-change=true,2,gamma')
