@@ -829,6 +829,25 @@ static bool perFrameRealmEnabled()
     return cached == 1;
 }
 
+/* A navigation normally destroys the view's VM and builds a new one. Keep the
+ * VM instead and swap in a fresh main realm for the next document: the JIT
+ * heap, code pages and GC arenas are reused, while the old document realm is
+ * demoted (see antb_realm_create_main) and collected by the GC once its
+ * wrappers, listeners and jobs are released. AGB_REUSE_VIEW_ENGINE=0 restores
+ * the old path. */
+static bool reuseViewEngine()
+{
+    static int cached = -1;
+
+    if (cached < 0) {
+        const char* v = getenv("AGB_REUSE_VIEW_ENGINE");
+
+        cached = (v && !strcmp(v, "0")) ? 0 : 1;
+    }
+
+    return cached == 1;
+}
+
 /* ---- documents and realms (design-context-ownership.md §3) ------------- */
 /* One bound document owns one realm. The table is per view: a realm handle
  * belongs to the engine that created it, and a navigation may only release the
@@ -5047,7 +5066,7 @@ bool contextInfo(void* context, ContextInfo* out)
 
 /* Defined next to stopRealm(); declared early because destroyContext() (view
  * teardown) has to run the same realm cleanup. */
-static void teardownRealm(RuntimeState* state);
+static void teardownRealm(RuntimeState* state, bool keepEngine);
 void destroyContext(void* context)
 {
     RuntimeState* state = (RuntimeState*)context;
@@ -5063,7 +5082,7 @@ void destroyContext(void* context)
      * that releases everything left. Running it twice would only repeat the
      * log line, so key it off the VM: a stopped realm has engine == 0. */
     if (state->engine)
-        teardownRealm(state);
+        teardownRealm(state, false);
 
     /* Safety net: a view torn down without a realm (or a failed teardown) must
      * not leak its document records or realm handlers. */
@@ -6177,7 +6196,7 @@ static volatile LONG g_teardownStart = 0;
  * context is not the one the engine thread last activated. The g_* mirrors are
  * pointed at `state` for the duration and restored afterwards, so the body
  * below keeps operating on the right realm. Engine thread only. */
-static void teardownRealm(RuntimeState* state)
+static void teardownRealm(RuntimeState* state, bool keepEngine)
 {
     RuntimeState* outer = g_currentState;
 
@@ -6185,6 +6204,11 @@ static void teardownRealm(RuntimeState* state)
 
     if (!state || state == &g_emptyState)
         return;
+
+    /* Only a navigation can keep the engine; a view being destroyed always
+     * releases its VM. */
+    if (!state->engine)
+        keepEngine = false;
 
     /* Point the mirrors at the state that is going away (its last active
      * document comes with it), not at whatever the engine thread ran last. */
@@ -6237,8 +6261,33 @@ static void teardownRealm(RuntimeState* state)
 
     /* ...and the JS wrappers of its nodes must not be handed out to the next
      * document (the bridge keeps them in a process wide cache). */
-    if (state->engine && g_document)
-        antb_release_owner(state->engine, g_document);
+    if (state->engine) {
+        if (keepEngine) {
+            std::vector<DocumentRuntime*>* docs = documentsOf(state);
+
+            /* Every document realm of the old page (main + iframes) loses its
+             * wrappers and jobs; the main realm is not owned by a document
+             * record itself when the document was not bound yet. */
+            if (docs) {
+                for (size_t i = 0; i < docs->size(); ++i) {
+                    DocumentRuntime* d = (*docs)[i];
+
+                    if (d->realm && d->realm != state->mainRealm)
+                        antb_release_realm(state->engine, d->realm);
+                    if (d->document) {
+                        antb_release_owner(state->engine, d->document);
+                        AntRuntime::RealmDocument::forgetDocument(state->engine, d->document);
+                    }
+                }
+            }
+            if (state->mainRealm)
+                antb_release_realm(state->engine, state->mainRealm);
+            if (g_document)
+                antb_release_owner(state->engine, g_document);
+        } else if (g_document) {
+            antb_release_owner(state->engine, g_document);
+        }
+    }
 
     /* The interface classes (and the media/selection classes they own) belong
      * to the old engine. */
@@ -6291,12 +6340,18 @@ static void teardownRealm(RuntimeState* state)
     forgetDocuments(state, true);
 
     if (state->engine) {
-        agbEngineTrace("destroy-ctx", state->engine);
-        antb_engine_destroy(state->engine);
-        state->engine = 0;
+        if (keepEngine) {
+            agbEngineTrace("reuse-ctx", state->engine);
+        } else {
+            agbEngineTrace("destroy-ctx", state->engine);
+            antb_engine_destroy(state->engine);
+            state->engine = 0;
+        }
     }
 
-    /* The realms (and their prelude/polyfills markers) died with the engine. */
+    /* The old document realms are unreachable now: with the engine kept the
+     * next beginNewRealm() promotes a fresh main realm in it (the old main
+     * realm was demoted and is collected by the GC after this teardown). */
     state->mainRealm = NULL;
     forgetRealmScripts();
 
@@ -6314,15 +6369,16 @@ static void teardownRealm(RuntimeState* state)
         g_currentState = outer;
 }
 
-/* Stops the current realm (the navigation path). */
+/* Stops the current realm (the navigation path). The VM is kept for the
+ * next document unless AGB_REUSE_VIEW_ENGINE=0. */
 static void stopRealm(void)
 {
-    teardownRealm(g_currentState);
+    teardownRealm(g_currentState, reuseViewEngine());
 }
 
-/* Starts a fresh realm (a new VM) for the next document. Called before the new
- * document is parsed, so that its module graph is registered in the new realm
- * and not in the one that is going away. */
+/* Starts a fresh realm (a new VM, or a fresh realm in the kept VM) for the
+ * next document. Called before the new document is parsed, so that its module
+ * graph is registered in the new realm and not in the one that is going away. */
 void beginNewRealm(void)
 {
     RuntimeState* state = g_currentState;
@@ -6332,27 +6388,56 @@ void beginNewRealm(void)
     if (!state || state == &g_emptyState)
         return;
 
-    if (state->engine)
+    if (state->engine && !reuseViewEngine())
         return;   /* a realm is already running */
 
     /* Every realm gets a fresh id: the resources of the old one are
      * cancelled by it, the new ones belong to the new id. */
     state->generation = nextGeneration();
 
-    {
+    if (!state->engine) {
         /* Ant bounds the JS stack with the address of a local in the calling
          * thread - the same thread that creates the view. */
         volatile char stack_anchor = 0;
         state->engine = antb_engine_create((const void*)&stack_anchor);
         if (state->engine) agbEngineTrace("create-realm", state->engine);
+
+        if (state->engine) {
+            antb_set_uncaught_nonfatal(state->engine, 1);
+
+            /* The engine's original main realm owns the VM-wide builtins and
+             * caches (primordials, symbols, module hooks, ...). Keep it as a
+             * bare keeper and run each document in a fresh non-main realm, so
+             * navigating away can collect the old document realm without
+             * touching those process-wide roots. */
+            AntbRealm* realm = antb_realm_create(state->engine);
+
+            if (realm) {
+                antb_realm_enter(state->engine, realm);
+                state->mainRealm = realm;
+            } else {
+                state->mainRealm = antb_realm_current(state->engine);
+            }
+        }
+    } else if (state->engine && reuseViewEngine()) {
+        /* The engine survived the navigation: open a fresh document realm for
+         * the next document. The previous document realm was released by
+         * teardownRealm() and is collected by the GC. */
+        AntbRealm* realm = antb_realm_create(state->engine);
+
+        if (realm) {
+            antb_realm_enter(state->engine, realm);
+            state->mainRealm = realm;
+            antb_set_uncaught_nonfatal(state->engine, 1);
+        } else {
+            state->mainRealm = antb_realm_current(state->engine);
+        }
+    } else {
+        state->mainRealm = state->engine ? antb_realm_current(state->engine) : NULL;
     }
-
-    if (state->engine)
-        antb_set_uncaught_nonfatal(state->engine, 1);
-
-    state->mainRealm = state->engine ? antb_realm_current(state->engine) : NULL;
     /* The old engine (and with it every value of the old documents) is already
-     * destroyed: only the records are dropped here. */
+     * destroyed, or with a kept engine the old realms were released by
+     * teardownRealm(): only the records are dropped here. */
     forgetDocuments(state, false);
 
     /* The new document starts in whatever state the host last reported: a

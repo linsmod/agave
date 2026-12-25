@@ -76,6 +76,10 @@ AGB_API void antb_engine_destroy(AntbEngine* engine);
 typedef struct AntbRealm AntbRealm;
 
 AGB_API AntbRealm* antb_realm_create(AntbEngine* engine);
+/* Creates a realm and makes it the isolate's main realm (demoting the previous
+ * main realm so it can be collected). Used when one engine serves the next
+ * document after a navigation. */
+AGB_API AntbRealm* antb_realm_create_main(AntbEngine* engine);
 /* Switches the isolate into `realm`; returns the realm that was current. */
 AGB_API AntbRealm* antb_realm_enter(AntbEngine* engine, AntbRealm* realm);
 AGB_API AntbRealm* antb_realm_current(AntbEngine* engine);
