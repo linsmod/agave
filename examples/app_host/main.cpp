@@ -1,8 +1,11 @@
 /*
  * agave_app - generic application runtime host (Electron-style app shell).
  *
- * Usage: agave_app.exe <appDir>
+ * Usage: agave_app.exe [appDir]
  *
+ * With no appDir argument the host looks for an app next to itself / in the
+ * current directory at resource\app, resources\app, then app (package.json
+ * must exist).
  * The host owns:
  *   - the native frameless window + one AgaveWebView child control
  *   - a DOM-less Ant engine (the App Realm) running the app's main entry
@@ -41,6 +44,9 @@
 #include "AntBridge.h"
 
 using namespace Gdiplus;
+
+/* Must match IDI_AGAVE_APP in examples/app_host/agave_app.rc. */
+#define IDI_AGAVE_APP 101
 
 /* ------------------------------------------------------------------------- */
 /* logging                                                                   */
@@ -3339,6 +3345,36 @@ static std::string resolveFullPath(const std::wstring& in)
     return wideToUtf8(w);
 }
 
+static bool hasPackageJson(const std::string& dir)
+{
+    std::string raw;
+    return readFileWide(utf8ToWide(joinPath(dir, "package.json")), &raw);
+}
+
+/* No-arg startup: look for the app in the conventional relative locations,
+ * first next to agave_app.exe (works for double-click / shortcuts with any
+ * working directory), then relative to the current directory. */
+static std::string findDefaultAppDir()
+{
+    static const char* candidates[] = { "resources\\app", "resource\\app", "app" };
+
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        std::string dir = joinPath(g.exeDir, candidates[i]);
+
+        if (hasPackageJson(dir))
+            return resolveFullPath(utf8ToWide(dir));
+    }
+
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        std::string dir = resolveFullPath(utf8ToWide(candidates[i]));
+
+        if (hasPackageJson(dir))
+            return dir;
+    }
+
+    return std::string();
+}
+
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
 {
     (void)previous;
@@ -3397,7 +3433,18 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
         LocalFree(argv);
 
     if (g.appDir.empty()) {
-        MessageBoxW(NULL, L"Usage: agave_app.exe <appDir>", L"Agave App", MB_ICONERROR | MB_OK);
+        g.appDir = findDefaultAppDir();
+
+        if (!g.appDir.empty())
+            appLog("no appDir argument; using default appDir=%s", g.appDir.c_str());
+    }
+
+    if (g.appDir.empty()) {
+        MessageBoxW(NULL,
+                    L"Usage: agave_app.exe [appDir]\n\n"
+                    L"No appDir argument was given and no app was found at:\n"
+                    L"  .\\resource\\app\n  .\\resources\\app\n  .\\app",
+                    L"Agave App", MB_ICONERROR | MB_OK);
         return 1;
     }
 
@@ -3416,6 +3463,16 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     wc.lpfnWndProc = appWndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_AGAVE_APP), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+                                 LR_DEFAULTCOLOR);
+    wc.hIconSm = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_AGAVE_APP), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                   LR_DEFAULTCOLOR);
+    if (!wc.hIcon)
+        appLog("app icon resource %d not found", IDI_AGAVE_APP);
+    if (!wc.hIconSm)
+        wc.hIconSm = wc.hIcon;
     wc.hbrBackground = NULL;
     wc.lpszClassName = L"AgaveAppWindow";
 

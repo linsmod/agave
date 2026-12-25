@@ -1,0 +1,4 @@
+/* Win32 resources for agave_app.exe.
+ * IDI_AGAVE_APP must stay in sync with the #define in main.cpp and is used
+ * both as the executable icon (Explorer/taskbar) and the default window icon. */
+101 ICON "agave_app.ico"

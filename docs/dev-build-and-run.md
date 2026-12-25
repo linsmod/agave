@@ -7,7 +7,8 @@
 - **zig 编译器包装器**：CMake 的 `CMAKE_CXX_COMPILER` 是 `.zig-toolchain\zig-cxx.cmd`
   （内部指向 WinGet 安装的真实 `zig.exe`）。代理会话的沙箱会拒绝执行 symlink 出来的 zig，
   所以包装器必须直指 `WinGet\Packages\...\zig.exe`；**zig 升级后要同步路径**。
-- Generator 是 **Ninja**，构建目录 **`build-zig-native/`**（`CMAKE_BUILD_TYPE=Debug`）。
+- Generator 是 **Ninja**，默认构建目录 **`build-zig-native/`**（`CMAKE_BUILD_TYPE=Debug`）；
+  `-BuildType Release` 默认使用 **`build-zig-release/`**。
 - 构建目录已经存在就**不要 clean**（全量编译代价很大，见 §3）。
 
 ## 2. 三条构建路径
@@ -15,8 +16,18 @@
 ```powershell
 # A. 常规增量（首次 configure 慢，之后通常几秒到 1 分钟）
 pwsh -File tools\build_project.ps1 *> build.log; $LASTEXITCODE
+# Release 增量（默认目录 build-zig-release）
+pwsh -File tools\build_project.ps1 -BuildType Release *> build-release.log; $LASTEXITCODE
 # 脚本只往流里写，由调用者重定向落盘（脚本自身不再写 build-native.log，
 # 避免和调用者的重定向抢同一个文件）；输出几千行，先落盘再 grep，别直接灌进上下文
+
+# E. 打包 / 部署 agave_app 分发目录（Release）
+pwsh -File tools\build_dist.ps1                 # 编译 Release 并暂存到 build-zig-release\dist
+pwsh -File tools\build_dist.ps1 -SkipBuild      # 只重新暂存现有 Release 产物
+pwsh -File tools\deploy_dist.ps1                # 拷贝 dist 到 H:\迅雷下载\山寨版Argus-win32-x64 (1)
+# dist 包含 agave_app.exe / libagave.dll / antjsb.dll / app_runtime\ / prelude.js /
+# polyfills.js / 内部页脚本 / fonts\；不包含 resources\app，部署时不会动目标应用的源码。
+# 对应的托盘命令（qcmd，proj=agave）：编译 Debug / 编译 Release / 打包 dist / 拷贝 dist 到 Argus。
 
 # B. 快速重链（只改了 1-2 个 .cpp/.c，跳过脚本的 toolchain/configure 检查）
 $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH

@@ -19,7 +19,9 @@ ant（含 CommonJS `require`、N-API、Intl）；新增薄宿主可执行文件 
 - `window.argus`、`agave` app 模块属于应用适配层，不把 Argus 业务词写进引擎核心。
 
 ```
-agave_app.exe <appDir>
+agave_app.exe [appDir]
+├─ 无参时在 exe 同级目录 / 当前目录按 resource\app、resources\app、app 顺序查找 package.json
+├─ 内置运行图标：examples/app_host/agave_app.ico + agave_app.rc（资源 id 101）
 ├─ AppWindow：无边框窗口 + 单 AgaveWebView（WM_NCCALCSIZE / WM_NCHITTEST 拖动区命中）
 ├─ AppHost / Broker（C++，进程内）
 │    ├─ services & channels（线程安全队列；sample 用 latest(1) 合并）
@@ -82,7 +84,13 @@ agave_app.exe <appDir>
 
 ## 5. 验收与调试入口
 
-- 构建：`pwsh -File tools/build_project.ps1`；启动：`build-zig-native\agave_app.exe "<appDir>"`。
+- 构建：`pwsh -File tools/build_project.ps1`（Debug）或 `-BuildType Release`（Release）；
+  启动：`agave_app.exe`（无参自动找 `resources\app`，兼容 `resource\app`）或
+  `build-zig-native\agave_app.exe "<appDir>"`。
+- 打包/部署：`pwsh -File tools/build_dist.ps1` → `build-zig-release\dist`；
+  `pwsh -File tools/deploy_dist.ps1` 拷贝到 `H:\迅雷下载\山寨版Argus-win32-x64 (1)`
+  （只覆盖 dist 内运行文件，不改 `resources\app`）。托盘 qcmd 已注册 `agave` 项目下的
+  编译 Debug / 编译 Release / 打包 dist / 拷贝 dist 到 Argus 四个独立命令。
 - 页面截图：`pwsh -File tools/screenshot.ps1 -Url file:///... -Out build-zig-native\xxx.png -Wait 1200`。
 - 调试开关：`AGB_DRAG_DEBUG=1`（拖动区）、`AGB_FLEXDBG=1`（flex 布局摘要）、
   `AGB_RECTS_LOG=1` / `AGB_DIRTY_LOG=1` / `AGB_REPAINT_LOG=1`（逐次脏矩形/面积汇总/重绘矩形，含 whichEl 与 `__LINE__`）、

@@ -42,7 +42,9 @@
 # 40 lines and the error count are printed.
 
 param(
-    [string]$BuildDir = 'build-zig-native',
+    [string]$BuildDir = '',                  # default: build-zig-native (Debug) / build-zig-release (Release)
+    [ValidateSet('Debug', 'Release')]
+    [string]$BuildType = 'Debug',
     [switch]$Clean,                 # --clean-first: recompile everything, keep the cache
     [switch]$Fresh,                 # delete the build dir and configure from scratch
     [int]$Jobs = 0,                 # 0 = number of logical processors
@@ -60,9 +62,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root  = Split-Path -Parent $PSScriptRoot           # agave repo
+if (-not $BuildDir) {
+    $BuildDir = if ($BuildType -eq 'Release') { 'build-zig-release' } else { 'build-zig-native' }
+}
 $build = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 
-$artifacts = @('libagave.dll', 'antjsb.dll', 'agave_shell.exe', 'agave.exe',
+$artifacts = @('libagave.dll', 'antjsb.dll', 'agave_app.exe', 'agave_shell.exe', 'agave.exe',
                'agave_render_host.exe', 'agave_embed.exe', 'agave_view_host.exe',
                'agave_multiview_probe.exe', 'net_probe_winhttp.exe', 'net_probe_curl.exe',
                'touchweb.exe', 'polyfills.js')
@@ -200,7 +205,7 @@ if ($mustConfigure) {
         '-S', $root,
         '-B', $build,
         '-G', 'Ninja',
-        '-DCMAKE_BUILD_TYPE=Debug',
+        "-DCMAKE_BUILD_TYPE=$BuildType",
         "-DCMAKE_MAKE_PROGRAM=$((Join-Path $mingwBin 'ninja.exe') -replace '\\','/')",
         "-DCMAKE_C_COMPILER=$cc",
         "-DCMAKE_CXX_COMPILER=$cxx",
@@ -215,6 +220,16 @@ if ($mustConfigure) {
     if ($LASTEXITCODE -ne 0) { Fail "cmake configure exited with $LASTEXITCODE" }
 } else {
     Write-Host "reusing $build (pass -Fresh to wipe it)"
+    foreach ($line in Get-Content $cacheFile) {
+        if ($line -match '^CMAKE_BUILD_TYPE:(?:STRING|FILEPATH|PATH)=(.+)$') {
+            $cachedType = $Matches[1].Trim()
+            Write-Host ("build type: {0} (cached)" -f $cachedType)
+            if ($PSBoundParameters.ContainsKey('BuildType') -and $cachedType -ne $BuildType) {
+                Fail "cache in $build is $cachedType but -BuildType $BuildType was requested; pass -Fresh (or drop -BuildDir/-BuildType so the default directory is used)."
+            }
+            break
+        }
+    }
 }
 
 # --------------------------------------------------------------- ant runtime --

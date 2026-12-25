@@ -207,7 +207,8 @@ if (OPT_SHELL AND WIN32)
     # Runtime JS (bootstrap/electron shim/view bridge) ships in app_runtime/.
     add_executable(agave_app WIN32
         ${PROJ_ROOT}/examples/app_host/main.cpp
-        ${PROJ_ROOT}/examples/app_host/napi_forwarders.c)
+        ${PROJ_ROOT}/examples/app_host/napi_forwarders.c
+        ${PROJ_ROOT}/examples/app_host/agave_app.rc)
     target_include_directories(agave_app PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT}
                                               ${PROJ_ROOT}/3rdparty/ant/include)
     target_compile_definitions(agave_app PRIVATE AGW_USE_DLL AGB_USE_DLL UNICODE _UNICODE)
