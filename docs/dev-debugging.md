@@ -428,6 +428,22 @@ pwsh -File tools/measure_app_memory.ps1 -Help
   给 `argus.node` 等后加载模块的 IAT 打 `malloc/free/_aligned_*` 和 `HeapAlloc/HeapReAlloc/HeapFree`
   hook；`AGB_MALLOC_TRACE` 的 16MB 指针表本身也会出现在 heap walk 中，分析未跟踪块时已排除。
 
+### app_host UI / 布局调试开关
+
+以下开关直接读宿主或 WebCore 的 `getenv()`，按次设置 `$env:...=1` 后启动 `agave_app.exe`：
+
+| 开关 | 输出 | 用途 |
+|---|---|---|
+| `AGB_DRAG_DEBUG=1` | stderr `[drag] msg ...` / `[drag] regions` / `[drag] D*/N*` / `[drag] hit screen=... -> HT...` | 检查 preload 上报的 `-webkit-app-region` rect 与 `WM_NCHITTEST` 命中 |
+| `AGB_FLEXDBG=1` | stderr `[flexdbg]` 行（class/w/h/relayout/self/child） | 看 flex 容器是否被重排、高度/宽度变化 |
+| `AGB_RECTS_LOG=1` | stderr `[dr] x,y WxH el=<class> reason=<__LINE__>` | 逐次脏矩形，记录 `whichEl` 与锚点行号 |
+| `AGB_DIRTY_LOG=1` | stderr `[bigdirty]`（>60000 面积）与每帧 `[dirty] n/sum/max/union/paint` | 脏区面积/合并/绘制耗时汇总；`[afterlayout]`/`[layer-new]` 同源 |
+| `AGB_REPAINT_LOG=1` | stderr `[rectrep]`（renderName/class/rect） | 每次 `repaintViewRectangle` 的矩形 |
+
+Argus 页面验收脚本（本地、`debug/` 已 gitignore）：`debug\capture_final.ps1` 启动后截
+`debug\final_argus_10s.png`；`debug\hit_test.ps1` 对当前窗口发 `WM_NCHITTEST` 验证
+标题栏拖动/按钮/内容区分别返回 `HTCAPTION`/`HTCLIENT`。均可按 `AGB_DRAG_DEBUG=1` 复跑。
+
 ## 4. 定位手段
 
 - **想在页面里看 console / 网络 / 元素**：**F12 或 Ctrl+Shift+I**（inspector.js 二次注入
