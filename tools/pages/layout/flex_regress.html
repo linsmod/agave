@@ -8,13 +8,24 @@
   body { font: 12px Arial; }
   .row { display: flex; width: 400px; background: #eee; }
   .brand { width: 60px; height: 20px; background: #333; }
-  /* Auto-margin items are sized by their content (like .title-actions). */
+  /* Auto-margin items sized by their content (like .title-actions). */
   .auto-item { height: 20px; background: #666; }
   .auto-item > div { height: 20px; background: #333; }
   .actions { margin-left: auto; }
   .actions > div { width: 100px; }
   .center-auto { margin-left: auto; margin-right: auto; }
   .center-auto > div { width: 100px; }
+
+  /* Auto margin on items with their own explicit width / flex-basis (not
+     content-sized wrappers): the auto margin must absorb the remaining free
+     space, and must become 0 when there is no positive free space. */
+  .fx { margin-left: auto; height: 20px; background: #666; }
+  .w100 { width: 100px; }
+  .w300 { width: 300px; }
+  .w360 { width: 360px; }
+  .basis100 { flex-basis: 100px; }
+  .noshrink { flex-shrink: 0; }
+  .tail { width: 50px; height: 20px; background: #999; }
 
   /* 16f274d: absolutely positioned child of a flex container aligns its static Y
      against align-items (Argus .titlebar .search center / flex-end). */
@@ -65,6 +76,37 @@
 <div class="row">
   <div class="brand" data-case="am2-brand"></div>
   <div class="auto-item center-auto" data-case="am2-center"><div></div></div>
+</div>
+
+<!-- explicit width / flex-basis + auto margin (title-actions shape without a wrapper) -->
+<div class="row">
+  <div class="brand" data-case="am3-brand"></div>
+  <div class="fx w100 noshrink" data-case="am3-actions"></div>
+</div>
+<div class="row">
+  <div class="brand" data-case="am4-brand"></div>
+  <div class="fx basis100 noshrink" data-case="am4-basis"></div>
+</div>
+<div class="row">
+  <div class="brand" data-case="am5-brand"></div>
+  <div class="fx w100 noshrink" data-case="am5-actions"></div>
+  <div class="tail" data-case="am5-tail"></div>
+</div>
+<div class="row">
+  <div class="brand" data-case="am6-brand"></div>
+  <div class="fx w300 noshrink" data-case="am6-actions"></div>
+</div>
+<div class="row">
+  <div class="brand" data-case="am7-brand"></div>
+  <div class="fx w100 noshrink" style="margin-left:auto; margin-right:auto" data-case="am7-center"></div>
+</div>
+<div class="row">
+  <div class="brand" data-case="am8-brand"></div>
+  <div class="fx w360 noshrink" data-case="am8-overflow"></div>
+</div>
+<div class="row">
+  <div class="brand noshrink" data-case="am9-brand"></div>
+  <div class="fx w360" data-case="am9-shrink"></div>
 </div>
 
 <!-- c7f73bb: absolute flex child static Y follows align-items; getBoundingClientRect

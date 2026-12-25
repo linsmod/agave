@@ -86,6 +86,11 @@ agave_app.exe [appDir]
 - Grid 自动宽度子项的 `margin` 被忽略 → `RenderBox::calcWidth()` 的 grid override 早返回分支
   仍按 style 解析左右 margin（此前直接 return 留下 0）；`grid_regress.html` 的 g8/g9 覆盖固定列/
   `fr` 列、显式宽度子项与多行 auto-row 的 margin。
+- flex 显式 `width`/`flex-basis` 项带 `margin-left/right:auto` 时，auto margin 在
+  `RenderBox::calcWidth()` 中被提前按容器宽解析成非 0 值 → `outerWidth` 虚大、兄弟被错误
+  flex-shrink、auto margin 二次分配失效。修复：flex 子项不再在 `calcWidth()` 解析 auto margin
+  （保持 0，由 flex line 在 flexing 后分配），override 分支仍从 style 解析非 auto margin；
+  `flex_regress.html` 新增 am3–am9（显式宽度、flex-basis、双 auto 居中、溢出、允许 shrink）。
 
 ## 4. 已知剩余差距（按影响排序）
 
@@ -97,13 +102,10 @@ agave_app.exe [appDir]
 | U4 | 性能/内存回归 | 已验证 JIT 无冻结与 40 进程刷新；长期运行 RSS 与刷新 CPU 需在 U2 后复测 | 同环境同口径记录在 memory-baseline |
 | U5 | 文档收尾 | 本文件与 `dev-debugging.md` 的 app UI 调试开关已登记；组件/设置页占位不算缺口 | 收尾提交前复核 |
 
-### 回归探针发现的剩余 WebCore 缺口（未修）
+### 回归探针发现的 WebCore 缺口
 
-补 2026-12-24/25 回归时确认、按现状未纳入绿线的差异：
-
-- flex 自动外边距只对“内容撑宽”的项正确；若项显式 `width`/`flex-basis` 且有
-  `margin-left:auto`，auto margin 计算偏大（可能溢出或异常收缩）。回归页用与
-  `.title-actions` 一致的内部固定宽度子元素撑宽。
+2026-12-25 回归探针发现并已修复的差异（SVG 自闭合嵌套、`:focus-within` API、Grid item margin、
+flex auto margin + 显式宽度）均已登记在 §3；当前无已知未修项。
 
 ## 5. 验收与调试入口
 

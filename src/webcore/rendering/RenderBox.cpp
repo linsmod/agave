@@ -1401,9 +1401,14 @@ void RenderBox::calcWidth()
         return;
 
     // The parent box is flexing us, so it has increased or decreased our
-    // width.  Use the width from the style context.
+    // width.  Use the width from the style context. Non-auto horizontal
+    // margins come from style; auto margins are owned by the flex line (they
+    // absorb remaining free space after flexing) and stay 0 while laying out.
     if (hasOverrideSize() &&  parent()->style()->boxOrient() == HORIZONTAL
             && parent()->isFlexibleBox() && parent()->isFlexingChildren()) {
+        int containerWidth = max(0, containingBlockWidth());
+        m_marginLeft = style()->marginLeft().calcMinValue(containerWidth);
+        m_marginRight = style()->marginRight().calcMinValue(containerWidth);
         m_width = overrideSize();
         return;
     }
@@ -1480,7 +1485,10 @@ void RenderBox::calcWidth()
     }
 
     // Margin calculations
-    if (width.isAuto()) {
+    if (width.isAuto() || (parent() && parent()->isFlexibleBox())) {
+        // Flex items' auto margins are distributed by RenderFlexibleBox after
+        // flexing (CSS Flexbox §8.1); resolving them against the container
+        // width here would inflate outerWidth and trigger bogus flex-shrink.
         m_marginLeft = marginLeft.calcMinValue(containerWidth);
         m_marginRight = marginRight.calcMinValue(containerWidth);
     } else {
