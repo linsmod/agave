@@ -758,11 +758,27 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
         m_height = contentTop + tallest + borderBottom() + paddingBottom() + horizontalScrollbarHeight();
         calcHeight();
         m_stretchingChildren = true;
+        const int stretchTarget = contentHeight();
         for (unsigned i = 0; i < items.size(); ++i) {
             RenderObject* child = items[i].child;
-            if (!child->style()->height().isAuto())
-                continue;
-            if (!child->needsLayout() && items[i].outerHeight == tallest)
+            /* Compare against the final content height, not `tallest`:
+             * when another item grows during this pass (e.g. the table-wrap
+             * has auto height with a flex body), the pre-pass tallest is
+             * stale and skipping equal-height items leaves them collapsed
+             * (Argus' right-side details pane). */
+            bool skipStretch = !child->style()->height().isAuto();
+            if (!skipStretch && !child->needsLayout() && items[i].outerHeight == stretchTarget)
+                skipStretch = true;
+            if (getenv("AGB_FLEXDBG") && node() && node()->isElementNode() &&
+                    static_cast<WebCore::Element*>(node())->getAttribute("class") == "content") {
+                WebCore::String cc; if (child->node() && child->node()->isElementNode())
+                    cc = static_cast<WebCore::Element*>(child->node())->getAttribute("class");
+                CString c8 = cc.utf8();
+                fprintf(stderr, "[flexstretch] child=%p class=%s auto=%d needs=%d outerH=%d tallest=%d target=%d skip=%d\n",
+                        (void*)child, c8.data() ? c8.data() : "", (int)child->style()->height().isAuto(),
+                        (int)child->needsLayout(), items[i].outerHeight, tallest, stretchTarget, (int)skipStretch);
+            }
+            if (skipStretch)
                 continue;
             child->setChildNeedsLayout(true, false);
             child->layoutIfNeeded();
