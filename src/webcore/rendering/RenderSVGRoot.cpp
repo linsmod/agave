@@ -157,6 +157,17 @@ void RenderSVGRoot::applyContentTransforms(PaintInfo& paintInfo, int parentX, in
      * geometry (absoluteTransform) never had that scaling, hence boxes and
      * paint disagreed. */
     SVGSVGElement* svg = static_cast<SVGSVGElement*>(element());
+
+    /* The context may already carry an ancestor CSS transform (a child layer
+     * inside e.g. a translateX(-50%) search box).  picasso's concatCTM()
+     * applies each new matrix after the current one, so keeping that ancestor
+     * matrix in place while concatenating the viewBox scale/origin would scale
+     * the ancestor translation too (the icon ended up ~30px right / centred).
+     * Build the SVG-local transform from identity as before, then prepend the
+     * saved ancestor outside it. */
+    AffineTransform ancestorMatrix = paintInfo.context->getMatrix();
+    paintInfo.context->setMatrix(AffineTransform());
+
     paintInfo.context->concatCTM(svg->viewBoxToViewTransform(width(), height()));
 
     if (!viewport().isEmpty())
@@ -177,6 +188,8 @@ void RenderSVGRoot::applyContentTransforms(PaintInfo& paintInfo, int parentX, in
         paintInfo.rect.move(-origin.x(), -origin.y());
     }
 
+    paintInfo.context->concatCTM(ancestorMatrix);
+
     // Respect scroll offset caused by html parents
     AffineTransform ctm = RenderContainer::absoluteTransform();
     paintInfo.rect.move(static_cast<int>(ctm.e()), static_cast<int>(ctm.f()));
@@ -193,6 +206,13 @@ void RenderSVGRoot::paint(PaintInfo& paintInfo, int parentX, int parentY)
 {
     if (paintInfo.context->paintingDisabled())
         return;
+
+    if (getenv("AGB_LAYER_TRACE"))
+        fprintf(stderr, "[svgroot] paint parent=%d,%d m=%d,%d w=%d h=%d matrix=(%g,%g,%g,%g,%g,%g)\n",
+                parentX, parentY, m_x, m_y, width(), height(),
+                paintInfo.context->getMatrix().a(), paintInfo.context->getMatrix().b(),
+                paintInfo.context->getMatrix().c(), paintInfo.context->getMatrix().d(),
+                paintInfo.context->getMatrix().e(), paintInfo.context->getMatrix().f());
 
     // Be sure that our viewport size, didn't depend on ourselves!
     // If that is true, we have a null viewport() here, and need to recalculate.

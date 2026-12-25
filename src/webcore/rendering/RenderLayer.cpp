@@ -44,6 +44,7 @@
 #include "config.h"
 #include "RenderLayer.h"
 
+#include "AffineTransform.h"
 #include "CSSPropertyNames.h"
 #include "Document.h"
 #include "EventHandler.h"
@@ -1588,6 +1589,49 @@ static void restoreClip(GraphicsContext* p, const IntRect& paintDirtyRect, const
     p->restore();
 }
 
+/* A child RenderLayer is painted as its own root (e.g. an inline <svg> root
+ * always requires a layer).  Its renderer()->paint() only applies its own CSS
+ * transform, so transforms on ancestors that live outside the layer chain
+ * were lost: the Argus search icon sat centred in the window instead of inside
+ * the translateX(-50%) search box.  Compose every transformed ancestor into
+ * the context matrix just for the direct renderer()->paint() calls; child
+ * layers recompute the same chain when they are painted so nothing is applied
+ * twice. */
+static XForm ancestorPaintTransform(const RenderObject* renderer)
+{
+    XForm result = xformIdentity();
+    if (!renderer)
+        return result;
+
+    Vector<RenderObject*> chain;
+    for (RenderObject* p = renderer->parent(); p; p = p->parent()) {
+        if (p->style() && p->style()->hasTransform())
+            chain.append(p);
+    }
+    for (int i = chain.size() - 1; i >= 0; --i) {
+        RenderObject* p = chain[i];
+        int x = 0, y = 0;
+        p->absolutePosition(x, y);
+        result = xformMultiply(result, p->style()->absoluteTransformMatrix(x, y, p->width(), p->height()));
+    }
+    return result;
+}
+
+static bool xformIsIdentity(const XForm& m)
+{
+    return m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1 && m.e == 0 && m.f == 0;
+}
+
+static void beginAncestorPaintTransform(GraphicsContext* p, const XForm& ancestor)
+{
+    const AffineTransform& current = p->getMatrix();
+    XForm c = { current.a(), current.b(), current.c(), current.d(), current.e(), current.f() };
+    XForm total = xformMultiply(c, ancestor);
+    p->save();
+    p->setMatrix(AffineTransform((float)total.a, (float)total.b, (float)total.c,
+                                 (float)total.d, (float)total.e, (float)total.f));
+}
+
 void
 RenderLayer::paintLayer(RenderLayer* rootLayer, GraphicsContext* p,
                         const IntRect& paintDirtyRect, bool haveTransparency, PaintRestriction paintRestriction,
@@ -1631,6 +1675,14 @@ RenderLayer::paintLayer(RenderLayer* rootLayer, GraphicsContext* p,
     
     // We want to paint our layer, but only if we intersect the damage rect.
     bool shouldPaint = intersectsDamageRect(layerBounds, damageRect) && m_hasVisibleContent;
+    XForm ancestorTransform = ancestorPaintTransform(renderer());
+    bool applyAncestorTransform = !xformIsIdentity(ancestorTransform);
+    if (layerTrace() && applyAncestorTransform)
+        fprintf(stderr, "[lay] paint id=%u kind=%s bounds=%d,%d %dx%d tx=%d ty=%d anc=(%g,%g,%g,%g,%g,%g)\n",
+                m_dbgId, layerKindName(m_dbgKind), layerBounds.x(), layerBounds.y(),
+                layerBounds.width(), layerBounds.height(), tx, ty,
+                ancestorTransform.a, ancestorTransform.b, ancestorTransform.c,
+                ancestorTransform.d, ancestorTransform.e, ancestorTransform.f);
     if (shouldPaint && !selectionOnly && !damageRect.isEmpty()) {
         // Begin transparency layers lazily now that we know we have to paint something.
         if (haveTransparency)
@@ -1642,7 +1694,11 @@ RenderLayer::paintLayer(RenderLayer* rootLayer, GraphicsContext* p,
 
         // Paint the background.
         RenderObject::PaintInfo paintInfo(p, damageRect, PaintPhaseBlockBackground, false, paintingRootForRenderer, 0);
+        if (applyAncestorTransform)
+            beginAncestorPaintTransform(p, ancestorTransform);
         renderer()->paint(paintInfo, tx, ty);
+        if (applyAncestorTransform)
+            p->restore();
 
         // Our scrollbar widgets paint exactly when we tell them to, so that they work properly with
         // z-index.  We paint after we painted the background/border, so that the scrollbars will
@@ -1669,6 +1725,8 @@ RenderLayer::paintLayer(RenderLayer* rootLayer, GraphicsContext* p,
         RenderObject::PaintInfo paintInfo(p, clipRectToApply, 
                                           selectionOnly ? PaintPhaseSelection : PaintPhaseChildBlockBackgrounds,
                                           forceBlackText, paintingRootForRenderer, 0);
+        if (applyAncestorTransform)
+            beginAncestorPaintTransform(p, ancestorTransform);
         renderer()->paint(paintInfo, tx, ty);
         if (!selectionOnly) {
             paintInfo.phase = PaintPhaseFloat;
@@ -1678,6 +1736,8 @@ RenderLayer::paintLayer(RenderLayer* rootLayer, GraphicsContext* p,
             paintInfo.phase = PaintPhaseChildOutlines;
             renderer()->paint(paintInfo, tx, ty);
         }
+        if (applyAncestorTransform)
+            p->restore();
 
         // Now restore our clip.
         restoreClip(p, paintDirtyRect, clipRectToApply);
@@ -1687,7 +1747,11 @@ RenderLayer::paintLayer(RenderLayer* rootLayer, GraphicsContext* p,
         // Paint our own outline
         RenderObject::PaintInfo paintInfo(p, outlineRect, PaintPhaseSelfOutline, false, paintingRootForRenderer, 0);
         setClip(p, paintDirtyRect, outlineRect);
+        if (applyAncestorTransform)
+            beginAncestorPaintTransform(p, ancestorTransform);
         renderer()->paint(paintInfo, tx, ty);
+        if (applyAncestorTransform)
+            p->restore();
         restoreClip(p, paintDirtyRect, outlineRect);
     }
     

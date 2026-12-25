@@ -418,6 +418,42 @@ void RenderFlexibleBox::layoutBlock(bool relayoutChildren)
 
     layoutPositionedObjects(relayoutChildren || isRoot());
 
+    /* Absolutely positioned flex children resolve auto top/bottom against their
+     * static position, which CSS Flexbox aligns like a sole flex item using the
+     * container's align-items.  layoutFlexLines() seeds staticY at content top;
+     * with align-items:center (e.g. Argus .titlebar holding the absolute .search
+     * box) that left the box flush against the top edge instead of 6px down.
+     * The child's used size is only known after the first positioned layout, so
+     * align once from that result and redo the positioned layout if it moved. */
+    if (style()->boxAlign() == BCENTER || style()->boxAlign() == BEND) {
+        int contentTop = borderTop() + paddingTop();
+        int innerHeight = contentHeight();
+        bool moved = false;
+        for (RenderObject* c = firstChild(); c; c = c->nextSibling()) {
+            if (!c->isPositioned() || c->style()->position() != AbsolutePosition || !c->hasStaticY())
+                continue;
+            int outerHeight = c->marginTop() + c->height() + c->marginBottom();
+            int targetY = contentTop;
+            if (style()->boxAlign() == BCENTER)
+                targetY += max(0, innerHeight - outerHeight) / 2;
+            else
+                targetY += max(0, innerHeight - outerHeight);
+            if (c->staticY() != targetY) {
+                if (flexDebugEnabled()) {
+                    int oldStaticY = c->staticY();
+                    c->setStaticY(targetY);
+                    fprintf(stderr, "[flex] positioned-staticY box=%p child=%p h=%d innerH=%d align=%d staticY %d -> %d\n",
+                            (void*)this, (void*)c, outerHeight, innerHeight, (int)style()->boxAlign(), oldStaticY, targetY);
+                } else {
+                    c->setStaticY(targetY);
+                }
+                moved = true;
+            }
+        }
+        if (moved)
+            layoutPositionedObjects(true);
+    }
+
     if (!isFloatingOrPositioned() && m_height == 0) {
         // We are a block with no border and padding and a computed height
         // of 0.  The CSS spec states that zero-height blocks collapse their margins
