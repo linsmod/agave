@@ -1151,6 +1151,138 @@ static void queueWindowEvent(AppWindow* w, const char* type)
     queueAppEvent("__agaveAppOnWindowEvent", json);
 }
 
+/* The webview child covers the entire client area (including the custom
+ * titlebar), so Windows sends WM_NCHITTEST to the child before the host
+ * window.  Evaluate the host's resize/drag hit test here and return
+ * HTTRANSPARENT for non-client hits so the top-level window can turn them into
+ * HTCAPTION / resize borders; otherwise the child would swallow every hit as
+ * HTCLIENT and the frameless window could not be moved or resized. */
+static LRESULT appWindowHitTest(AppWindow* w, HWND hwnd, int screenX, int screenY)
+{
+    POINT screen = { screenX, screenY };
+    RECT window;
+    int border;
+    int x, y, width, height;
+    int dpi = windowDpi(hwnd);
+    int left, right, top, bottom;
+
+    GetWindowRect(hwnd, &window);
+    border = frameBorder(hwnd);
+    x = screen.x - window.left;
+    y = screen.y - window.top;
+    width = window.right - window.left;
+    height = window.bottom - window.top;
+
+    if (!IsZoomed(hwnd)) {
+        left = x < border;
+        right = x >= width - border;
+        top = y < border;
+        bottom = y >= height - border;
+
+        if (left && top) return HTTOPLEFT;
+        if (right && top) return HTTOPRIGHT;
+        if (left && bottom) return HTBOTTOMLEFT;
+        if (right && bottom) return HTBOTTOMRIGHT;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+        if (top) return HTTOP;
+        if (bottom) return HTBOTTOM;
+
+        /* Frameless drag regions come from the page's CSS
+         * (-webkit-app-region). When the preload scan has not reported
+         * any rects yet, fall back to the fixed titlebar strip. */
+        if (w && w->shown) {
+            if (!w->dragRects.empty()) {
+                int cx = MulDiv(x, 96, dpi);
+                int cy = MulDiv(y, 96, dpi);
+                bool inDrag = false;
+                bool inNoDrag = false;
+
+                for (size_t i = 0; i < w->dragRects.size(); ++i) {
+                    const DragRect& rc = w->dragRects[i];
+                    if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
+                        inDrag = true;
+                        break;
+                    }
+                }
+                if (inDrag) {
+                    for (size_t i = 0; i < w->noDragRects.size(); ++i) {
+                        const DragRect& rc = w->noDragRects[i];
+                        if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
+                            inNoDrag = true;
+                            break;
+                        }
+                    }
+                }
+                if (getenv("AGB_DRAG_DEBUG"))
+                    appLog("[drag] hit x=%d y=%d cx=%d cy=%d dpi=%d drag=%u nodrag=%u in=%d/%d",
+                           x, y, cx, cy, dpi,
+                           (unsigned)w->dragRects.size(), (unsigned)w->noDragRects.size(),
+                           inDrag, inNoDrag);
+                if (inDrag && !inNoDrag)
+                    return HTCAPTION;
+            } else if (y < MulDiv(40, dpi, 96)) {
+                int inSearch = x >= MulDiv(width, 1, 2) - MulDiv(235, dpi, 96) &&
+                               x <= MulDiv(width, 1, 2) + MulDiv(235, dpi, 96);
+                int inButtons = x >= width - MulDiv(190, dpi, 96);
+
+                if (!inSearch && !inButtons)
+                    return HTCAPTION;
+            }
+        }
+    }
+
+    return HTCLIENT;
+}
+
+static std::unordered_map<HWND, WNDPROC> g_viewOldProcs;
+
+static LRESULT CALLBACK appViewWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    WNDPROC oldProc = NULL;
+    std::unordered_map<HWND, WNDPROC>::iterator it = g_viewOldProcs.find(hwnd);
+
+    if (it != g_viewOldProcs.end())
+        oldProc = it->second;
+
+    if (message == WM_NCHITTEST) {
+        HWND parent = GetParent(hwnd);
+        AppWindow* w = parent ? (AppWindow*)GetWindowLongPtrW(parent, GWLP_USERDATA) : NULL;
+
+        if (w && w->shown) {
+            LRESULT hit = appWindowHitTest(w, parent, (short)LOWORD(lParam), (short)HIWORD(lParam));
+
+            if (hit != HTCLIENT)
+                return HTTRANSPARENT;
+        }
+    } else if (message == WM_NCDESTROY && oldProc) {
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)oldProc);
+        g_viewOldProcs.erase(hwnd);
+        oldProc = NULL;
+    }
+
+    if (oldProc)
+        return CallWindowProcW(oldProc, hwnd, message, wParam, lParam);
+
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+static void attachViewHitTest(AgaveWebView* view)
+{
+    HWND viewHwnd = view ? (HWND)agave_webview_hwnd(view) : NULL;
+
+    if (!viewHwnd || g_viewOldProcs.find(viewHwnd) != g_viewOldProcs.end())
+        return;
+
+    SetLastError(0);
+    LONG_PTR oldProc = SetWindowLongPtrW(viewHwnd, GWLP_WNDPROC, (LONG_PTR)appViewWndProc);
+
+    if (oldProc)
+        g_viewOldProcs[viewHwnd] = (WNDPROC)oldProc;
+    else if (GetLastError())
+        appLog("view hit-test subclass failed: %lu", (unsigned long)GetLastError());
+}
+
 static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     AppWindow* w = (AppWindow*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -1195,82 +1327,8 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
     case WM_NCACTIVATE:
         return TRUE;
 
-    case WM_NCHITTEST: {
-        POINT screen = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-        RECT window;
-        int border;
-        int x, y, width, height;
-        int dpi = windowDpi(hwnd);
-        int left, right, top, bottom;
-
-        GetWindowRect(hwnd, &window);
-        border = frameBorder(hwnd);
-        x = screen.x - window.left;
-        y = screen.y - window.top;
-        width = window.right - window.left;
-        height = window.bottom - window.top;
-
-        if (!IsZoomed(hwnd)) {
-            left = x < border;
-            right = x >= width - border;
-            top = y < border;
-            bottom = y >= height - border;
-
-            if (left && top) return HTTOPLEFT;
-            if (right && top) return HTTOPRIGHT;
-            if (left && bottom) return HTBOTTOMLEFT;
-            if (right && bottom) return HTBOTTOMRIGHT;
-            if (left) return HTLEFT;
-            if (right) return HTRIGHT;
-            if (top) return HTTOP;
-            if (bottom) return HTBOTTOM;
-
-            /* Frameless drag regions come from the page's CSS
-             * (-webkit-app-region). When the preload scan has not reported
-             * any rects yet, fall back to the fixed titlebar strip. */
-            if (w && w->shown) {
-                if (!w->dragRects.empty()) {
-                    int cx = MulDiv(x, 96, dpi);
-                    int cy = MulDiv(y, 96, dpi);
-                    bool inDrag = false;
-                    bool inNoDrag = false;
-
-                    for (size_t i = 0; i < w->dragRects.size(); ++i) {
-                        const DragRect& rc = w->dragRects[i];
-                        if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
-                            inDrag = true;
-                            break;
-                        }
-                    }
-                    if (inDrag) {
-                        for (size_t i = 0; i < w->noDragRects.size(); ++i) {
-                            const DragRect& rc = w->noDragRects[i];
-                            if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
-                                inNoDrag = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (getenv("AGB_DRAG_DEBUG"))
-                        appLog("[drag] hit x=%d y=%d cx=%d cy=%d dpi=%d drag=%u nodrag=%u in=%d/%d",
-                               x, y, cx, cy, dpi,
-                               (unsigned)w->dragRects.size(), (unsigned)w->noDragRects.size(),
-                               inDrag, inNoDrag);
-                    if (inDrag && !inNoDrag)
-                        return HTCAPTION;
-                } else if (y < MulDiv(40, dpi, 96)) {
-                    int inSearch = x >= MulDiv(width, 1, 2) - MulDiv(235, dpi, 96) &&
-                                   x <= MulDiv(width, 1, 2) + MulDiv(235, dpi, 96);
-                    int inButtons = x >= width - MulDiv(190, dpi, 96);
-
-                    if (!inSearch && !inButtons)
-                        return HTCAPTION;
-                }
-            }
-        }
-
-        return HTCLIENT;
-    }
+    case WM_NCHITTEST:
+        return appWindowHitTest(w, hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam));
 
     case WM_GETMINMAXINFO: {
         MINMAXINFO* info = (MINMAXINFO*)lParam;
@@ -1495,6 +1553,8 @@ static bool createAppWindow(AppWindow* w)
         w->hwnd = NULL;
         return false;
     }
+
+    attachViewHitTest(w->view);
 
     agave_webview_set_device_scale(w->view, MulDiv(windowDpi(w->hwnd), 100, 96));
     w->lastMaximized = IsZoomed(w->hwnd) ? 1 : 0;
