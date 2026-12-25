@@ -4858,7 +4858,27 @@ static int probeCapture(const char* path)
     }
     SelectObject(mdc, dib);
 
-    agave_webview_paint_to(g_probeView, mdc, w, h);
+    /* paint_to() returns 0 when the engine is mid-frame and holds the mirror
+     * lock. Writing the still-zero DIB then produced an all-black screenshot
+     * under load, so wait for a clean grab instead of saving garbage. */
+    {
+        int painted = 0;
+        int attempt;
+
+        for (attempt = 0; attempt < 200; ++attempt) {
+            if (agave_webview_paint_to(g_probeView, mdc, w, h)) {
+                painted = 1;
+                break;
+            }
+            Sleep(5);
+        }
+        if (!painted) {
+            agbLog(AGB_LOG_PROBE, "shot: mirror stayed busy, capture failed");
+            DeleteObject(dib);
+            DeleteDC(mdc);
+            return 0;
+        }
+    }
 
     stride = w * 4;
     if (fmt == PROBE_SHOT_BMP)

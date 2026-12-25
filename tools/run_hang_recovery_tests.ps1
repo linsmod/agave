@@ -63,7 +63,7 @@ function Find-Diag {
     return @(Get-ChildItem $Job.Diag -Filter $Filter -ErrorAction SilentlyContinue)
 }
 
-$hang = Join-Path $root 'debug\hang_loop.html'
+$hang = Join-Path $root 'tools\pages\hang_loop.html'
 if (-not (Test-Path $hang)) { throw "missing $hang (20 s busy loop used as the 'stuck page')" }
 $hangUrl = PageUrl $hang
 $slow = Join-Path $root 'tools\pages\slow_parse.html'

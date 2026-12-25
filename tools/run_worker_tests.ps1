@@ -19,7 +19,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$debugDir = (Resolve-Path (Join-Path $PSScriptRoot '..\debug')).Path
+$workerDir = (Resolve-Path (Join-Path $PSScriptRoot '..\tools\pages\worker')).Path
 $Exe = (Resolve-Path $Exe).Path
 
 if (-not (Test-Path $Exe)) { Write-Output "missing binary: $Exe"; exit 2 }
@@ -35,7 +35,7 @@ try {
     $listening = $false
     try { Invoke-WebRequest -Uri $page -UseBasicParsing -TimeoutSec 2 | Out-Null; $listening = $true } catch {}
     if (-not $listening) {
-        $server = Start-Process -WindowStyle Hidden python -ArgumentList '-m', 'http.server', $Port, '--directory', $debugDir -PassThru
+        $server = Start-Process -WindowStyle Hidden python -ArgumentList '-m', 'http.server', $Port, '--directory', $workerDir -PassThru
         for ($i = 0; $i -lt 40 -and -not $listening; $i++) {
             Start-Sleep -Milliseconds 100
             try { Invoke-WebRequest -Uri $page -UseBasicParsing -TimeoutSec 2 | Out-Null; $listening = $true } catch {}

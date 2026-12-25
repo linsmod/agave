@@ -539,7 +539,14 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
             continue;
         }
 
-        if (relayoutChildren)
+        /* A stretched auto-height item kept its parent-imposed height from
+         * the previous pass. When the row is laid out again (e.g. a sibling
+         * shrank), pass 1 must re-measure its natural height instead of
+         * retaining that stale stretch. */
+        bool remeasureStretched = style()->boxAlign() == BSTRETCH
+            && child->style()->height().isAuto()
+            && child->flexStretched();
+        if (relayoutChildren || (remeasureStretched && !child->needsLayout()))
             child->setChildNeedsLayout(true, false);
 
         child->setOverrideSize(-1);

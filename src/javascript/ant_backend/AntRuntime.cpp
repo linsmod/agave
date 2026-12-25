@@ -5187,10 +5187,20 @@ void destroyContext(void* context)
     /* The view is going away. macross_view_destroy() normally ran the document
      * teardown first (documentWillUnload: pagehide/unload + stopRealm); this is
      * the fallback for a view that never bound a document, and the one place
-     * that releases everything left. Running it twice would only repeat the
-     * log line, so key it off the VM: a stopped realm has engine == 0. */
-    if (state->engine)
-        teardownRealm(state, false);
+     * that releases everything left. A stopped realm can still own a kept VM
+     * (AGB_REUSE_VIEW_ENGINE), so detect that state by mainRealm: teardownRealm
+     * clears mainRealm while keeping engine for the next navigation. Destroy the
+     * leftover VM here without repeating the realm stop log/teardown. */
+    if (state->engine) {
+        if (state->mainRealm) {
+            teardownRealm(state, false);
+        } else {
+            activateState(state);
+            agbEngineTrace("destroy-ctx", state->engine);
+            antb_engine_destroy(state->engine);
+            state->engine = 0;
+        }
+    }
 
     /* Safety net: a view torn down without a realm (or a failed teardown) must
      * not leak its document records or realm handlers. */
@@ -7285,7 +7295,7 @@ static void installSharedWebGlobals(AntbEngine* engine, WebCore::Document* docum
         "atob", "btoa",
         "Blob", "File", "FileReader", "FormData", "Headers",
         "Request", "Response",
-        "WebSocket", "EventSource",
+        "WebSocket", "EventSource", "Worker",
         "MessageChannel", "MessagePort", "BroadcastChannel",
         "structuredClone", "crypto",
         "EventTarget", "AbortController", "AbortSignal", "DOMException",
@@ -7322,6 +7332,23 @@ static void installSharedWebGlobals(AntbEngine* engine, WebCore::Document* docum
 
         if (!value)
             continue;
+
+        /* EventTarget is the root of Node/Window's prototype chain. Copying
+         * the keeper realm's native constructor would bring its foreign
+         * Object.prototype into a fresh realm's chain, so `div instanceof
+         * Object` / `window instanceof Object` fail. Keep the native one on a
+         * private slot; prelude.js grafts its methods onto the realm-local
+         * EventTarget that ensureInterfaceClasses() builds. */
+        if (strcmp(kNames[i], "EventTarget") == 0) {
+            AntbValue* existingET = antb_get_prop(engine, target, kNames[i]);
+
+            if (!existingET)
+                antb_set_prop(engine, target, "__agbNativeEventTarget", value);
+            else
+                antb_value_release(existingET);
+            antb_value_release(value);
+            continue;
+        }
 
         {
             AntbValue* existing = antb_get_prop(engine, target, kNames[i]);
@@ -7632,6 +7659,13 @@ void bindDocument(void* document)
         AntbValue* global;
         AntbValue* docObj;
 
+        /* Shared bootstrap globals must land before interface classes are
+         * built: ensureInterfaceClasses() chains Node/Window to the realm's
+         * EventTarget, and a fresh document realm has no builtin EventTarget
+         * until this copy runs (otherwise Window.prototype falls back to
+         * Object.prototype and `window instanceof EventTarget` is false). */
+        installSharedWebGlobals(g_engine, g_document);
+
         /* The interface classes must exist before the document object can be
          * wrapped (the document is an HTMLDocument instance like any node). */
         ensureInterfaceClasses(g_engine);
@@ -7645,7 +7679,6 @@ void bindDocument(void* document)
             return;
         }
 
-        installSharedWebGlobals(g_engine, g_document);
         installGlobalApi(g_engine, global);
 
         /* A new main frame document is a new session history entry. */
@@ -20144,8 +20177,23 @@ void ensureInterfaceClasses(AntbEngine* engine)
          * global object to this prototype, which is what makes `window
          * instanceof Window` / `window instanceof EventTarget` /
          * `[object Window]` hold. */
-        if (g_windowClass && builtinProto)
+        if (g_windowClass && builtinProto) {
             antb_class_set_parent_value(engine, g_windowClass, builtinProto, builtinCtor);
+        } else if (g_windowClass && eventTarget) {
+            /* Fresh realm: EventTarget is the realm-local iface created above. */
+            AntbValue* etCtor;
+            AntbValue* etProto;
+
+            antb_class_expose(engine, eventTarget);
+            etCtor = antb_get_prop(engine, global, "EventTarget");
+            etProto = etCtor ? antb_get_prop(engine, etCtor, "prototype") : NULL;
+            if (etProto)
+                antb_class_set_parent_value(engine, g_windowClass, etProto, etCtor);
+            if (etProto)
+                antb_value_release(etProto);
+            if (etCtor)
+                antb_value_release(etCtor);
+        }
 
         /* Implemented classes that are not element interfaces get the same
          * shape, so `x instanceof CSSStyleDeclaration` / `Range` / `TextTrack`

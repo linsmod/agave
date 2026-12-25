@@ -212,7 +212,13 @@ class Chrome:
         else:
             raise SystemExit("chrome devtools endpoint did not come up")
 
-        import websockets
+        try:
+            import websockets
+        except ImportError:
+            raise SystemExit(
+                "layout_diff.py needs Python's 'websockets' package "
+                "(pip install -r tools/requirements.txt); current interpreter: %s"
+                % sys.executable)
         tabs = json.load(urllib.request.urlopen("http://127.0.0.1:%d/json" % self.port))
         page = [t for t in tabs if t.get("type") == "page"][0]
         self.ws = await websockets.connect(page["webSocketDebuggerUrl"], max_size=32 * 1024 * 1024)

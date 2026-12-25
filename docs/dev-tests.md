@@ -182,7 +182,9 @@ DIB 重建 + 页面在 1x1 上重排各一次）。
 
 - **Chrome**：只有 `run_layout_tests.ps1` 需要（`layout_diff.py` 启动 `--headless=new` + 临时 profile
   + 1084×800 视口）。找不到 Chrome 会直接报错；换成别的浏览器对拍要先改 `layout_diff.py`。
-- **python**：所有对拍/像素工具都是 python；`layout_diff.py`/`chrome_probe.py` 还依赖 `websockets`。
+- **python**：所有对拍/像素工具都是 python；`layout_diff.py`/`chrome_probe.py` 还依赖 `websockets`
+  （`pip install -r tools/requirements.txt`）。`run_layout_tests.ps1` 会自动在 `AGAVE_PYTHON`、`python`、
+  `py -3.10`/`py -3`/`py` 中挑选第一个能 `import websockets` 的解释器，也可以用 `AGAVE_PYTHON` 指定。
 - **本地服务端口**：worker、nav、tab lifecycle、hang recovery、xhr、encoding 默认都绑**随机空闲端口**
   （脚本自己起停；`-Port` 仍可指定）。批跑时不再需要手工错开。
 - **每用例 profile / 日志**：`tools/TestParallel.psm1` 给每个探针一个独立的
@@ -248,6 +250,9 @@ helper 负责每个用例的 profile/cwd/diag/模拟剪贴板/日志隔离和全
 | `tools/pages/layout/*.html` | 几何/像素回归页（自动进 `run_layout_tests`），配套 `lib_measure.js` |
 | `tools/pages/encoding/*.html` | 编码优先级页（UTF-8 源文件；GBK/BOM 由 `encoding_server.py` 在发送时变换），配套 `check_encoding.js` |
 | `tools/pages/*.html` + `check_*.js` | 各专项套件的页面与断言脚本（typing/xhr/worker/nav/realm/媒体…） |
+| `tools/pages/fixtures/media/` | 媒体套件随仓库跟踪的测试素材与像素参考图（`clip640x360.mp4`、`clip320x240.webm`、`artplayer_video.mp4`、`ref_*.png`） |
+| `tools/pages/worker/` | Worker 套件页面与脚本（`worker_support.html` + `w_echo.js`/`w_imports.js`/`w_dep.js`/`w_throw.js`） |
+| `tools/pages/hang_loop.html`、`tools/pages/bench_hot.js` | 卡死恢复套件的 20s 死循环页；script_mode 套件的热点循环基准脚本 |
 | `tools/pages/**`（served） | nav/xhr/worker 等需要 http 语义的页面，由套件自己起服务 |
 | `tools/pages/fuzz_layer.html` | 确定性 DOM/样式变异 fuzz（position/overflow/opacity/float/iframe/table/select，每步强制 layout），专打层树拆除；探针跑 10 轮应 0 崩溃 0 `[lay] DESTROY-WHILE-LINKED`（R134） |
 | `debug/**` | 临时复现页与诊断页（不进套件；`debug/` 在 `.gitignore` 里） |

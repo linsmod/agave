@@ -97,7 +97,7 @@ $jobs.eval = Start-TestProbe -Run $run -Name 'page-eval-eval' `
 
 # 4. Hot-loop cost: the point of R66 was 20-60x on these.
 $jobs.bench = Start-TestProbe -Run $run -Name 'bench-hot' -Url $page `
-    -EvalFile (Join-Path $root 'debug/bench_hot.js') -Wait 2000 -Settle 1000 -Timeout 120000
+    -EvalFile (Join-Path $root 'tools/pages/bench_hot.js') -Wait 2000 -Settle 1000 -Timeout 120000
 
 # 5. document.currentScript (R95).
 $jobs.current = Start-TestProbe -Run $run -Name 'current-script' `
@@ -215,7 +215,7 @@ function Test-Bench($Result) {
 $bench = Test-Bench $res.bench
 if (-not $bench.Ok) {
     $res.bench = Complete-TestProbe -Job (Start-TestProbe -Run $run -Name 'bench-hot-retry' -Url $page `
-        -EvalFile (Join-Path $root 'debug/bench_hot.js') -Wait 2000 -Settle 1000 -Timeout 120000)
+        -EvalFile (Join-Path $root 'tools/pages/bench_hot.js') -Wait 2000 -Settle 1000 -Timeout 120000)
     $bench = Test-Bench $res.bench
 }
 if (-not $bench.Ok) {

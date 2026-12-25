@@ -1580,6 +1580,10 @@ void RenderBox::calcHorizontalMargins(const Length& marginLeft, const Length& ma
 
 void RenderBox::calcHeight()
 {
+    // Any fresh height pass starts unstretched; the horizontal-flex branch
+    // below marks the box again when its parent stretches it.
+    setFlexStretched(false);
+
     // Cell height is managed by the table and inline non-replaced elements do not support a height property.
     if (isTableCell() || (isInline() && !isReplaced()))
         return;
@@ -1633,6 +1637,7 @@ void RenderBox::calcHeight()
             h = Length(parent()->contentHeight() - marginTop() - marginBottom() -
                        borderTop() - paddingTop() - borderBottom() - paddingBottom(), Fixed);
             checkMinMaxHeight = false;
+            setFlexStretched(true);
             if (getenv("AGB_FLEX_DEBUG"))
                 fprintf(stderr, "[flex] stretch %p %s to parent %p contentH=%d (was %d)\n",
                         (void*)this, renderName(), (void*)parent(), parent()->contentHeight(), m_height);

@@ -801,6 +801,54 @@
   }
   if (!g.performance.now) { g.performance.now = function () { return (new Date()).getTime(); }; }
   if (!g.performance.getEntriesByType) { g.performance.getEntriesByType = function () { return []; }; }
+  /* ---- EventTarget realm root --------------------------------------------
+   * Fresh document realms build a realm-local EventTarget in C++ (so Node and
+   * Window inherit the local Object.prototype) and the host stashes the
+   * keeper realm's native EventTarget on __agbNativeEventTarget instead of
+   * copying it over. Copy its prototype methods onto the local one and wrap
+   * the constructor so `new EventTarget()` still carries the native brand. */
+  (function () {
+    var nativeET = g.__agbNativeEventTarget;
+    var localET = g.EventTarget;
+    if (!nativeET || typeof nativeET !== 'function') return;
+    if (!localET || typeof localET !== 'function' || !localET.prototype) return;
+    try { delete g.__agbNativeEventTarget; } catch (e) { g.__agbNativeEventTarget = undefined; }
+    if (localET === nativeET) return;
+    if (Object.setPrototypeOf && Object.getPrototypeOf &&
+        Object.getPrototypeOf(localET.prototype) !== Object.prototype) {
+      try { Object.setPrototypeOf(localET.prototype, Object.prototype); } catch (e) {}
+    }
+    var names = Object.getOwnPropertyNames ? Object.getOwnPropertyNames(nativeET.prototype) : [];
+    for (var i = 0; i < names.length; i++) {
+      var n = names[i];
+      if (n === 'constructor') continue;
+      try {
+        var d = Object.getOwnPropertyDescriptor &&
+                Object.getOwnPropertyDescriptor(nativeET.prototype, n);
+        if (d && Object.defineProperty)
+          Object.defineProperty(localET.prototype, n, d);
+      } catch (e) {}
+    }
+    var Wrapped = function EventTarget() {
+      if (!(this instanceof Wrapped)) throw new TypeError('Illegal constructor');
+      var obj;
+      try { obj = new nativeET(); } catch (e) { obj = {}; }
+      try { Object.setPrototypeOf(obj, Wrapped.prototype); } catch (e) {}
+      return obj;
+    };
+    Wrapped.prototype = localET.prototype;
+    try {
+      Object.defineProperty(Wrapped.prototype, 'constructor',
+        { value: Wrapped, writable: true, enumerable: false, configurable: true });
+    } catch (e) { Wrapped.prototype.constructor = Wrapped; }
+    try {
+      if (typeof Symbol === 'function' && Symbol.toStringTag && Object.defineProperty)
+        Object.defineProperty(Wrapped.prototype, Symbol.toStringTag,
+          { value: 'EventTarget', configurable: true });
+    } catch (e) {}
+    try { Object.defineProperty(Wrapped, 'name', { value: 'EventTarget', configurable: true }); } catch (e) {}
+    g.EventTarget = Wrapped;
+  })();
   /* ---- window identity (B2) -------------------------------------------
    * `window` is the realm's global object, so it was a bare Object with
    * @@toStringTag "global": `window instanceof Window` was false and
@@ -873,6 +921,41 @@
       setTag(E.prototype, 'Event');
       if (typeof g.Event === 'undefined')
         g.Event = E;
+    }
+
+    /* A native Event copied from the keeper realm keeps that realm's
+     * Object.prototype in its [[Prototype]], so in a fresh document realm
+     * `new Event() instanceof Object` is false. Keep the native brand but
+     * rebuild this realm's Event.prototype (same descriptors) inheriting the
+     * current realm's Object.prototype. */
+    if (nativeE && E === nativeE) {
+      var nativeProto = nativeE.prototype;
+      var nativeParent = (Object.getPrototypeOf && nativeProto)
+        ? Object.getPrototypeOf(nativeProto) : null;
+      if (nativeProto && nativeParent !== Object.prototype) {
+        var EventCtor = function Event(type, options) {
+          var ev = new nativeE(type == null ? '' : String(type), options || {});
+          try { Object.setPrototypeOf(ev, EventCtor.prototype); } catch (e) {}
+          return ev;
+        };
+        EventCtor.prototype = {};
+        var protoNames = Object.getOwnPropertyNames ? Object.getOwnPropertyNames(nativeProto) : [];
+        for (var pni = 0; pni < protoNames.length; pni++) {
+          var pn = protoNames[pni];
+          if (pn === 'constructor' || pn === '__agbFlagsPatched') continue;
+          try {
+            var pd = Object.getOwnPropertyDescriptor &&
+                     Object.getOwnPropertyDescriptor(nativeProto, pn);
+            if (pd && Object.defineProperty)
+              Object.defineProperty(EventCtor.prototype, pn, pd);
+          } catch (e) {}
+        }
+        own(EventCtor.prototype, 'constructor', EventCtor, false);
+        setTag(EventCtor.prototype, 'Event');
+        try { Object.defineProperty(EventCtor, 'name', { value: 'Event', configurable: true }); } catch (e) {}
+        E = EventCtor;
+        g.Event = E;
+      }
     }
 
     /* Helpers first: __agbMakeEvent calls them even if building the interface
@@ -956,6 +1039,12 @@
       g[name] = Ctor;
       return Ctor;
     }
+
+    /* The copied native CustomEvent also inherits the keeper realm's
+     * Event.prototype; when Event had to be wrapped, rebuild CustomEvent on
+     * this realm's Event so its instance chain stays CustomEvent -> Event. */
+    if (g.CustomEvent && g.Event !== nativeE)
+      iface('CustomEvent', null, ['detail', null]);
 
     /* The kernel's Event.prototype is a null-prototype object, so even a plain
      * native event was not `instanceof Object`. Link it (CustomEvent/… already

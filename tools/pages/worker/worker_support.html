@@ -1,0 +1,98 @@
+<!doctype html><html><head><meta charset="utf-8"><title>WORKER-SUPPORT</title></head><body>
+<!-- Regression page for Web Worker support. Needs http semantics (relative worker
+     URLs go through the async bridge), so run it through tools/run_worker_tests.ps1;
+     worker scripts sit next to this file: w_echo.js, w_imports.js, w_dep.js, w_throw.js. -->
+<script>
+window.__t = [];
+window.__fail = [];
+function log(s) { __t.push(String(s)); }
+function expect(name, ok, detail) {
+  if (!ok) window.__fail.push(name + (detail === undefined ? '' : ':' + detail));
+}
+
+/* 1. http worker: postMessage before the script exists must be queued, and the
+      worker realm gets location/origin back. */
+var w1 = new Worker('w_echo.js');
+var queued = (w1._native === null);
+w1.onmessage = function (e) {
+  expect('w1.echo', e.data.echo === 'hello', e.data.echo);
+  expect('w1.href', e.data.href === location.origin + '/w_echo.js', e.data.href);
+  expect('w1.origin', e.data.origin === location.origin, e.data.origin);
+  log('w1.msg=' + JSON.stringify(e.data));
+};
+w1.postMessage('hello');
+expect('w1.queued', queued);
+
+/* 2. options.name + addEventListener. */
+var w2 = new Worker('w_echo.js', { name: 'worker-two' });
+w2.addEventListener('message', function (e) {
+  expect('w2.name', e.data.name === 'worker-two', e.data.name);
+  expect('w2.echo', e.data.echo === 'two', e.data.echo);
+  log('w2.msg=' + JSON.stringify(e.data));
+});
+w2.postMessage('two');
+
+/* 3. importScripts() of a sibling classic script. */
+var w3 = new Worker('w_imports.js');
+w3.onmessage = function (e) {
+  expect('w3.dep', String(e.data).indexOf('dep=dep-loaded') === 0, e.data);
+  log('w3.msg=' + e.data);
+};
+w3.onerror = function (e) { expect('w3.error', false, e && e.message); return true; };
+w3.postMessage('imp');
+
+/* 4. uncaught error inside the worker reaches onerror (and the stack name is the
+      short data:script/<hash> label, not the whole script). */
+var w4 = new Worker('w_throw.js');
+w4.onerror = function (e) {
+  expect('w4.message', /worker-boom/.test(String(e && e.message)), e && e.message);
+  expect('w4.filename', !/base64/.test(String(e && e.filename)), e && e.filename);
+  log('w4.err=' + (e && e.message));
+  return true;
+};
+w4.onmessage = function (e) { log('w4.pre=' + e.data); };
+
+/* 5. terminate() before the script arrives: queued messages are dropped. */
+var w5 = new Worker('w_echo.js');
+w5.terminate();
+w5.postMessage('dropped');
+expect('w5.terminated', w5._terminated === true);
+expect('w5.queue', w5._queue.length === 0, w5._queue.length);
+log('w5.terminated=' + w5._terminated);
+
+/* 6. subclassing, which is how deepseek wraps blob URLs. */
+class Sub extends Worker {
+  constructor(url) { super(url); this.tag = 'sub'; }
+}
+var w6 = new Sub('w_echo.js');
+w6.onmessage = function (e) { expect('w6.echo', e.data.echo === 'sub', e.data.echo); log('w6.msg=' + JSON.stringify(e.data)); };
+w6.postMessage('sub');
+expect('w6.instanceof', w6 instanceof Worker);
+expect('w6.constructor', w6.constructor === Sub);
+expect('w6.field', w6.tag === 'sub');
+
+/* 7. blob: worker takes the native path and is usable synchronously. */
+try {
+  var b = new Blob(['self.onmessage=function(e){postMessage("blob:"+e.data)}'], { type: 'text/javascript' });
+  var w7 = new Worker(URL.createObjectURL(b));
+  expect('w7.nativeNow', w7._native !== null);
+  w7.onmessage = function (e) { expect('w7.echo', e.data === 'blob:b', e.data); log('w7.msg=' + e.data); };
+  w7.postMessage('b');
+} catch (e) { expect('w7.ctor', false, e && e.message); }
+
+/* 8. missing script: an error event, no exception, no HTML-as-JavaScript. */
+var w8 = new Worker('nope_missing.js');
+w8.onerror = function (e) {
+  expect('w8.status', /404/.test(String(e && e.message)), e && e.message);
+  log('w8.err=' + e.message);
+  return true;
+};
+
+/* 9. structured clone both ways. */
+var w9 = new Worker('w_echo.js');
+w9.onmessage = function (e) {
+  expect('w9.clone', e.data.echo && e.data.echo.a === 1 && e.data.echo.list.length === 3, JSON.stringify(e.data.echo));
+  log('w9.clone=' + JSON.stringify(e.data.echo));
+};
+w9.postMessage({ a: 1, list: [1, 2, 3] });
+</script></body></html>

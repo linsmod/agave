@@ -1,0 +1,4 @@
+# Python packages needed by the test/diff helpers.
+# Layout geometry diffs (tools/layout_diff.py, tools/run_layout_tests.ps1)
+# talk to headless Chrome over CDP, which needs websockets.
+websockets>=12

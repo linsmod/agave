@@ -65,6 +65,35 @@ try {
 
     $failed = 0
 
+    # Geometry diffs headless Chrome over CDP, which needs Python's websockets
+    # package. The default `python` on some Windows shells is a minimal sandbox
+    # interpreter without site-packages, so pick the first candidate that can
+    # import it (override with AGAVE_PYTHON).
+    function Find-PythonWithWebsockets {
+        $candidates = @()
+        if ($env:AGAVE_PYTHON) { $candidates += ,@($env:AGAVE_PYTHON) }
+        $candidates += ,@('python')
+        $candidates += ,@('py', '-3.10')
+        $candidates += ,@('py', '-3')
+        $candidates += ,@('py')
+        foreach ($cand in $candidates) {
+            $exe = $cand[0]
+            $pre = @($cand | Select-Object -Skip 1)
+            try {
+                $out = & $exe @pre -c "import sys, websockets; print(sys.executable)" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $out) {
+                    $line = @($out)[0].Trim()
+                    if ($line -and (Test-Path $line)) { return $line }
+                }
+            } catch { }
+        }
+        return $null
+    }
+    $pyExe = Find-PythonWithWebsockets
+    if (-not $pyExe) {
+        throw "layout geometry needs Python with 'websockets' (pip install -r tools/requirements.txt); set AGAVE_PYTHON to a suitable python.exe"
+    }
+
     # ---- geometry starts now, the probe pool runs underneath -------------
     Write-Host ('== geometry (' + $pages.Count + ' pages)')
     # Geometry's own stdout/stderr are large; %TEMP% avoids the workspace
@@ -75,7 +104,7 @@ try {
     $geomOut = Join-Path $geomLog 'geometry.txt'
     $geomErr = Join-Path $geomLog 'geometry.err.txt'
     $geomArgs = @('tools/layout_diff.py') + @($pages)
-    $geom = Start-Process -FilePath 'python' -NoNewWindow -PassThru `
+    $geom = Start-Process -FilePath $pyExe -NoNewWindow -PassThru `
         -ArgumentList ($geomArgs -join ' ') `
         -RedirectStandardOutput $geomOut -RedirectStandardError $geomErr
 

@@ -327,11 +327,11 @@ pwsh -File tools\run_media_real_tests.ps1
 ```powershell
 $page='tools\pages\cap_media_real.html'
 # MIME 撒谎也要能播（扩展名兜底）；另起一个终端跑服务器
-python tools\media_mime_server.py --root debug/media --port 8731
+python tools\media_mime_server.py --root tools/pages/fixtures/media --port 8731
 build-zig-native\agave_shell.exe --probe "http://127.0.0.1:8731/octet/clip640x360.mp4" `
   --wait 2500 --eval "var v=document.querySelector('video'); probeExit(v.tagName+' '+v.currentTime.toFixed(2))" --settle 4000
 # 本地视频：play/pause/seek/resume
-build-zig-native\agave_shell.exe --probe "$page`?src=../../debug/media/clip640x360.mp4" `
+build-zig-native\agave_shell.exe --probe "$page`?src=fixtures/media/clip640x360.mp4" `
   --eval-file tools\pages\cap_media_real_state.js --wait 1200 --settle 6000
 # 远程视频
 build-zig-native\agave_shell.exe --probe "$page`?src=https%3A%2F%2Fartplayer.org%2Fassets%2Fsample%2Fvideo.mp4" `
@@ -340,7 +340,7 @@ build-zig-native\agave_shell.exe --probe "$page`?src=https%3A%2F%2Fartplayer.org
 build-zig-native\agave_shell.exe --probe "$page`?kind=audio&src=file%3A%2F%2F%2FH%3A%2Fmusic.mp3" `
   --eval-file tools\pages\cap_media_real_state.js --wait 1500 --settle 7000
 # 画面：?t=<秒>&hold=1 让页面自己停在那个位置，--shot 再抓图
-build-zig-native\agave_shell.exe --probe "$page`?src=../../debug/media/clip640x360.mp4&t=0&hold=1" --eval 0 --wait 3000 --shot build-zig-native\frame.bmp
+build-zig-native\agave_shell.exe --probe "$page`?src=fixtures/media/clip640x360.mp4&t=0&hold=1" --eval 0 --wait 3000 --shot build-zig-native\frame.bmp
 # 直接打开媒体链接/文件：应该是内置播放器而不是下载
 build-zig-native\agave_shell.exe --probe "https://artplayer.org/assets/sample/video.mp4" --wait 4000 `
   --eval "var v=document.querySelector('video'); probeExit(document.title+' '+v.tagName+' ct='+v.currentTime.toFixed(2)+' real='+v._agbRealPlayback)"
@@ -358,6 +358,8 @@ build-zig-native\agave_shell.exe --probe "$page`?src=https%3A%2F%2Fartplayer.org
 对拍 Chrome 的 UA/尺寸用 `tools/ua_style_dump.py`（需要先起一个
 `--remote-debugging-port=9333` 的 headless Chrome，见脚本头注释）。
 
-测试素材由 ffmpeg 生成，放在 `debug/media/`（已 git-ignore）：
-`clip640x360.mp4`（H.264 5s）、`clip320x240.webm`（VP9 3s）、`clip176x144.mkv`（2s）、
-`artplayer_video.mp4`（远程样片的本地副本，90s）。
+测试套件用的媒体素材放在 `tools/pages/fixtures/media/`（随仓库跟踪）：
+`clip640x360.mp4`（H.264 5s）、`clip320x240.webm`（VP9 3s）、
+`artplayer_video.mp4`（远程样片的本地副本，90s），以及像素对拍参考图
+`ref_clip_07.png`、`ref_remote_307.png`。其他临时生成的素材放 `debug/media/`（已 git-ignore），
+如 `clip176x144.mkv`（2s）。

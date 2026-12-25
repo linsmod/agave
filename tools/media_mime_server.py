@@ -7,7 +7,7 @@ type, and fall back to the URL extension when the server lies. A plain
 that path.
 
 Usage:
-    python tools/media_mime_server.py --root debug/media --port 8731
+    python tools/media_mime_server.py --root tools/pages/fixtures/media --port 8731
 
 Then:
     http://127.0.0.1:8731/ok/clip640x360.mp4      # correct video/mp4
@@ -97,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--root', default='debug/media')
+    parser.add_argument('--root', default='tools/pages/fixtures/media')
     parser.add_argument('--port', type=int, default=8731)
     parser.add_argument('--chunk-delay', type=float, default=0.0,
                         help='seconds to sleep between 64 KiB chunks (makes early aborts visible)')

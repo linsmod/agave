@@ -874,7 +874,7 @@
   NAVIGATE/LOAD_HTML/BACK/FORWARD/RELOAD/STOP/EVAL 在引擎忙 >300 ms 时先中断再入队；
   busy 是**进程级**（一条引擎线程服务所有 view）；`agave_webview_interrupt/busy` 暴露给宿主；
   ③shell 刷新（按钮/F5/Ctrl+R/右键菜单）与地址栏导航都走这条；④探针 `--interrupt-after <ms>` / `--nav-after <ms>` 可直接回归。
-- 验收（`tools/run_hang_recovery_tests.ps1`，**五条全绿**）：`debug/hang_loop.html`（20 s 死循环）
+- 验收（`tools/run_hang_recovery_tests.ps1`，**五条全绿**）：`tools/pages/hang_loop.html`（20 s 死循环）
   + `--interrupt-after 2000` → **5.6 s** 结束（此前要等 20 s 循环自己跑完，`[hang]` 之外毫无办法）；
   + `--nav-after 2000` → 导航在中途生效、**3.1 s** 结束（此前 21 s）；空闲页 `--interrupt-after 300`
   不影响文档、不写崩溃文件；④慢页面（1.5 s 解析）连刷 3 次：**0 次 abort**、内容 `done`（修前会白页）；

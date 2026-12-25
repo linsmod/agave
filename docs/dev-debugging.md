@@ -807,7 +807,7 @@ ant 自身 CLI / 基础设施的开关（`ANT_MANIFEST_URL`、`ANT_SANDBOX_*`、
   回归清单与基线以本文为准；状态总结见 [arch-status.md](arch-status.md)。
 - **页面清单**：`debug/` 下 `life.html`、`evalenv_test.html`、`expando_test.html`、`sched.html`、
   `font_test.html`、`csscheck.html`、`clipcheck.html`、`scrollcheck.html`、`beforeunload.html`、
-  `defercheck.html`、`newtab.html`、`worker_support.html`；大图 `chat.deepseek.com`、
+  `defercheck.html`、`newtab.html`；`tools/pages/worker/worker_support.html`（Worker 回归）；大图 `chat.deepseek.com`、
   `browserscore.dev`。
 - **能力缺口基线**：`tools/pages/cap_{dom,css,history,storage_a}.html`（一条命令出当前值，
   见 [arch-capability-gaps.md](arch-capability-gaps.md) §0）；修了某项就更新那里的表格。

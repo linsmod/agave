@@ -698,6 +698,8 @@ public:
     // Repaint only if our old bounds and new bounds are different.
     bool repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const IntRect& oldOutlineBox, bool forceFullRepaint = false);
     void setFlexSuppressRepaint(bool b) { m_flexSuppressRepaint = b; }
+    void setFlexStretched(bool b) { m_flexStretched = b; }
+    bool flexStretched() const { return m_flexStretched; }
 
     // Repaint only if the object moved.
     virtual void repaintDuringLayoutIfMoved(const IntRect& rect);
@@ -901,6 +903,7 @@ private:
     bool m_replaced                  : 1;
     bool m_isDragging                : 1;
     bool m_flexSuppressRepaint       : 1;
+    bool m_flexStretched             : 1;
 
     bool m_hasLayer                  : 1;
     bool m_hasOverflowClip           : 1;

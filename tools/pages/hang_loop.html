@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hang-loop</title>
+<body>
+<p id="out">hung</p>
+<script>
+/* Busy JS loop: keeps the engine thread at 100% CPU so an attach can prove the
+ * JS-stack dump path (tools/cdb_stack.ps1 -Attach <pid> -JsStack) while it runs. */
+function spin(tag, ms) {
+  var start = Date.now();
+  var n = 0;
+  while (Date.now() - start < ms) { n++; }
+  return tag + ':' + n;
+}
+window.__spin = spark;
+function spark() { return spin('spark', 20000); }
+spark();
+document.getElementById('out').textContent = 'done';
+</script>
+</body>
