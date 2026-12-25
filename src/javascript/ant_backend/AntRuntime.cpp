@@ -5355,6 +5355,33 @@ static AntbValue* antbEvalPage(const char* src, int len, char** err)
         ? antb_eval_script(g_engine, src, len, err)
         : antb_eval(g_engine, src, len, err);
 }
+
+/* A navigation keeps the VM and opens a new document realm while the old
+ * realm is only released (not collected). Waiting for the next frame pump lets
+ * the new page allocate most of its objects before the old page's arena slots
+ * return to the free list, which permanently raises the arena high-water mark
+ * and fragments it. The first script of the new document runs after the old
+ * timer/script frames have unwound, so collect the old realm here instead. */
+static void reclaimPreviousRealmBeforeScript(void)
+{
+    if (!g_engine)
+        return;
+
+    RuntimeState* state = stateForEngine(g_engine);
+
+    if (!state || state->engine != g_engine || !state->reclaimOnPump)
+        return;
+
+    ULONGLONG t0 = GetTickCount64();
+
+    state->reclaimOnPump = false;
+    antb_gc(g_engine);
+    antb_realm_collect(g_engine);
+
+    if (getenv("AGB_RECLAIM_TRACE"))
+        fprintf(stderr, "[reclaim] pre-script gc+collect=%llums\n",
+                (unsigned long long)(GetTickCount64() - t0));
+}
 int evaluate(const char* src, size_t len, char** out, char** err)
 {
     AntbValue* value;
@@ -5389,6 +5416,8 @@ int evaluate(const char* src, size_t len, char** out, char** err)
 
     if (!g_engine || !src)
         return 0;
+
+    reclaimPreviousRealmBeforeScript();
 
     /* Which scripts are modules is the parser's decision, not the source's:
      * HTMLTokenizer::scriptExecution() and HTMLScriptElement::isModuleScript()
@@ -6008,6 +6037,7 @@ int evaluateModule(const char* src, size_t len, const char* filename, char** out
     if (!g_engine || !src)
         return 0;
 
+    reclaimPreviousRealmBeforeScript();
     collectXhrJobs();
 
     {
