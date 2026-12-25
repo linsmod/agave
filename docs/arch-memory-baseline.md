@@ -15,23 +15,46 @@
 | `memheap` | 遍历所有 Windows heap 的 `PROCESS_HEAP_ENTRY_BUSY` | `busy` 不含 heap metadata 与 free 区 |
 | `mtrace` | hook 进程内 CRT `malloc/calloc/realloc/free` 及部分模块的 `HeapAlloc/HeapReAlloc/HeapFree` | 只用于归因，表本身占 16MB，会扭曲 heap/PRIV |
 
-常用入口（`agave_app.exe` 在 `build-zig-native`，启动必须重定向输出避免前台卡住）：
+### 快速实测（推荐）
+
+`agave_app.exe` 在 `build-zig-native`，启动必须重定向输出避免前台卡住。可复用的测量脚本是
+`tools/measure_app_memory.ps1`：它只给子进程设置诊断环境变量（结束后恢复），按场景采样 PRIV/WS，
+并只摘取本次运行追加的日志到 `debug\mem_<timestamp>\`（`summary.txt` + 每个场景的
+`.out.txt` / `.err.txt` / `.log`）。
 
 ```powershell
-# 干净口径：只开 memmap；不要同时开 AGB_MEM_STATS 高频轮询
+# 干净口径：默认只开 AGB_MEM_MAP=1（不要同时开 -EnableStats）
+pwsh -File tools/measure_app_memory.ps1               # 四套场景：memapp_none/navsmall/navmemapp/argus
+pwsh -File tools/measure_app_memory.ps1 -Scenario argus -Seconds 20
+pwsh -File tools/measure_app_memory.ps1 -Scenario argus -OutDir debug\argus_clean
+
+# heap 总览 + 未跟踪块（会同时开 mtrace，仅用于归因）
+pwsh -File tools/measure_app_memory.ps1 -Scenario argus -Heaps -MallocTrace -Untracked
+
+# Ant 侧 code unit / JIT / arena 诊断
+pwsh -File tools/measure_app_memory.ps1 -Scenario memapp_none -CodeUnits -JitTrace -ArenaTrace
+
+# 短时 runtime 内部快照（会污染 code unit，勿用于 cage/PRIV 对比）
+pwsh -File tools/measure_app_memory.ps1 -Scenario argus -EnableStats -StatsIntervalMs 3000
+```
+
+直接手工启动时，环境变量必须在 `Start-Process` 之前设置（可用上面的脚本作为参考）：
+
+```powershell
 $env:AGB_MEM_MAP = '1'
 $env:AGB_MEM_MAP_INTERVAL_MS = '5000'
-
-# heap 总览 + heap walk
 $env:AGB_MEM_HEAPS = '1'
 $env:AGB_MEM_HEAPS_INTERVAL_MS = '5000'
-
-# malloc/HeapAlloc 归因（诊断用，会加载符号/trace 表，不适合测 PRIV）
 $env:AGB_MALLOC_TRACE = '1'
-$env:AGB_MALLOC_TRACE_NOSYM = '1'   # 跳过 dbghelp，避免 PDB 符号把 PRIV 拉到 160MB+
+$env:AGB_MALLOC_TRACE_NOSYM = '1'
 $env:AGB_MALLOC_TRACE_INTERVAL_MS = '6000'
-$env:AGB_MEM_HEAPS_UNTRACKED = '1'  # 需与 AGB_MALLOC_TRACE + AGB_MEM_HEAPS 同开
+$env:AGB_MEM_HEAPS_UNTRACKED = '1'   # 需与 AGB_MALLOC_TRACE + AGB_MEM_HEAPS 同开
 ```
+
+日志位置：`agave_app` 优先写 `%TEMP%\agave_app.log`，打开失败才回退到 exe 所在目录
+（`build-zig-native\agave_app.log`）；本机实测走的是 exe 目录回退，脚本会同时检查两处。
+`memmap`/`memheap`/`memstats`/`ASTATS`/`VSTATS`/`trim` 写到该日志；`mtrace`、`ANT_*`、`JIT`/`code unit`
+trace 写 stderr。
 
 ## 2. 当前基线（同环境实测）
 
@@ -59,7 +82,7 @@ Argus 页面本身并不大：`[VSTATS]` 实测 `DOMNODES=621 DIVS=262`。因此
 ### 3.2 AgaveWebView DIB ≈6.8MB（内容显示必需）
 
 `CreateDIBSection` 的 bits 实测为 `MEM_PRIVATE`；Argus 视图 1875×950×4 = 6.80MB，`memapp_none`
-1500×875×4 = 5.01MB，对应 `AGB_MEM_HEAPS` 中成对出现的单个大块。
+1500×875×4 = 5.01MB，对应 `AGB_MEM_HEAPS` 中的单个大块（`AgaveWebView.c` 去掉 mirror DIB 之前是双份）。
 结论：单视图 DIB 像素缓冲是当前渲染路径的必需内存；除非改成共享段/外部合成，否则不应作为泄漏处理。
 
 ### 3.3 Native heap：busy ≈23.5MB（max 24.9MB）
@@ -140,31 +163,17 @@ Argus 页面本身并不大：`[VSTATS]` 实测 `DOMNODES=621 DIVS=262`。因此
 
 ## 4. 诊断开关与坑
 
-| 开关 | 用途 | 注意 |
-|---|---|---|
-| `AGB_MEM_MAP=1` + `AGB_MEM_MAP_INTERVAL_MS` | `memmap`：按 VirtualQuery 类型/大小汇总 private/mapped/image | 干净口径首选 |
-| `AGB_MEM_HEAPS=1` + `AGB_MEM_HEAPS_INTERVAL_MS` | `memheap`：所有 Windows heap 的 busy/free、size 直方图、top 块、vtable 归因 | 可选 `AGB_MEM_HEAPS_UNTRACKED=1` 输出未跟踪块（需 mtrace） |
-| `AGB_MALLOC_TRACE=1` + `AGB_MALLOC_TRACE_INTERVAL_MS` | CRT malloc/free 与部分模块 HeapAlloc 的 live 站点归因 | 表本身 16MB；启用时 PRIV 不可作为业务口径 |
-| `AGB_MALLOC_TRACE_NOSYM=1` | 跳过 dbghelp/SymFromAddr，只输出汇总和未跟踪块 | **必须用**：LOAD_LINES 会加载 PDB 把 PRIV 拉到 160MB+（曾误报 168.88MB） |
-| `ANT_CODE_UNITS_TRACE=1` | 每个 code unit 的 bytes/blocks/funcs/immortal/pins 与 sweep 前后汇总 | 查看 2.5MB 基线结构、622KB immortal 单元 |
-| `ANT_JIT_TRACE=1` | JIT heap release 的 empty/avail/full/maps 明细 | 查看 chunk/map 是否 pin 住 |
-| `AGB_MEM_STATS=1` + `AGB_MEM_STATS_INTERVAL_MS` | host `[ASTATS]` + view `[VSTATS]`（arena/string pool/alloc/codeUnits/gcStats） | **高频轮询会新增 code unit 污染 cage**；只做短时快照 |
-| `AGB_DROP_VIEW_EVAL=1` | 对照：跳过 view eval/DOM/JS 动态部分 | 旧对照 private 70.0→56.7MB（约 13MB 动态部分） |
-| `AGB_HEAP_TRIM=1` | 退出前 HeapCompact | 目前无显著效果 |
-| `AGB_NO_DWM=1` | 对照 DWM 路径影响 | 对 `mapped[7]` 8MB 无影响 |
+开关、脚本参数、输出位置和通用坑统一登记在
+[dev-debugging.md](dev-debugging.md) §3「app_host 内存诊断」；测量脚本为
+[tools/measure_app_memory.ps1](../tools/measure_app_memory.ps1)。复测基线时记住：
 
-其他坑：
-
-- **Ant DLL 同步**：`H:\ant-v16\tools\build_antjsb.ps1` 发布到 Ant 的 `3rdparty\ant\bin\antjsb.dll`，
-  不会自动同步到 Agave；必须手动复制到 `E:\mybrowsers\agave\3rdparty\ant\bin\antjsb.dll` 再构建
-  Agave，否则测到的是旧 Silver VM。
-- **mtrace 符号解析**：`SymInitialize(..., TRUE)` + `LOAD_LINES` 会把 PDB/符号页映射进被测进程，
-  导致 160MB+ 的假 PRIV；已去掉 LOAD_LINES 并用 `AGB_MALLOC_TRACE_NOSYM` 规避。
-- **mtrace 指针表**：`gTracePtrCap = 1<<20` × 16B = 16MB，由 `HeapAlloc` 直接分配；分析未跟踪块时
-  已排除该表，但测 PRIV/WS 时仍应关闭 mtrace。
-- **`argus.node` 动态 patch**：`examples/app_host/main.cpp` 用 `tracePatchNewAppModules()` 轮询
-  `CreateToolhelp32Snapshot`，给 `argus.node` 等后加载模块的 IAT 打 `malloc/free/HeapAlloc/...`
-  hook；`argus.node` 自身使用 `HeapAlloc`（objdump 可见），但 6.5MB 未跟踪块不是 patch 后产生的。
+- **干净 PRIV/WS**：只开 `AGB_MEM_MAP=1`（脚本默认），不要同时开 `AGB_MEM_STATS`；后者轮询会执行
+  view eval，每次新增约 2–4 个 code unit，污染 cage。
+- **mtrace 只用于归因**：`AGB_MALLOC_TRACE` 的指针表自身 16MB，且需配 `AGB_MALLOC_TRACE_NOSYM=1`
+  避免 dbghelp PDB 符号把 PRIV 虚高到 160MB+（曾误报 168.88MB）；站点偏移随二进制重建变化。
+- `AGB_DROP_VIEW_EVAL=1` 旧对照：private 70.0→56.7MB（view eval/DOM/JS 动态部分约 13MB）。
+- `argus.node` 的动态 IAT patch 已覆盖 `malloc/free/HeapAlloc/...`，但 6.5MB 未跟踪块仍存在，
+  不能仅凭“已 patch”直接归因。
 - **view/host 两个 runtime**：每个 view 有独立 Ant runtime，host 也有一个；不要把它们合并统计成
   一个实例。
 
@@ -185,11 +194,14 @@ Argus 页面本身并不大：`[VSTATS]` 实测 `DOMNODES=621 DIVS=262`。因此
 
 ## 6. 未完成/待复查
 
-- 以上均为调查结论，**尚未提交内存行为优化**；四套回归（`memapp_none`/`navsmall`/`navmemapp`/Argus）
-  需重跑，`navmemapp` 早前 +1.1MB 回退未复查。
+- 已提交：single DIB、Silver VM 栈/帧按需提交、池/JIT 缩小、内存诊断插桩和测量脚本；
+  **cage/JIT/native heap 的下一步行为优化尚未落地**。四套回归（`memapp_none`/`navsmall`/`navmemapp`/Argus）
+  需重跑，`navmemapp` 早前 +1.1MB 回退未复查。`tools/measure_app_memory.ps1` 已自测
+  `memapp_none`/`argus` 启动、日志摘取和 mtrace/heap/untracked 输出。
 - Silver VM 按需提交需回归确认异常/深递归路径行为不回归。
 - 6.5MB 未跟踪块尚未确认分配模块；`argus.node` 的两个大表是优先怀疑对象。
 - `AGB_MEM_STATS` 高频轮询的 code unit 污染已确认，后续 cage 增长测量必须用低频率或独立快照。
 
 相关文档：[plan-argus-app.md](plan-argus-app.md)、[dev-debugging.md](dev-debugging.md)、
-[arch-status.md](arch-status.md)、[design-render-backend.md](design-render-backend.md)。
+[arch-status.md](arch-status.md)、[design-render-backend.md](design-render-backend.md)；
+测量脚本 [tools/measure_app_memory.ps1](../tools/measure_app_memory.ps1)。

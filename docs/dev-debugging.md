@@ -339,7 +339,7 @@ console.log('realm=' + i.realm.toString(16) + ' doc=' + i.document.toString(16) 
 | 性能 | 页面内 rAF 计时 | 探针里跑 `debug/fps_paint.js` 那种脚本（每帧改一个内联样式 + 数 rAF）能量出"每帧 JS+样式+布局+绘制"的真实帧率；只数 rAF 不改样式会把布局/绘制全跳过，数字虚高 |
 | 性能 | `AGB_PUMP_BREAKDOWN=1` | 每帧 `pumpAsyncRequests()` 分段计时（`[pumpbd] xhr=/module=/arrived=/vm=`，单帧 >2ms 才打）：`vm=` 大 = `antb_pump` 里的页面脚本/React 调度器；`xhr=` 大 = XHR 回调；用于区分"网络慢"和"JS 执行慢" |
 | 页面脚本 | `AGB_PAGE_EVAL=eval` | 页面脚本回到 direct-eval 语义（**默认 classic script**，顶层 `var`/`function` 进 `window`，R66）；A/B 与 `run_script_mode_tests.ps1` 用 |
-| 内存 | `AGB_MEM_MAP=1` / `AGB_MEM_HEAPS=1` / `AGB_MALLOC_TRACE=1`（配 `AGB_MALLOC_TRACE_NOSYM=1`）/ `ANT_CODE_UNITS_TRACE=1` / `ANT_JIT_TRACE=1` | PRIV/memmap、heap busy、malloc/HeapAlloc 站点、Ant code unit 与 JIT heap 明细；**`AGB_MEM_STATS` 高频轮询会新增 code unit**，mtrace 会加载符号/16MB 表 | 分桶、诊断开关与当前基线见 [arch-memory-baseline.md](arch-memory-baseline.md) |
+| 内存 | `AGB_MEM_MAP=1` / `AGB_MEM_HEAPS=1` / `AGB_MALLOC_TRACE=1`（配 `AGB_MALLOC_TRACE_NOSYM=1`）/ `ANT_CODE_UNITS_TRACE=1` / `ANT_JIT_TRACE=1` | PRIV/memmap、heap busy、malloc/HeapAlloc 站点、Ant code unit 与 JIT heap 明细；**`AGB_MEM_STATS` 高频轮询会新增 code unit**，mtrace 会加载符号/16MB 表 | 开关、脚本用法与坑见本节下方「app_host 内存诊断」；当前基线见 [arch-memory-baseline.md](arch-memory-baseline.md) |
 | GC | `AGB_GC_OFF=1` | 关掉引擎 GC；"关掉就好"是"对象被提前回收"的决定性判据（R60/R63/R67） |
 | Realm | `AGB_PER_FRAME_REALM=0` | 关掉"每 frame 一个 realm"（[design-per-frame-realm.md](design-per-frame-realm.md) S1/S2，**默认开启**）：回到一 view 一 realm + per-frame window 代理的旧模型，用于 A/B。`run_realm_tests.ps1` 覆盖两条路径 |
 | Realm 绑定 | `AGB_REALM_CHECK=1` | 写入类 API（`document.title`/`document.write`/`location`/`history.pushState` 等）的 self 文档与当前 binding 不一致时打一行 `[evt] realm-mismatch <api> self=<url> current=<url>`（每个 api 一次）。正常应为 0；`run_realm_tests.ps1` 已强制开启并把它当作失败 |
@@ -368,6 +368,64 @@ console.log('realm=' + i.realm.toString(16) + ' doc=' + i.document.toString(16) 
 | JS 文件 | `AGB_PRELUDE` / `AGB_POLYFILLS` | 指向别处的 `prelude.js` / `polyfills.js` 副本 |
 | 注入脚本 | `AGB_INSPECTOR` | 覆盖外壳「注入 inspector.js」读取的路径（默认 exe 同目录的 `inspector.js`）。vConsole 固定读 exe 旁的 `vconsole.min.js` |
 | profile | `AGB_USERDATA` | 整个 profile 根（cookies/localStorage/模块缓存/HTTP 缓存/shell state）。`--probe` 默认 `%LOCALAPPDATA%\Agave\probe`，`--userdata` 等价 |
+
+### app_host 内存诊断（AGB_* / ANT_*）
+
+`agave_app.exe` 的内存探针用于 Argus / `memapp_none` / `navsmall` / `navmemapp`。当前基线、分桶结论
+和下一步处理顺序见 [arch-memory-baseline.md](arch-memory-baseline.md)；本节只登记工具脚本、开关用法和坑。
+
+**脚本**：`tools/measure_app_memory.ps1`（默认跑四套场景，9/9/24/24 秒；`-Seconds` 统一覆盖；
+产物写到 `debug\mem_<timestamp>\`，含 `summary.txt`、每场景 `.out.txt` / `.err.txt` / `.log`；
+脚本只给子进程设置下列环境变量，结束后恢复原值）。
+
+```powershell
+pwsh -File tools/measure_app_memory.ps1                        # 干净口径：默认 AGB_MEM_MAP=1
+pwsh -File tools/measure_app_memory.ps1 -Scenario argus -Seconds 20
+pwsh -File tools/measure_app_memory.ps1 -Scenario memapp_none -Heaps -MallocTrace -Untracked
+pwsh -File tools/measure_app_memory.ps1 -Scenario memapp_none -CodeUnits -JitTrace -ArenaTrace
+pwsh -File tools/measure_app_memory.ps1 -Scenario argus -EnableStats -StatsIntervalMs 3000
+pwsh -File tools/measure_app_memory.ps1 -Scenario argus -HeapTrim -DropViewEval -NoDwm
+pwsh -File tools/measure_app_memory.ps1 -Help
+```
+
+常用参数映射：`-Heaps`→`AGB_MEM_HEAPS=1`；`-MallocTrace`→`AGB_MALLOC_TRACE=1` +
+`AGB_MALLOC_TRACE_NOSYM=1`；`-Untracked`→`AGB_MEM_HEAPS_UNTRACKED=1`（自动打开前两者）；
+`-CodeUnits`/`-JitTrace`/`-ArenaTrace`→对应 `ANT_*_TRACE=1`；`-EnableStats`→`AGB_MEM_STATS=1`；
+`-HeapTrim`/`-DropViewEval`/`-NoDwm`→同名 `AGB_*=1`；`-ProbeIntervalMs` 控制
+`AGB_MEM_MAP/HEAPS/MALLOC_TRACE_INTERVAL_MS`；`-ArgusPath` 可替换 Argus 外部源目录；
+`-OutDir` 可指定输出目录。
+
+| 开关 | 触发/默认 | 输出与用途 | 注意 |
+|---|---|---|---|
+| `AGB_MEM_MAP=1` + `AGB_MEM_MAP_INTERVAL_MS` | 启动 3s 后首次；`_INTERVAL_MS` 缺省 0 = 只打一次 | `agave_app.log` 的 `[memmap +ms]`：private/mapped/image、cage、heap/stack/other、outside/mapped/small 明细 | 干净 PRIV/WS 口径首选；`image` 是文件映射，不计入 private |
+| `AGB_MEM_HEAPS=1` + `AGB_MEM_HEAPS_INTERVAL_MS` | 启动 3s 后首次；`_INTERVAL_MS` 缺省 0 = 只打一次 | `[memheap +ms]`：所有 Windows heap 的 busy/free、size 直方图、top 块、vtable 归因 | busy/free 是 heap walk 的汇总口径 |
+| `AGB_MEM_HEAPS_UNTRACKED=1` | 需同时开 `AGB_MALLOC_TRACE=1` + `AGB_MEM_HEAPS=1` | `[memheap] untracked busy=... blocks=...`、`utop[i] size/head`、前 4 块 q0..q7 与 `q1 module` 归属 | 没有 mtrace 时不会输出 |
+| `AGB_MALLOC_TRACE=1` + `AGB_MALLOC_TRACE_INTERVAL_MS` | 启动安装 hook；2s 后首次，默认每 3000ms | stderr：`[mtrace] installed modules=N`、`[mtrace +ms] live=... blocks=...`、按 live 排序的 top site | trace 表占 16MB 且会加载符号路径，**只用于归因，不能用于 PRIV/WS 对比** |
+| `AGB_MALLOC_TRACE_NOSYM=1` | 与 `AGB_MALLOC_TRACE` 同开 | 跳过 dbghelp/`SymFromAddr`，只输出汇总、未跟踪块；不打印符号名 | **脚本默认开启**；`LOAD_LINES` 会把 PDB 映射进被测进程，PRIV 可虚高 100MB+（曾测到 168.88MB） |
+| `AGB_MEM_STATS=1` + `AGB_MEM_STATS_INTERVAL_MS` | 首次调用立即打；`_INTERVAL_MS` 缺省 15000 | `[memstats +ms] private/ws`、`[ASTATS +ms]`（host `Ant.stats()`）、`[VSTATS]`（view 回传：arena/string pool/alloc/codeUnits/gcStats/DOMNODES/DIVS） | **每次轮询都会执行 view eval，新增约 2–4 个 code unit**，污染 cage/PRIV；只做短时快照 |
+| `AGB_DROP_VIEW_EVAL=1` | 启动即生效 | 跳过 `window.__agaveAppDeliver` 脚本注入（host 队列照走） | A/B 区分 host 与 view 动态内存 |
+| `AGB_HEAP_TRIM=1` | 每秒对所有进程 heap 执行 `HeapCompact` | `agave_app.log` 的 `[trim] heaps=N private X->Y MB ws ...` | 目前无显著释放效果 |
+| `AGB_NO_DWM=1` | 启动即生效 | 跳过 `prepareDwmFrame`（圆角/扩展边框） | 窗口外观对照；对系统 8MB mapped 无影响 |
+| `ANT_CODE_UNITS_TRACE=1` | Ant code unit sweep 时 | stderr：`[cu:pre-sweep]` / `[cu:post-sweep]`；>64KB 单元打 `bytes/blocks/funcs/immortal/pins/gc_epoch`，汇总打 `units/held/blockSum/funcs/spare/top/epoch` | 看 2.5MB 基线结构、622KB immortal 单元 |
+| `ANT_JIT_TRACE=1` | JIT heap 分配/释放/keep module 时 | stderr：`[jit] +chunk ...`、`[jit] release empty=...(KB) avail=... full=... maps=...`、`[jit] keep module ...` | 看 chunk/map 是否 pin 住 |
+| `ANT_ARENA_TRACE=1` | arena trim 时 | stderr：`[arena] trim id=... elem=... chunk=... used=... committed=...->... live=...` | 对照 arena 收缩 |
+
+日志位置与捕获：
+
+- `agave_app` 优先写 `%TEMP%\agave_app.log`，打开失败才回退到 exe 目录的
+  `agave_app.log`（`build-zig-native\agave_app.log`，本机实测走回退路径）；`memmap`/`memheap`/
+  `memstats`/`ASTATS`/`VSTATS`/`trim` 都写这里。
+- `mtrace`、`ANT_*`、JIT/code unit trace 写 **stderr**（手工启动时重定向 `2> err.txt`；脚本自动保存到
+  `<scenario>.err.txt`）。
+- 手工启动要设置 `$env:AGB_*`/`$env:ANT_*` 后再 `Start-Process`，并在用完 `Remove-Item Env:...`
+  （空字符串同样会让 C 侧 `getenv()` 返回非 NULL，必须真正删除变量）。
+- **Ant DLL 同步**：优先在 Agave 跑 `pwsh -File tools/build_antjsb.ps1`（从 `H:\ant-v16` 构建并发布到
+  Agave `3rdparty\ant\{bin,lib,include}`），再跑 `tools/build_project.ps1` 同步到 `build-zig-native\`；
+  直接跑 Ant 仓库自带的 `tools/build_antjsb.ps1` 只发布到 Ant 自己的 `3rdparty\ant\bin`，需手动复制
+  到 Agave 后再构建。
+- `argus.node` 动态 patch：`examples/app_host/main.cpp` 的 `tracePatchNewAppModules()` 轮询模块列表，
+  给 `argus.node` 等后加载模块的 IAT 打 `malloc/free/_aligned_*` 和 `HeapAlloc/HeapReAlloc/HeapFree`
+  hook；`AGB_MALLOC_TRACE` 的 16MB 指针表本身也会出现在 heap walk 中，分析未跟踪块时已排除。
 
 ## 4. 定位手段
 
