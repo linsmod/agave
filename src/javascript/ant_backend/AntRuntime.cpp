@@ -285,6 +285,13 @@ struct RuntimeState {
      * a later document in the same realm (a frame in the shared-realm mode)
      * only needs the per-document objects refreshed. */
     bool               realmBound;
+    /* Set when a navigation released the old document realm and opened a new
+     * one in the kept engine. The old realm cannot be collected while the
+     * navigation call stack (usually a page timer callback) is still live, so
+     * pumpAsyncRequests() runs one full GC + realm_collect right after the VM
+     * pump returns. Without it the old realm lingers until the next page has
+     * allocated enough to trigger a major GC itself. */
+    bool               reclaimOnPump;
     /* iframe realms belong to the view that owns the engine, never to the
      * process: a process-wide table let a navigation in one tab release the
      * frame realms of every other tab (S0 of design-context-ownership.md). */
@@ -1515,6 +1522,7 @@ int globalCEGetName(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*
 int globalCEDefine(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
 int globalCEUpgrade(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
 int globalViewportSize(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
+int globalAntStats(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
 int globalDevicePixelRatio(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
 int globalInputValue(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
 int globalActivateSlot(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*);
@@ -4975,6 +4983,99 @@ static void antbLogSink(const char* line, void*)
     agbLog(AGB_LOG_FLAG, "%s", line ? line : "");
 }
 
+/* The engine keeps its original main realm as a bare keeper for VM-wide
+ * builtins/caches (see beginNewRealm). A view's first document must never run
+ * in that keeper: the keeper is rooted for the life of the engine, so the
+ * first page's globals, objects and buffers would stay alive across every
+ * later navigation while only later documents get collectable realms. Open a
+ * separate document realm for the initial document too. */
+static void promoteFreshViewDocumentRealm(RuntimeState* state)
+{
+    if (!state || !state->engine)
+        return;
+
+    AntbRealm* realm = antb_realm_create(state->engine);
+
+    if (realm) {
+        antb_realm_enter(state->engine, realm);
+        state->mainRealm = realm;
+    }
+}
+
+/* Engine-global builtins (Event.prototype / CustomEvent.prototype) live in the
+ * keeper main realm and are shared by every document realm. A document realm
+ * must never install a closure on them: the prototype is permanent, so the
+ * closure would root that document realm for the life of the engine. Install
+ * the shared Event shims once in the keeper realm instead; the per-document
+ * prelude skips them because the markers/initCustomEvent are already present. */
+static const char kSharedEventShimsScript[] =
+"(function(g){\n"
+"  function own(obj, name, value) {\n"
+"    try { Object.defineProperty(obj, name, { value: value, writable: true, enumerable: false, configurable: true }); }\n"
+"    catch (e) { try { obj[name] = value; } catch (e2) {} }\n"
+"  }\n"
+"  var E = g.Event;\n"
+"  if (E && E.prototype && !E.prototype.__agbFlagsPatched) {\n"
+"    var p = E.prototype;\n"
+"    try {\n"
+"      if (typeof Object.getPrototypeOf === 'function' && Object.getPrototypeOf(p) === null &&\n"
+"          typeof Object.setPrototypeOf === 'function')\n"
+"        Object.setPrototypeOf(p, Object.prototype);\n"
+"    } catch (e) {}\n"
+"    var nPrevent = p.preventDefault, nStop = p.stopPropagation, nStopImm = p.stopImmediatePropagation;\n"
+"    if (typeof nPrevent === 'function') p.preventDefault = function () { own(this, '__prevented', true); return nPrevent.call(this); };\n"
+"    if (typeof nStop === 'function') p.stopPropagation = function () { own(this, '__stopped', true); return nStop.call(this); };\n"
+"    if (typeof nStopImm === 'function') p.stopImmediatePropagation = function () { own(this, '__stopped', true); own(this, '__stoppedImmediate', true); return nStopImm.call(this); };\n"
+"    own(p, '__agbFlagsPatched', 1);\n"
+"  }\n"
+"  var C = g.CustomEvent;\n"
+"  if (C && typeof C === 'function' && C.prototype && typeof C.prototype.initCustomEvent !== 'function') {\n"
+"    C.prototype.initCustomEvent = function (type, bubbles, cancelable, detail) {\n"
+"      if (typeof this.initEvent === 'function') this.initEvent(type, bubbles, cancelable);\n"
+"      try { Object.defineProperty(this, 'detail', { value: detail, writable: true, enumerable: true, configurable: true }); }\n"
+"      catch (e) { try { this.detail = detail; } catch (e2) {} }\n"
+"      return undefined;\n"
+"    };\n"
+"  }\n"
+"})(typeof globalThis !== 'undefined' ? globalThis : this);\n";
+
+static AntbEngine* g_sharedEventShimsEngine = NULL;
+
+static void installSharedEventShims(AntbEngine* engine)
+{
+    AntbRealm* mainRealm;
+    AntbRealm* prev;
+
+    if (!engine || engine == g_sharedEventShimsEngine)
+        return;
+
+    mainRealm = antb_realm_main(engine);
+    if (!mainRealm)
+        return;
+
+    prev = antb_realm_enter(engine, mainRealm);
+    {
+        AntbValue* r = antb_eval(engine, kSharedEventShimsScript,
+                                 sizeof(kSharedEventShimsScript) - 1, NULL);
+        if (getenv("AGB_EVT_DEBUG")) {
+            AntbValue* glob = antb_global(engine);
+            AntbValue* ev = glob ? antb_get_prop(engine, glob, "Event") : NULL;
+            AntbValue* pr = ev ? antb_get_prop(engine, ev, "prototype") : NULL;
+            AntbValue* mk = pr ? antb_get_prop(engine, pr, "__agbFlagsPatched") : NULL;
+            fprintf(stderr, "[sharedshim] engine=%p main=%p prev=%p eval=%p ev=%p proto=%p mark=%p err=%s\n",
+                    (void*)engine, (void*)mainRealm, (void*)prev, (void*)r, (void*)ev, (void*)pr, (void*)mk,
+                    antb_last_error(engine) ? antb_last_error(engine) : "");
+            if (glob) antb_value_release(glob);
+            if (ev) antb_value_release(ev);
+            if (pr) antb_value_release(pr);
+            if (mk) antb_value_release(mk);
+        }
+        if (r)
+            antb_value_release(r);
+    }
+    antb_realm_enter(engine, prev);
+    g_sharedEventShimsEngine = engine;
+}
 void* createContext()
 {
     volatile char stack_anchor = 0;
@@ -4985,6 +5086,7 @@ void* createContext()
      * document's map, so installing it again here is harmless. */
     antb_set_import_map_resolver(importMapResolve);
     AntbEngine* engine = antb_engine_create((const void*)&stack_anchor);
+    installSharedEventShims(engine);
 
     if (!engine)
         return NULL;
@@ -4999,7 +5101,10 @@ void* createContext()
          * registered before any script runs. */
         antb_set_context_activate(contextActivate);
         antb_set_context_leave(contextLeave);
-        activateState(createRuntimeState(engine));
+        RuntimeState* state = createRuntimeState(engine);
+
+        promoteFreshViewDocumentRealm(state);
+        activateState(state);
         agbLog(AGB_LOG_EVT, "realm start gen=%lu engine=%p (view context)",
                g_currentState ? g_currentState->generation : 0UL, (void*)engine);
         return g_currentState;
@@ -5008,6 +5113,7 @@ void* createContext()
     {
         RuntimeState* state = createRuntimeState(engine);
 
+        promoteFreshViewDocumentRealm(state);
         agbLog(AGB_LOG_EVT, "realm start gen=%lu engine=%p (view context)",
                state->generation, (void*)engine);
         return state;
@@ -5450,6 +5556,24 @@ void pumpAsyncRequests(void)
         if (char* pending = antb_take_pending_error(g_engine)) {
             fprintf(stderr, "[antjs] (timer) %s\n", pending);
             free(pending);
+        }
+
+        /* A navigation started inside this pump replaced the document realm.
+         * The old timer/script frame has now returned, so the previous realm
+         * is finally unreachable and one collect actually frees its objects
+         * before the next page allocates. */
+        RuntimeState* reclaimState = stateForEngine(g_engine);
+
+        if (reclaimState && reclaimState->reclaimOnPump) {
+            ULONGLONG t0 = GetTickCount64();
+
+            reclaimState->reclaimOnPump = false;
+            antb_gc(g_engine);
+            antb_realm_collect(g_engine);
+
+            if (getenv("AGB_RECLAIM_TRACE"))
+                fprintf(stderr, "[reclaim] gc+collect=%llums\n",
+                        (unsigned long long)(GetTickCount64() - t0));
         }
     }
 
@@ -6400,6 +6524,7 @@ void beginNewRealm(void)
          * thread - the same thread that creates the view. */
         volatile char stack_anchor = 0;
         state->engine = antb_engine_create((const void*)&stack_anchor);
+        if (state->engine) installSharedEventShims(state->engine);
         if (state->engine) agbEngineTrace("create-realm", state->engine);
 
         if (state->engine) {
@@ -6420,6 +6545,7 @@ void beginNewRealm(void)
             }
         }
     } else if (state->engine && reuseViewEngine()) {
+        const char* gcAtNav = getenv("AGB_REALM_GC_AT_NAV");
         /* The engine survived the navigation: open a fresh document realm for
          * the next document. The previous document realm was released by
          * teardownRealm() and is collected by the GC. */
@@ -6429,6 +6555,15 @@ void beginNewRealm(void)
             antb_realm_enter(state->engine, realm);
             state->mainRealm = realm;
             antb_set_uncaught_nonfatal(state->engine, 1);
+
+            /* Reclaim the previous document realm right after the current VM
+             * pump unwinds (see pumpAsyncRequests). Calling gc here would be
+             * too early when the navigation was started from a page timer:
+             * that callback still roots the old realm, so the GC would scan
+             * the whole heap and collect nothing. Default on;
+             * AGB_REALM_GC_AT_NAV=0 restores lazy reclaim. */
+            if (!gcAtNav || !gcAtNav[0] || strcmp(gcAtNav, "0") != 0)
+                state->reclaimOnPump = true;
         } else {
             state->mainRealm = antb_realm_current(state->engine);
         }
@@ -6897,6 +7032,8 @@ static void installGlobalApi(AntbEngine* engine, AntbValue* global)
         antb_set_construct_hook(g_engine, g_constructHookFn);
         antb_define_method(g_engine, global, "__agbViewportWidth", globalViewportSize, (void*)0);
         antb_define_method(g_engine, global, "__agbViewportHeight", globalViewportSize, (void*)1);
+        if (getenv("AGB_MEM_STATS"))
+            antb_define_method(g_engine, global, "__agbAntStats", globalAntStats, NULL);
         /* window.devicePixelRatio (prelude getter): the display DPI and zoom the
          * page is being laid out at, shared with the CSS side. */
         antb_define_method(g_engine, global, "__agbDevicePixelRatio", globalDevicePixelRatio, NULL);
@@ -7102,8 +7239,14 @@ static void installSharedWebGlobals(AntbEngine* engine, WebCore::Document* docum
         "CompressionStream", "DecompressionStream"
     };
     WebCore::Document* parent = document ? document->parentDocument() : NULL;
-    AntbRealm* parentRealm = parent ? realmOfDocument(engine, parent) : NULL;
-    AntbValue* source = parentRealm ? antb_realm_global(engine, parentRealm) : NULL;
+    AntbRealm* sourceRealm = parent ? realmOfDocument(engine, parent)
+                                    : antb_realm_main(engine);
+    /* A document running in a fresh non-main realm (the normal view layout)
+     * must inherit the bootstrap web globals from the isolate's keeper main
+     * realm; frames get them from their parent document realm. */
+    if (sourceRealm == antb_realm_current(engine))
+        return;
+    AntbValue* source = sourceRealm ? antb_realm_global(engine, sourceRealm) : NULL;
     AntbValue* target = antb_global(engine);
     size_t i;
 
@@ -7443,6 +7586,7 @@ void bindDocument(void* document)
             return;
         }
 
+        installSharedWebGlobals(g_engine, g_document);
         installGlobalApi(g_engine, global);
 
         /* A new main frame document is a new session history entry. */
@@ -7601,6 +7745,7 @@ static void releaseRealmListeners(RuntimeState* state, AntbRealm* realm)
  * and a frame's own realm was already released by forgetFrameRealm(). */
 static void releaseAllRealmListeners(RuntimeState* state)
 {
+    if (getenv("AGB_RETAIN_TRACE")) fprintf(stderr, "[retain-relAll] state=%p cur=%p empty=%d map=%p\n", (void*)state, (void*)g_currentState, (int)(g_currentState==&g_emptyState), state?(void*)state->realmListeners:NULL);
     if (!state || !state->realmListeners)
         return;
 
@@ -13994,6 +14139,7 @@ int nodeAddEventListener(AntbEngine* engine, AntbValue* self, AntbValue** args, 
         /* Only functions are callable later: pages happily pass null or objects
          * as the listener, and dispatching those crashed the process. */
         l.fn = antb_is_function(args[1]) ? antb_retain(args[1]) : NULL;
+        if (getenv("AGB_RETAIN_TRACE")) fprintf(stderr, "[retain-add] state=%p empty=%d realm=%p list=%p type=%s\n", (void*)g_currentState, (int)(g_currentState==&g_emptyState), (void*)realm, (void*)list, type);
         l.realm = realm;
         l.handler = false;
 
@@ -16047,6 +16193,18 @@ int globalPrefersDark(AntbEngine* engine, AntbValue*, AntbValue**, int, AntbValu
  * `user` picks the axis. documentElement.clientWidth is 16px narrower once a
  * scrollbar is present, so the prelude's innerWidth getter must not be built
  * on it. */
+int globalAntStats(AntbEngine* engine, AntbValue*, AntbValue**, int, AntbValue* out, void*)
+{
+    char* text;
+    if (!engine || !out)
+        return 0;
+    text = antb_stats_json(engine);
+    if (!text)
+        return 0;
+    antb_value_assign(out, antb_make_string(engine, text));
+    antb_free(text);
+    return 1;
+}
 int globalViewportSize(AntbEngine* engine, AntbValue*, AntbValue** args, int argc, AntbValue* out, void* user)
 {
     int wantWidth = (user == 0);
