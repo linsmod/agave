@@ -36,6 +36,15 @@
   .g7 .fixed { width: 60px; height: 20px; }
   .g7 .rest { width: 40px; height: 20px; }
 
+  /* g8: item margins on fixed + auto rows (top/bottom 4, left/right 6) */
+  .g8 { width: 100px; grid-template-columns: 100px; grid-auto-rows: 60px; }
+  .g8 > div { height: 20px; margin: 4px 6px; }
+  .g8 .w40 { width: 40px; }
+
+  /* g9: item margins on fr tracks with a column gap */
+  .g9 { width: 200px; grid-template-columns: 1fr 1fr; column-gap: 10px; }
+  .g9 > div { height: 20px; margin: 8px 10px; }
+
   .spacer { height: 900px; }
 </style>
 </head>
@@ -83,6 +92,17 @@
 <div class="g g7">
   <div data-case="g7-a"><div class="fixed"></div></div>
   <div data-case="g7-b"><div class="rest"></div></div>
+</div>
+
+<div class="g g8">
+  <div data-case="g8-a"></div>
+  <div class="w40" data-case="g8-b"></div>
+</div>
+
+<div class="g g9">
+  <div data-case="g9-a"></div>
+  <div data-case="g9-b"></div>
+  <div data-case="g9-c"></div>
 </div>
 
 <div class="spacer"></div>

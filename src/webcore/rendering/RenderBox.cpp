@@ -1408,8 +1408,14 @@ void RenderBox::calcWidth()
         return;
     }
 
-    /* Grid item stretched to its column width. */
+    /* Grid item stretched to its column width. Horizontal margins still have to
+     * be resolved from style here: this early return used to leave
+     * m_marginLeft/m_marginRight at 0 for auto-width grid items, so RenderGrid
+     * measured them at the full column width and placed them without margins. */
     if (hasOverrideSize() && parent()->isGrid() && parent()->isFlexingChildren()) {
+        int containerWidth = max(0, containingBlockWidth());
+        m_marginLeft = style()->marginLeft().calcMinValue(containerWidth);
+        m_marginRight = style()->marginRight().calcMinValue(containerWidth);
         m_width = overrideSize();
         return;
     }

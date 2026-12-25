@@ -83,6 +83,9 @@ agave_app.exe [appDir]
   认识该伪类，JS 桥的 `AgbSelector` 未实现）→ `AgbSelector` 增加 `:focus`/`:focus-within`，
   与 `CSSStyleSelector` 同源判断 focusedNode + frame active；`interaction_regress.js` 断言
   matches/querySelector/closest 在 focus/blur/refocus 下的结果。
+- Grid 自动宽度子项的 `margin` 被忽略 → `RenderBox::calcWidth()` 的 grid override 早返回分支
+  仍按 style 解析左右 margin（此前直接 return 留下 0）；`grid_regress.html` 的 g8/g9 覆盖固定列/
+  `fr` 列、显式宽度子项与多行 auto-row 的 margin。
 
 ## 4. 已知剩余差距（按影响排序）
 
@@ -101,7 +104,6 @@ agave_app.exe [appDir]
 - flex 自动外边距只对“内容撑宽”的项正确；若项显式 `width`/`flex-basis` 且有
   `margin-left:auto`，auto margin 计算偏大（可能溢出或异常收缩）。回归页用与
   `.title-actions` 一致的内部固定宽度子元素撑宽。
-- Grid item 的 `margin` 被忽略（`gap`/fr/repeat/auto-fill/对齐均正常）。
 
 ## 5. 验收与调试入口
 
