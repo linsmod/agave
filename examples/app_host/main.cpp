@@ -1896,6 +1896,118 @@ static void agbHeapTrimProbe(void)
            before.WorkingSetSize / (1024.0 * 1024.0), after.WorkingSetSize / (1024.0 * 1024.0));
 }
 
+/* Diagnostics: AGB_MEM_MAP=1 walks this process's virtual address space once
+ * (2s after startup) and sums committed bytes by region kind. Large (>1GB)
+ * MEM_RESERVE regions are tracked separately: the Ant cage lives in one, so
+ * "cage committed" shows up apart from ordinary private commits. */
+static void agbMemMapProbe(void)
+{
+    static int done = 0;
+    static DWORD firstTick = 0;
+
+    if (!getenv("AGB_MEM_MAP") || done)
+        return;
+    if (!firstTick)
+        firstTick = GetTickCount() ? GetTickCount() : 1;
+    if (GetTickCount() - firstTick < 3000)
+        return;
+    done = 1;
+
+    typedef struct { uintptr_t base, end; } BigReserve;
+    BigReserve big[8];
+    int bigCount = 0;
+    size_t imageBytes = 0, mappedBytes = 0, privateOutside = 0, privateInside = 0;
+    size_t reserveBytes = 0, freeBytes = 0;
+    struct { uintptr_t base; size_t size; DWORD type; DWORD protect; } top[48];
+    int topCount = 0;
+    size_t histCount[5] = {0,0,0,0,0};
+    size_t histBytes[5] = {0,0,0,0,0};
+    uintptr_t addr;
+    MEMORY_BASIC_INFORMATION mbi;
+
+    /* Pass 1: locate huge reservations (the 32GB Ant cage, the 4GB JIT heap). */
+    for (addr = 0; VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)) != 0;) {
+        uintptr_t end = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (mbi.State == MEM_RESERVE && mbi.RegionSize > (1ULL << 30) && bigCount < 8) {
+            big[bigCount].base = (uintptr_t)mbi.BaseAddress;
+            big[bigCount].end = end;
+            bigCount++;
+        }
+        if (end <= addr) break;
+        addr = end;
+    }
+
+    /* Pass 2: classify committed pages with the big reservations known. */
+    for (addr = 0; VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)) != 0;) {
+        uintptr_t base = (uintptr_t)mbi.BaseAddress;
+        uintptr_t end = base + mbi.RegionSize;
+
+        if (mbi.State == MEM_RESERVE) {
+            reserveBytes += mbi.RegionSize;
+        } else if (mbi.State == MEM_FREE) {
+            freeBytes += mbi.RegionSize;
+        } else if (mbi.State == MEM_COMMIT) {
+            if (mbi.Type == MEM_IMAGE) imageBytes += mbi.RegionSize;
+            else if (mbi.Type == MEM_MAPPED) mappedBytes += mbi.RegionSize;
+            else {
+                int inCage = 0;
+                for (int i = 0; i < bigCount; i++)
+                    if (base >= big[i].base && end <= big[i].end) { inCage = 1; break; }
+                if (inCage) privateInside += mbi.RegionSize;
+                else {
+                    privateOutside += mbi.RegionSize;
+                    if (mbi.RegionSize >= 4u << 20) { histCount[0]++; histBytes[0] += mbi.RegionSize; }
+                    else if (mbi.RegionSize >= 1u << 20) { histCount[1]++; histBytes[1] += mbi.RegionSize; }
+                    else if (mbi.RegionSize >= 256u << 10) { histCount[2]++; histBytes[2] += mbi.RegionSize; }
+                    else if (mbi.RegionSize >= 64u << 10) { histCount[3]++; histBytes[3] += mbi.RegionSize; }
+                    else { histCount[4]++; histBytes[4] += mbi.RegionSize; }
+                    if (mbi.RegionSize >= 1048576) {
+                        if (topCount < 48) {
+                            top[topCount].base = base;
+                            top[topCount].size = mbi.RegionSize;
+                            top[topCount].type = mbi.Type;
+                            top[topCount].protect = mbi.Protect;
+                            topCount++;
+                        } else {
+                            int min = 0;
+                            for (int i = 1; i < topCount; i++)
+                                if (top[i].size < top[min].size) min = i;
+                            if (mbi.RegionSize > top[min].size) {
+                                top[min].base = base;
+                                top[min].size = mbi.RegionSize;
+                                top[min].type = mbi.Type;
+                                top[min].protect = mbi.Protect;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (end <= addr) break;
+        addr = end;
+    }
+
+    appLog("[memmap] image=%.1f mapped=%.1f privateOutside=%.1f privateInBigReserve=%.1f reserve=%.1fMB bigReserves=%d",
+           imageBytes / 1048576.0, mappedBytes / 1048576.0,
+           privateOutside / 1048576.0, privateInside / 1048576.0,
+           reserveBytes / 1048576.0, bigCount);
+    for (int i = 0; i < bigCount; i++)
+        appLog("[memmap] bigReserve[%d] base=0x%llx size=%.1fMB",
+               i, (unsigned long long)big[i].base,
+               (big[i].end - big[i].base) / 1048576.0);
+    for (int i = 0; i < topCount; i++)
+        appLog("[memmap] outside[%d] base=0x%llx size=%.2fMB protect=0x%lx",
+               i, (unsigned long long)top[i].base, top[i].size / 1048576.0,
+               (unsigned long)top[i].protect);
+    appLog("[memmap] hist >=4MB:%zu(%.1fMB) 1-4MB:%zu(%.1fMB) 256K-1M:%zu(%.1fMB) 64-256K:%zu(%.1fMB) <64K:%zu(%.1fMB)",
+           histCount[0], histBytes[0] / 1048576.0,
+           histCount[1], histBytes[1] / 1048576.0,
+           histCount[2], histBytes[2] / 1048576.0,
+           histCount[3], histBytes[3] / 1048576.0,
+           histCount[4], histBytes[4] / 1048576.0);
+}
+
 static void agbMemStatsProbe(void)
 {
     static DWORD last = 0;
@@ -1938,6 +2050,7 @@ static void agbMemStatsProbe(void)
 
 static void pumpApp(void)
 {
+    agbMemMapProbe();
     agbHeapTrimProbe();
     agbMemStatsProbe();
     if (!g.appEngine) {
