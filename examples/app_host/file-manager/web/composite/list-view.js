@@ -94,7 +94,6 @@ export class ListView extends Control {
     this._rowHeight = Number(this._virtualCfg && this._virtualCfg.rowHeight) || 0;
     this._virtualStart = 0;
     this._virtualEnd = 0;
-    this._virtualBaseTop = null;
     this._virtualRendered = [];
     this._virtualPending = 0;
     this._virtualPendingKind = '';
@@ -229,14 +228,13 @@ export class ListView extends Control {
   }
 
   _listTopInScroll() {
-    if (this._virtualBaseTop != null) return this._virtualBaseTop;
     let top = 0;
     try {
+      const spacer = parseFloat(this._spacerTop.style.height) || 0;
       top = this._list.getBoundingClientRect().top - this._scrollEl.getBoundingClientRect().top
-        + this._scrollEl.scrollTop;
+        + this._scrollEl.scrollTop - spacer;
     } catch { top = 0; }
-    this._virtualBaseTop = top + 2;
-    return this._virtualBaseTop;
+    return top + 2;
   }
 
   _scheduleVirtualRender() {
@@ -286,7 +284,6 @@ export class ListView extends Control {
 
     if (!force && start === this._virtualStart && end === this._virtualEnd) return false;
 
-    const keepTop = scrollEl.scrollTop;
     this._virtualStart = start;
     this._virtualEnd = end;
     this._spacerTop.style.height = `${start * rowH}px`;
@@ -295,9 +292,7 @@ export class ListView extends Control {
     this._kl.update(this._virtualRendered);
     this._paintSelection();
     this._paintRoving();
-    // Agave 在虚拟窗口替换行节点后会把共享滚动容器位置重置为 0；保持窗口渲染前的滚动位置。
-    if (scrollEl.scrollTop !== keepTop) scrollEl.scrollTop = keepTop;
-    this._virtualTop = keepTop;
+    this._virtualTop = scrollEl.scrollTop;
     return true;
   }
 
@@ -463,7 +458,6 @@ export class ListView extends Control {
     else this._list.removeAttribute('aria-multiselectable');
 
     if (this._virtualActive()) {
-      if (this._scrollEl && this._scrollEl.scrollTop === 0) this._virtualBaseTop = null;
       this._renderVirtualWindow(true);
     } else {
       this._virtualStart = 0;

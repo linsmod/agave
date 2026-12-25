@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>row flex scroll position preserve</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  #box { position: absolute; left: 0; top: 0; width: 300px; height: 200px;
+         display: flex; flex-direction: row; }
+  #side { flex: 0 0 150px; width: 150px; height: 100px; background: #ddd; }
+  #vp { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0;
+        height: 100%; overflow: auto; padding: 0 4px 8px 4px; box-sizing: border-box; }
+  #content { width: 1000px; height: 100px; background: #eee; }
+  #bottom { width: 1000px; height: 10px; background: #ddd; }
+</style>
+</head>
+<body>
+<div id="box">
+  <div id="side"></div>
+  <div id="vp">
+    <div id="content"></div>
+    <div id="bottom"></div>
+  </div>
+</div>
+<script>
+(function () {
+  var out = [];
+  try {
+    var vp = document.getElementById('vp');
+    var content = document.getElementById('content');
+    var bottom = document.getElementById('bottom');
+    var events = 0;
+    vp.addEventListener('scroll', function () { events++; });
+
+    var startMax = Math.max(0, vp.scrollWidth - vp.clientWidth);
+    vp.scrollLeft = startMax;
+    var startLeft = vp.scrollLeft;
+    events = 0;
+
+    content.style.width = '1400px';
+    var growLeft = vp.scrollLeft;
+    var growEvents = events;
+    out.push('grow:left=' + growLeft + ',events=' + growEvents);
+
+    events = 0;
+    content.style.width = '200px';
+    var shrinkLeft = vp.scrollLeft;
+    var shrinkEvents = events;
+    out.push('shrink:left=' + shrinkLeft + ',events=' + shrinkEvents);
+
+    events = 0;
+    content.style.width = '500px';
+    var midLeft = vp.scrollLeft;
+    var midEvents = events;
+    bottom.style.width = '0px';
+    var clampLeft = vp.scrollLeft;
+    var clampEvents = events;
+    var clampMax = Math.max(0, vp.scrollWidth - vp.clientWidth);
+    out.push('clamp:left=' + clampLeft + ',max=' + clampMax + ',events=' + clampEvents);
+    out.push('mid:left=' + midLeft + ',events=' + midEvents);
+    out.push('start:left=' + startLeft + ',max=' + startMax + ',cw=' + vp.clientWidth);
+  } catch (err) {
+    out.push('error=' + String(err && err.message ? err.message : err));
+  }
+  window.__scrollFlexRowResult = out.join('\n');
+  window.__done = true;
+})();
+</script>
+</body>
+</html>

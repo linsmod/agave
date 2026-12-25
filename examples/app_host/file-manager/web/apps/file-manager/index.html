@@ -105,7 +105,9 @@
         const scrollMax = () => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
         const listRows = document.querySelectorAll('.lv-row').length;
         viewport.scrollTop = scrollMax();
+        const listScrollSet = viewport.scrollTop;
         await wait(150);
+        const listScrollAfter = viewport.scrollTop;
         const listAtBottom = document.querySelectorAll('.lv-row');
         const listLastId = listAtBottom.length ? listAtBottom[listAtBottom.length - 1].dataset.id : '';
         const listBottomRows = listAtBottom.length;
@@ -125,6 +127,8 @@
           listRows,
           listBottomRows,
           listLastId,
+          listScrollSet,
+          listScrollAfter,
           gridCells,
           gridBottomCells,
           gridLastId,

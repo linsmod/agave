@@ -65,7 +65,7 @@ try {
     # scrollbar changes the viewport width, which cannot be compared against
     # Chrome's fixed emulation. It is asserted by the dedicated check below.
     $pages = Get-ChildItem 'tools/pages/layout' -Filter '*.html' |
-             Where-Object { $_.Name -ne 'scrollbar_hidden.html' } |
+             Where-Object { $_.Name -notin @('scrollbar_hidden.html', 'scroll_flex_preserve.html', 'scroll_flex_row_preserve.html') } |
              Sort-Object Name |
              ForEach-Object { 'tools/pages/layout/' + $_.Name }
     if (-not $pages) { throw 'no layout pages found' }
@@ -194,6 +194,16 @@ try {
 
     $url = & $pageUrl 'tools/pages/layout/scrollbar_hidden.html'
     Start-EvalCase 'scrollbar_hidden' $url (Join-Path $root 'tools/pages/layout/check_scrollbar_hidden.js') 700 200
+
+    # Flex measurement must not clamp a flex:1 1 auto overflow:auto item's
+    # scroll offset to 0 when its content height changes.
+    $url = & $pageUrl 'tools/pages/layout/scroll_flex_preserve.html'
+    Start-EvalCase 'scroll_flex_preserve' $url (Join-Path $root 'tools/pages/layout/check_scroll_flex_preserve.js') 600 200
+
+    # Row flex measurement must likewise preserve a flex:1 1 auto scroller's
+    # scrollLeft when its content width changes.
+    $url = & $pageUrl 'tools/pages/layout/scroll_flex_row_preserve.html'
+    Start-EvalCase 'scroll_flex_row_preserve' $url (Join-Path $root 'tools/pages/layout/check_scroll_flex_row_preserve.js') 600 200
 
     $resizeUrl = & $pageUrl 'tools/pages/resize/resize_probe.html'
     Start-EvalCase 'resize' $resizeUrl (Join-Path $root 'tools/pages/resize/check_resize.js') 1200 200 @('--resize', '500x400')
@@ -437,6 +447,14 @@ try {
     Needles 'scrollbar hidden' $res['scrollbar_hidden'] @(
         'client=1100x800 inner=1100x800', 'doc scroll=1100', 'full width=1100',
         'box clientWidth=300 offsetWidth=300')
+
+    Needles 'flex scroll position' $res['scroll_flex_preserve'] @(
+        'grow:top=600,events=0', 'shrink:top=600,events=0',
+        'clamp:top=300,max=300,events=1', 'mid:top=600,events=0')
+
+    Needles 'row flex scroll position' $res['scroll_flex_row_preserve'] @(
+        'grow:left=854,events=0', 'shrink:left=854,events=0',
+        'clamp:left=354,max=354,events=1', 'mid:left=854,events=0')
 
     Needles 'resize' $res['resize'] @(
         'viewport inner=500x400', 'vwBox=500x200', 'calcBox=400x150',

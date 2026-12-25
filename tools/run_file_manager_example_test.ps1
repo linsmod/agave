@@ -156,6 +156,9 @@ try {
                         if ($vc.listBottomRows -le 0 -or $vc.listBottomRows -gt $expectedMaxRows -or $vc.listLastId -ne $vc.expectedLastId) {
                             Write-Host ("[FAIL] virtual list scroll check: rows={0} lastId={1} expected={2}" -f $vc.listBottomRows, $vc.listLastId, $vc.expectedLastId) -ForegroundColor Red; $failed++
                         }
+                        if ($vc.listScrollAfter -ne $vc.listScrollSet) {
+                            Write-Host ("[FAIL] virtual list scroll position reset: set={0} after={1}" -f $vc.listScrollSet, $vc.listScrollAfter) -ForegroundColor Red; $failed++
+                        }
                         if ($vc.gridCells -le 0 -or $vc.gridCells -gt $expectedMaxRows -or $vc.gridBottomCells -le 0 -or $vc.gridBottomCells -gt $expectedMaxRows -or $vc.gridLastId -ne $vc.expectedLastId) {
                             Write-Host ("[FAIL] virtual grid scroll check: cells={0} bottom={1} lastId={2} expected={3}" -f $vc.gridCells, $vc.gridBottomCells, $vc.gridLastId, $vc.expectedLastId) -ForegroundColor Red; $failed++
                         } else {

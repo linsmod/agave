@@ -556,8 +556,19 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
         int pendingBasis = 0;
         if (skipMeasure)
             pendingBasis = max(0, basis.calcValue(innerWidth));
-        else
+        else {
+            // A row item is laid out here at its provisional (non-flexed)
+            // width before pass 2 assigns the flexed width. Do not let that
+            // intermediate width clamp a scroll container's offset.
+            bool suspendClamp = !m_flexingChildren
+                && (child->style()->boxFlex() > 0.0f || child->style()->flexShrink() > 0.0f)
+                && child->hasOverflowClip() && child->layer() && child->needsLayout();
+            if (suspendClamp)
+                child->layer()->setScrollClampSuspended(true);
             child->layoutIfNeeded();
+            if (suspendClamp)
+                child->layer()->setScrollClampSuspended(false);
+        }
 
         int bordersPlusPadding = child->borderLeft() + child->borderRight()
                                + child->paddingLeft() + child->paddingRight();
@@ -831,6 +842,14 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
     }
 
     m_flexingChildren = false;
+
+    // Reconcile scroll offsets for row items whose provisional measure layout
+    // skipped the clamp (no later width change means this is final).
+    for (unsigned i = 0; i < items.size(); ++i) {
+        RenderObject* child = items[i].child;
+        if (child->hasOverflowClip() && child->layer())
+            child->layer()->flushDeferredScrollClamp();
+    }
 
     /* ---- pass 3: vertical placement (line heights, align-items,
      * align-content) and horizontal placement (justify-content). */
@@ -1674,7 +1693,16 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
                 child->setOverrideSize(basisBorderBox);
                 measuredHeight = basisBorderBox;
             } else {
+                // An auto-basis flexible scroll container is laid out here at
+                // its natural height; flexing shrinks/grows it in a later pass.
+                // That provisional height must not clamp its scroll offset.
+                bool suspendClamp = !m_flexingChildren && child->style()->boxFlex() > 0.0f
+                    && child->hasOverflowClip() && child->layer() && child->needsLayout();
+                if (suspendClamp)
+                    child->layer()->setScrollClampSuspended(true);
                 child->layoutIfNeeded();
+                if (suspendClamp)
+                    child->layer()->setScrollClampSuspended(false);
                 measuredHeight = child->height();
             }
     
@@ -1833,6 +1861,13 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
                 haveFlex = false;
         }        
     } while (haveFlex);
+
+    // Reconcile scroll offsets for flex items whose provisional measure layout
+    // skipped the clamp (no later flexing pass means this is their final size).
+    for (child = iterator.first(); child; child = iterator.next()) {
+        if (!child->isPositioned() && child->hasOverflowClip() && child->layer())
+            child->layer()->flushDeferredScrollClamp();
+    }
 
     if (style()->boxPack() != BSTART && remainingSpace > 0) {
         // Children must be repositioned.

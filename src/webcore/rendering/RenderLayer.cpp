@@ -193,6 +193,8 @@ RenderLayer::RenderLayer(RenderObject* object)
     , m_overflowList(0)
     , m_clipRects(0) 
     , m_scrollDimensionsDirty(true)
+    , m_suspendScrollClamp(false)
+    , m_scrollClampDeferred(false)
     , m_zOrderListsDirty(true)
     , m_overflowListDirty(true)
     , m_isOverflowOnly(shouldBeOverflowOnly())
@@ -1310,12 +1312,15 @@ void RenderLayer::updateOverflowStatus(bool horizontalOverflow, bool verticalOve
 void
 RenderLayer::updateScrollInfoAfterLayout()
 {
+    if (!m_suspendScrollClamp)
+        m_scrollClampDeferred = false;
+
     m_scrollDimensionsDirty = true;
 
     bool horizontalOverflow, verticalOverflow;
     computeScrollDimensions(&horizontalOverflow, &verticalOverflow);
 
-    if (m_object->style()->overflowX() != OMARQUEE) {
+    if (!m_suspendScrollClamp && m_object->style()->overflowX() != OMARQUEE) {
         // Layout may cause us to be in an invalid scroll position.  In this case we need
         // to pull our scroll offsets back to the max (or push them up to the min).
         int newX = max(0, min(scrollXOffset(), scrollWidth() - m_object->clientWidth()));

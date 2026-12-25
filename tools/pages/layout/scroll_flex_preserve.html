@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>flex scroll position preserve</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  #box { position: absolute; left: 0; top: 0; width: 300px; height: 200px;
+         display: flex; flex-direction: column; }
+  #vp { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0;
+        width: 100%; overflow: auto; padding: 0 4px 8px; box-sizing: border-box; }
+  .sp { pointer-events: none; }
+  #content { height: 1000px; background: #eee; }
+</style>
+</head>
+<body>
+<div id="box">
+  <div id="vp">
+    <div id="top" class="sp" style="height:0px"></div>
+    <div id="content"></div>
+    <div id="bottom" class="sp" style="height:1000px"></div>
+  </div>
+</div>
+<script>
+(function () {
+  var out = [];
+  try {
+    var vp = document.getElementById('vp');
+    var content = document.getElementById('content');
+    var bottom = document.getElementById('bottom');
+    var events = 0;
+    vp.addEventListener('scroll', function () { events++; });
+
+    // Start scrolled to 600 inside a 2000px-tall content area (viewport 200px).
+    vp.scrollTop = 600;
+    var startTop = vp.scrollTop;
+    events = 0;
+
+    // Growing content while a flex:1 1 auto scroller is scrolled must keep the
+    // offset and must not dispatch a transient scroll event from flex measure.
+    content.style.height = '1400px';
+    var growTop = vp.scrollTop;
+    var growEvents = events;
+    out.push('grow:top=' + growTop + ',events=' + growEvents);
+
+    // Shrinking content while the old offset is still in range keeps it too.
+    events = 0;
+    content.style.height = '200px';
+    var shrinkTop = vp.scrollTop;
+    var shrinkEvents = events;
+    out.push('shrink:top=' + shrinkTop + ',events=' + shrinkEvents);
+
+    // When the new range is smaller, clamp once to the new max and emit one
+    // scroll event for the actual position change.
+    events = 0;
+    content.style.height = '500px';
+    var midTop = vp.scrollTop;
+    var midEvents = events;
+    bottom.style.height = '0px';
+    var clampTop = vp.scrollTop;
+    var clampEvents = events;
+    var clampMax = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    out.push('clamp:top=' + clampTop + ',max=' + clampMax + ',events=' + clampEvents);
+    out.push('mid:top=' + midTop + ',events=' + midEvents);
+    out.push('start:top=' + startTop + ',ch=' + vp.clientHeight);
+  } catch (err) {
+    out.push('error=' + String(err && err.message ? err.message : err));
+  }
+  window.__scrollFlexResult = out.join('\n');
+  window.__done = true;
+})();
+</script>
+</body>
+</html>

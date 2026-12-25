@@ -274,6 +274,22 @@ public:
     void paintOverflowControls(GraphicsContext*, int tx, int ty, const IntRect& damageRect);
 
     void updateScrollInfoAfterLayout();
+    /* Flex layout measures auto-basis items at their natural main size before
+     * laying them out at the final flexed size. That provisional size can make
+     * a scroll container's max offset collapse and clamp its scroll position
+     * (and fire a transient scroll event). Suspend only that clamp while the
+     * provisional layout runs, then reconcile once the final size is known. */
+    void setScrollClampSuspended(bool suspend) {
+        m_suspendScrollClamp = suspend;
+        if (suspend)
+            m_scrollClampDeferred = true;
+    }
+    void flushDeferredScrollClamp() {
+        if (!m_scrollClampDeferred)
+            return;
+        m_scrollClampDeferred = false;
+        updateScrollInfoAfterLayout();
+    }
 
     bool scroll(ScrollDirection, ScrollGranularity, float multiplier = 1.0f);
     void autoscroll();
@@ -443,6 +459,8 @@ protected:
     ClipRects* m_clipRects;      // Cached clip rects used when painting and hit testing.
 
     bool m_scrollDimensionsDirty : 1;
+    bool m_suspendScrollClamp : 1;
+    bool m_scrollClampDeferred : 1;
     bool m_zOrderListsDirty : 1;
     bool m_overflowListDirty: 1;
     bool m_isOverflowOnly: 1;

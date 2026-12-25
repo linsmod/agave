@@ -9,13 +9,13 @@
   "files": [
     {
       "path": "composite/asset-grid.js",
-      "sha256": "98586ad43f68548e452facf4f54642544790190a14557f6a262a204008c894e2",
-      "bytes": 19640
+      "sha256": "7c519615d046b0b22e7b1f4b1516ea05b4b025534b866186990bb17c3939f1ac",
+      "bytes": 19250
     },
     {
       "path": "composite/list-view.js",
-      "sha256": "d284b528b116358d26e432b8ce0651355ca7a1f1797d514a02f922c2d36f19fb",
-      "bytes": 19211
+      "sha256": "1bee279d5879a3518cc8c464446115c91a5587526d033025298b2d45d2f8070c",
+      "bytes": 18821
     },
     {
       "path": "composite/property-grid.js",
