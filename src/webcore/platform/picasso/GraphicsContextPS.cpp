@@ -872,6 +872,19 @@ void GraphicsContext::strokePath(const Path& path)
 	ps_stroke(m_data->context);
 }
 
+void GraphicsContext::strokePath(const Path& path, const CanvasGradient* gradient)
+{
+    if (paintingDisabled())
+        return;
+    if (!gradient) {
+        strokePath(path);
+        return;
+    }
+    ps_set_path(m_data->context, path.platformPath());
+    ps_set_source_gradient(m_data->context, gradient->getGradient());
+    ps_stroke(m_data->context);
+}
+
 void GraphicsContext::fillPath (const Path& path)
 {
     if (paintingDisabled())

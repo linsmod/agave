@@ -768,8 +768,7 @@ void CanvasRenderingContext2D::fill()
 
     c->save();
     if (state().m_fillStyle->gradient()) {
-        //FIXME: need gradient brush for fill
-        c->fillPath(state().m_path);
+        c->fillPath(state().m_path, state().m_fillStyle->gradient());
     } else {
         if (state().m_fillStyle->pattern())
             applyFillPattern();
@@ -789,8 +788,7 @@ void CanvasRenderingContext2D::stroke()
     willDraw(state().m_path.boundingRect());
     c->save();
     if (state().m_strokeStyle->gradient()) {
-        //FIXME: need gradient brush for stroke
-        c->strokePath(state().m_path);
+        c->strokePath(state().m_path, state().m_strokeStyle->gradient());
     } else {
         if (state().m_strokeStyle->pattern())
             applyStrokePattern();

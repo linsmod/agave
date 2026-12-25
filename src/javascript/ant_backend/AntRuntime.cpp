@@ -16920,11 +16920,6 @@ static int canvasReturnString(AntbEngine* engine, AntbValue* out, const char* te
     return 1;
 }
 
-static int canvasNoop(AntbEngine*, AntbValue*, AntbValue**, int, AntbValue*, void*)
-{
-    return 1;
-}
-
 static std::string canvasObjectString(AntbEngine* engine, AntbValue* obj, const char* key)
 {
     AntbValue* prop = obj ? antb_get_prop(engine, obj, key) : NULL;
@@ -16940,7 +16935,7 @@ static double canvasObjectNumber(AntbEngine* engine, AntbValue* obj, const char*
 }
 
 static bool canvasGradientFromObject(AntbEngine* engine, WebCore::CanvasRenderingContext2D* ctx,
-                                     AntbValue* value, PassRefPtr<WebCore::CanvasGradient>* out)
+                                     AntbValue* value, RefPtr<WebCore::CanvasGradient>* out)
 {
     std::string kind = canvasObjectString(engine, value, "__agaveGradient");
 
@@ -17082,20 +17077,6 @@ static int canvasNewGradient(AntbEngine* engine, AntbValue* out, bool radial,
     return 1;
 }
 
-/* Shared body used for both gradient flavours: callers only ever call
- * addColorStop on the result, so the placeholder carries that method. */
-static int canvasReturnGradient(AntbEngine* engine, AntbValue* out)
-{
-    AntbValue* obj = antb_make_object(engine);
-
-    if (!obj)
-        return 1;
-
-    antb_define_method(engine, obj, "addColorStop", canvasNoop, NULL);
-    antb_value_assign(out, obj);
-    antb_value_release(obj);
-    return 1;
-}
 
 static int canvasReturnImageData(AntbEngine* engine, AntbValue* out, int w, int h)
 {
@@ -17239,10 +17220,10 @@ static int canvasCtxMethod(AntbEngine* engine, AntbValue* self, AntbValue** args
         }
         break;
     case CV_CREATE_LINEAR:
-        canvasReturnGradient(engine, out);
+        canvasNewGradient(engine, out, false, args, argc);
         break;
     case CV_CREATE_RADIAL:
-        canvasReturnGradient(engine, out);
+        canvasNewGradient(engine, out, true, args, argc);
         break;
     case CV_MEASURE_TEXT:
         {
@@ -17404,16 +17385,17 @@ static int canvasCtxSetter(AntbEngine* engine, AntbValue* self, const char* name
 {
     WebCore::CanvasRenderingContext2D* ctx = canvasCtxOf(self);
 
-    (void)engine;
-
     if (!ctx || !name || !value)
         return 0;
 
     if (!strcmp(name, "fillStyle") || !strcmp(name, "strokeStyle")) {
         RefPtr<WebCore::CanvasStyle> style;
+        RefPtr<WebCore::CanvasGradient> gradient;
 
         if (antb_is_number(value))
             style = new WebCore::CanvasStyle((float)antb_to_number(value));
+        else if (canvasGradientFromObject(engine, ctx, const_cast<AntbValue*>(value), &gradient))
+            style = new WebCore::CanvasStyle(gradient.release());
         else
             style = new WebCore::CanvasStyle(WebCore::String::fromUTF8(canvasValueString(value).c_str()));
 

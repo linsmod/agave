@@ -188,6 +188,7 @@ namespace WebCore {
         void clip(const Path&);
         void clipOut(const Path&);
         void strokePath (const Path&);
+        void strokePath (const Path&, const CanvasGradient*);
         void fillPath (const Path&);
         void fillPath (const Path&, const CanvasGradient*);
 
