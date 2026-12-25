@@ -92,6 +92,7 @@ $suites = @(
     'run_image_tests',
     'run_layout_tests',
     'run_hidpi_tests',
+    'run_canvas_field_tests',
     'run_selection_tests',
     'run_media_tests'
 )

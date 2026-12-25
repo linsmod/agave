@@ -346,6 +346,7 @@ console.log('realm=' + i.realm.toString(16) + ' doc=' + i.document.toString(16) 
 | Realm 绑定 | `AGB_REALM_CHECK=1` | 写入类 API（`document.title`/`document.write`/`location`/`history.pushState` 等）的 self 文档与当前 binding 不一致时打一行 `[evt] realm-mismatch <api> self=<url> current=<url>`（每个 api 一次）。正常应为 0；`run_realm_tests.ps1` 已强制开启并把它当作失败 |
 | 脚本编码 | `AGB_SCRIPT_CHARSET=1` | 每个脚本打印 `[script-charset] <编码> doc=<文档编码>`（排查乱码/重复日志） |
 | 绘制诊断 | `AGB_PAINT_FULL=1` | 每帧整屏重绘（忽略脏矩形）；用来区分"失效/裁剪错"和"布局错"（见 §4） |
+| 画布填充 | `AGB_CANVAS_FIELD=tile16` | Opt-in 画布场函数渐进填充：每帧首个大 `fillRect`（>600×400）按 16×16 瓷砖场更新未选中像素保留旧值；兼容别名 `CANVAS_CPU_FIELD`。见 [ref-canvas-field.md](ref-canvas-field.md) |
 | 页面 | `AGB_TITLE_DEBUG=1` / `AGB_SCRIPT_DEBUG=1` | `document.title` 轮询 / tokenizer 脚本加载 |
 | CSS/布局 | `AGB_CSS_DEBUG=1` / `AGB_LAYOUT_DEBUG=1` / `AGB_BG_DEBUG=1` | 未实现 CSS 属性日志 / 布局 / 背景层 |
 | flex | `AGB_FLEX_DEBUG=1` | 每个 `RenderFlexibleBox` 的 `[flex] lines`（inner/wrap/行数）、每子项 `base/min/max/final/extra`，以及 `block-end` 的 `w=/over=`（两者不一致 = 子项被当普通块重排过，R81） |

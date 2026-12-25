@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- Canvas 2D tile16 field-mask fixture (docs/ref-canvas-field.md).
+     Frame 0 fills the 640x480 canvas red in full (the first appearance is the
+     complete base layer). Each following animation frame fills the same rect
+     blue, which becomes the progressive field update. The #N hash sets how
+     many masked blue frames to run, then the page stops so --shot can inspect
+     the deterministic intermediate pattern. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas field tile16</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  #cnv { position: absolute; left: 0; top: 0; width: 640px; height: 480px; }
+</style>
+</head>
+<body>
+<canvas id="cnv" width="640" height="480"></canvas>
+<script>
+  (function () {
+    var steps = parseInt((location.hash || '#1').slice(1), 10);
+    if (!(steps >= 1)) steps = 1;
+    var canvas = document.getElementById('cnv');
+    var ctx = canvas.getContext('2d');
+    var frame = 0;
+
+    function draw() {
+      if (frame === 0) {
+        ctx.fillStyle = '#ff0000';
+        ctx.fillRect(0, 0, 640, 480);
+      } else if (frame <= steps) {
+        ctx.fillStyle = '#0000ff';
+        ctx.fillRect(0, 0, 640, 480);
+      } else {
+        return;
+      }
+      frame++;
+      requestAnimationFrame(draw);
+    }
+    requestAnimationFrame(draw);
+  })();
+</script>
+</body>
+</html>

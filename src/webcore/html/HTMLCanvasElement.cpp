@@ -263,6 +263,15 @@ GraphicsContext* HTMLCanvasElement::drawingContext() const
 }
 
 #if 1
+IntSize HTMLCanvasElement::backingSize() const
+{
+    if (!m_data)
+        return m_size;
+    ps_size sz = {0, 0};
+    ps_canvas_get_size(m_data, &sz);
+    return IntSize(static_cast<int>(sz.w), static_cast<int>(sz.h));
+}
+
 ps_canvas* HTMLCanvasElement::createPlatformImage() const
 {
     if (!m_data)

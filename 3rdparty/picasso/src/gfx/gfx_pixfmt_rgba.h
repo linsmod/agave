@@ -9,6 +9,7 @@
 
 #include "common.h"
 #include "gfx_rendering_buffer.h"
+#include "gfx_field_mask.h"
 
 namespace gfx {
 
@@ -1431,6 +1432,9 @@ public:
 
     void blend_pixel(int x, int y, const color_type& c, uint8_t cover)
     {
+        if (field_mask_active() && field_mask_skip(x, y)) {
+            return;
+        }
         blender_type::blend_pix(m_blend_op,
                                 (value_type*)m_buffer->row_ptr(x, y, 1) + (x << 2),
                                 c.r, c.g, c.b, (value_type)alpha_mul(c.a, m_alpha_factor), cover);
@@ -1470,6 +1474,17 @@ public:
         value_type* p = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
 
+        if (field_mask_active()) {
+            FieldMaskSnapshot fm = field_mask_snapshot();
+            value_type* base = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
+            for (unsigned int i = 0; i < len; ++i) {
+                if (!field_mask_skip(fm, x + (int)i, y)) {
+                    blender_type::blend_pix(m_blend_op, base + (i << 2), c.r, c.g, c.b, alpha, cover);
+                }
+            }
+            return;
+        }
+
         if ((m_blend_op == comp_op_src_over) && (alpha == base_mask) && (cover == 255)) {
             // optimization.
             pixel_type v;
@@ -1493,10 +1508,15 @@ public:
     void blend_vline(int x, int y, unsigned int len, const color_type& c, uint8_t cover)
     {
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
+        FieldMaskSnapshot fm = field_mask_snapshot();
+        bool masked = fm.func != 0;
         do {
-            blender_type::blend_pix(m_blend_op,
-                                    (value_type*)m_buffer->row_ptr(x, y++, 1) + (x << 2),
-                                    c.r, c.g, c.b, alpha, cover);
+            if (!masked || !field_mask_skip(fm, x, y)) {
+                blender_type::blend_pix(m_blend_op,
+                                        (value_type*)m_buffer->row_ptr(x, y, 1) + (x << 2),
+                                        c.r, c.g, c.b, alpha, cover);
+            }
+            ++y;
         } while (--len);
     }
 
@@ -1504,6 +1524,16 @@ public:
     {
         value_type* p = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
+        if (field_mask_active()) {
+            FieldMaskSnapshot fm = field_mask_snapshot();
+            value_type* base = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
+            for (unsigned int i = 0; i < len; ++i) {
+                if (!field_mask_skip(fm, x + (int)i, y)) {
+                    blender_type::blend_pix(m_blend_op, base + (i << 2), c.r, c.g, c.b, alpha, covers[i]);
+                }
+            }
+            return;
+        }
         do {
             blender_type::blend_pix(m_blend_op,
                                     p, c.r, c.g, c.b, alpha, *covers++);
@@ -1514,10 +1544,16 @@ public:
     void blend_solid_vspan(int x, int y, unsigned int len, const color_type& c, const uint8_t* covers)
     {
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
+        FieldMaskSnapshot fm = field_mask_snapshot();
+        bool masked = fm.func != 0;
         do {
-            blender_type::blend_pix(m_blend_op,
-                                    (value_type*)m_buffer->row_ptr(x, y++, 1) + (x << 2),
-                                    c.r, c.g, c.b, alpha, *covers++);
+            if (!masked || !field_mask_skip(fm, x, y)) {
+                blender_type::blend_pix(m_blend_op,
+                                        (value_type*)m_buffer->row_ptr(x, y, 1) + (x << 2),
+                                        c.r, c.g, c.b, alpha, *covers);
+            }
+            ++covers;
+            ++y;
         } while (--len);
     }
 
@@ -1550,6 +1586,20 @@ public:
                            const color_type* colors, const uint8_t* covers, uint8_t cover)
     {
         value_type* p = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
+        if (field_mask_active()) {
+            FieldMaskSnapshot fm = field_mask_snapshot();
+            value_type* base = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
+            for (unsigned int i = 0; i < len; ++i) {
+                if (!field_mask_skip(fm, x + (int)i, y)) {
+                    const color_type* c = colors + i;
+                    blender_type::blend_pix(m_blend_op, base + (i << 2),
+                                            c->r, c->g, c->b,
+                                            (value_type)alpha_mul(c->a, m_alpha_factor),
+                                            covers ? covers[i] : cover);
+                }
+            }
+            return;
+        }
         do {
             blender_type::blend_pix(m_blend_op, p,
                                     colors->r,
@@ -1565,15 +1615,21 @@ public:
     void blend_color_vspan(int x, int y, unsigned int len,
                            const color_type* colors, const uint8_t* covers, uint8_t cover)
     {
+        FieldMaskSnapshot fm = field_mask_snapshot();
+        bool masked = fm.func != 0;
         do {
-            blender_type::blend_pix(m_blend_op,
-                                    (value_type*)m_buffer->row_ptr(x, y++, 1) + (x << 2),
-                                    colors->r,
-                                    colors->g,
-                                    colors->b,
-                                    (value_type)alpha_mul(colors->a, m_alpha_factor),
-                                    covers ? *covers++ : cover);
+            if (!masked || !field_mask_skip(fm, x, y)) {
+                blender_type::blend_pix(m_blend_op,
+                                        (value_type*)m_buffer->row_ptr(x, y, 1) + (x << 2),
+                                        colors->r,
+                                        colors->g,
+                                        colors->b,
+                                        (value_type)alpha_mul(colors->a, m_alpha_factor),
+                                        covers ? *covers : cover);
+            }
+            if (covers) ++covers;
             ++colors;
+            ++y;
         } while (--len);
     }
 

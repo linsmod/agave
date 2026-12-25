@@ -61,6 +61,7 @@ public:
     virtual RenderObject* createRenderer(RenderArena*, RenderStyle*);
 
     IntSize size() const { return m_size; }
+    IntSize backingSize() const;
     void willDraw(const FloatRect&);
 
     void paint(GraphicsContext*, const IntRect&);

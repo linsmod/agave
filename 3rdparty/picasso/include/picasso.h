@@ -1637,6 +1637,34 @@ typedef enum _ps_filter {
 PEXPORT ps_filter PICAPI ps_set_filter(ps_context* ctx, ps_filter filter);
 
 /**
+ * \brief Scalar field mask for canvas-cpp's CPU backend.
+ *
+ * A field function returns a scalar f(x, y, t). A pixel is drawn only when
+ * f(x, y, t) > threshold. There is no fixed phase/K cycle: the field decides
+ * which pixels are drawn, and the same pixel may be selected on any number of
+ * consecutive frames. A spatially constant (flat) field is rejected with a
+ * warning because it degenerates to an all-or-nothing fill.
+ */
+typedef float (PICAPI *ps_field_func)(int x, int y, double t, void* user);
+
+typedef struct _ps_field_mask {
+    ps_field_func func;  /**< scalar field f(x, y, t); NULL clears the mask */
+    void* user;          /**< opaque pointer passed to func */
+    double t;            /**< current field time / frame value */
+    float threshold;     /**< draw pixel iff func(x, y, t) > threshold */
+    int width;           /**< canvas/sample width for flat-field check; 0 uses default */
+    int height;          /**< canvas/sample height for flat-field check; 0 uses default */
+} ps_field_mask;
+
+/**
+ * \brief Install or clear the scalar field mask.
+ *
+ * Pass NULL or a descriptor with func == NULL to clear the mask. The mask
+ * applies to subsequent drawing until changed or cleared.
+ */
+PEXPORT void PICAPI ps_set_field_mask(const ps_field_mask* mask);
+
+/**
  * \brief Fill rules for graphics.
  */
 typedef enum _ps_fill_rule {

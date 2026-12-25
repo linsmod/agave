@@ -17,7 +17,7 @@
 ### 全部跑一遍
 
 ```powershell
-pwsh -File tools/run_all_tests.ps1                          # 25 个离线套件，默认全并行 ≈30 s，退出码 0 = 全绿
+pwsh -File tools/run_all_tests.ps1                          # 27 个离线套件，默认全并行 ≈30 s，退出码 0 = 全绿
 pwsh -File tools/run_all_tests.ps1 -Sequential              # 套件一个一个跑（≈2 min，调试输出用）
 pwsh -File tools/run_all_tests.ps1 -Parallel 8              # 套件间并发度（1..32，缺省=逻辑核数）
 pwsh -File tools/run_all_tests.ps1 -Only process            # 名字含 process 的
@@ -26,7 +26,7 @@ pwsh -File tools/run_all_tests.ps1 -IncludeNetwork -IncludeReal   # 加上真站
 pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件的 stdout/stderr
 ```
 
-默认**全并行**（`-Parallel` 缺省 = 本机逻辑核数，上限 16）：25 个套件同时起，每个套件是独立的
+默认**全并行**（`-Parallel` 缺省 = 本机逻辑核数，上限 16）：27 个套件同时起，每个套件是独立的
 
 > ⚠ **16 路并发下的时序抖动**（2026-11-10 实测）：`run_window_tests`（process 命名 target）、
 > `run_process_backend_tests`（early-eval-after-load-html）、`run_hidden_view_tests`、`run_image_tests` 偶尔各失败 1 条，
@@ -65,7 +65,7 @@ pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件
 套件内的 HTTP/py 服务默认绑随机空闲端口（`-Port` 仍可指定），并发的批跑不再抢 8971/8973/8991…。
 
 > ✅ **2026-11-10**：旧的四个“串行套件”冲突已经全部用隔离消掉，默认整批从 ~250 s 降到
-> **~23–28 s**（26 套件，16 核本机，3 次连跑 23.2/25.9/27.8 s）。`-Sequential` 仍保留（套件一个
+> **~23–28 s**（27 套件，16 核本机，3 次连跑 23.2/25.9/27.8 s）。`-Sequential` 仍保留（套件一个
 > 一个跑，便于看单套件输出），`-Parallel 1` 只影响套件间并发。
 
 **软基线**（2026-11-10 实测，16 核本机；**不是断言**；下表是**单个套件单独跑**的墙钟，
@@ -85,8 +85,9 @@ pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件
 | `run_form_control_tests` | 2 s | `run_binding_semantics_tests` | 3 s |
 | `run_selection_tests` | 8 s | `run_webp_tests` | 2 s |
 | `run_shadow_tests` | 2 s | `run_hidpi_tests` | 3 s |
+| `run_canvas_field_tests` | 3 s | | |
 | `run_singleton_tests` | 2 s | | |
-| **26 套件整批（默认并行）** | **~25 s** | **`-Sequential`（套件逐个）** | **~2 min** |
+| **27 套件整批（默认并行）** | **~25 s** | **`-Sequential`（套件逐个）** | **~2 min** |
 
 规则（软基线，靠人/Agent 判断，不做程序化对比）：集中跑时除了看 PASS，还看每套件秒数——
 **单套件比基线慢 30 s 以上、或整批慢于 ~45 s 就在对话里提示**（AGENTS rule 9），顺带查一下是
@@ -129,6 +130,7 @@ pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件
 | `run_sticky_tests.ps1` | `position:sticky`：视口/内层滚动容器/containing block 边界、命中跟随（R82），几何 + 像素 | 无（期望值来自 Chrome） | `STICKY=PASS` |
 | `run_form_control_tests.ps1` | **解析期 attach 的布局安全**（R198）：`tools/pages/form/slider_attach_parse.html` 是 MiniShell settings 的 Display 形状（`<style>` 的 `.row{display:flex}` + 多个 section + flex 行里的 `<input type=range>`）——页面样式在首布局前还没进 selector，旧代码从 `RenderSlider::updateFromElement()` 强制布局，会让首布局 detach/re-attach 整棵子树、在已释放的 renderer 上继续跑（修前 4/4 `0xC0000005`）。断言：加载不崩、滑块布局 220x19、`value=99 max=10` 布局后钳成 `10`、运行期 `value=100` 保留、脚本创建的滑块同样布局并钳值 | 无（`tools/pages/form/slider_attach_parse.html`） | `FORM CONTROLS=PASS`；单探针约 2 s |
 | `run_hidpi_tests.ps1` | **显示 DPI**（`design-hidpi.md`，R194）：`--device-scale 150` 下 `window.devicePixelRatio`=1.5、`innerWidth` 734（1100/1.5）、CSS 矩形仍是 100x100（DOM 报 CSS px）、`-webkit-min-device-pixel-ratio` 的**样式表规则**与 `matchMedia` 一致；`--zoom 200 --device-scale 150` 时两者相乘（dpr 3、dpr>=2 规则生效），证明缩放与 DPI 互不覆盖；`--shot` 断言同一张图里 100 CSS px 的方块占 **150 设备像素**、CSS `left:200px` 从设备 300 开始（是按 DPI 布局而不是整数倍拉伸）；`--shot-rect 200,0,120,60` 产出 180x90 裁图（CSS→设备换算含 dpr）；多一个 `--backend process` 用例证明命令跨控件/渲染进程边界 | 无（`tools/pages/hidpi/hidpi_probe.html`） | `ALL HIDPI CHECKS PASSED`；6 例并行约 3 s |
+| `run_canvas_field_tests.ps1` | Canvas2D tile16 场函数渐进填充（`ref-canvas-field.md`）：`AGB_CANVAS_FIELD=tile16` 下 640x480 画布首帧红底、后续蓝底逐帧遮罩，验证帧 1 rank 0..3 / 帧 2 rank 4..7 / 帧 4 全亮、奇数瓷砖旋转 90°、未设开关时立即全蓝（4 个 `--shot` 像素断言） | 无（`tools/pages/canvas_field/canvas_field_probe.html`） | `all canvas field checks passed`；4 例并行约 3 s |
 | `run_image_tests.ps1` | 图片解码（R136–R140）：切片解码与一次性解码**逐字节同像素**（JPEG + PNG）、**工作线程解出的帧与内联帧逐字节一致**且 paint 里不再解码、大图不再单帧停摆（paint 上限 / rAF gap）、L3 缩放解码的加速比、**拆文档时进行中的解码不崩且队列排空**、**零字节图片资源（204 / `Content-Length: 0` / 截断头）只算坏图不崩、且不会每帧重解**、`AGB_IMG_DECODE_MS=0`/`AGB_IMG_NO_SCALE`/`AGB_IMG_SAMPLE_MAX` 开关有效 | 无（脚本自己用 System.Drawing 生成 4000×3000 JPEG / 3000×2000 PNG 到 `build-zig-native/img_test`；零字节那组自起 `tools/empty_image_server.py`，随机空闲端口） | `IMAGE=PASS` |
 | `run_media_tests.ps1` | 媒体元素 API/几何/传输（play → timeupdate → ended）；有 ffmpeg 走真解码，没有则内部 ticker | 无（ffmpeg 可选） | `MEDIA=PASS` |
 | `run_media_real_tests.ps1` | 真解码回放：`currentTime` 走墙钟、暂停/续播、seek、`ended`、画面与 ffmpeg 同位置解码一致 | ffmpeg（缺失则跳过像素项）、网络（远程样片；`-SkipRemote` 可关） | `MEDIA-REAL=PASS (n skipped)` |

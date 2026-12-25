@@ -43,7 +43,7 @@
 | [dev-onboarding.md](dev-onboarding.md) | 代码在哪、**我要改 X 去哪**、症状→先查哪 | 第一次改代码，或换子系统 |
 | [dev-build-and-run.md](dev-build-and-run.md) | 工具链、构建路径、改什么重编什么、产物拓扑、环境坑 | 编不动 / 跑不起来 |
 | [dev-debugging.md](dev-debugging.md) | 无头探针、日志、环境变量全表、cdb、噪音对照、A/B、Chrome 对拍 | 页面不对、崩了、卡住、想查 Chrome 怎么算 |
-| [dev-tests.md](dev-tests.md) | **测试清单**：25 个 `run_*.ps1` 套件的覆盖/依赖/判据、改动→该跑哪些、加回归页的写法、fixture 在哪 | 改完代码要验证 / 想知道有没有现成测试 |
+| [dev-tests.md](dev-tests.md) | **测试清单**：27 个 `run_*.ps1` 套件的覆盖/依赖/判据、改动→该跑哪些、加回归页的写法、fixture 在哪 | 改完代码要验证 / 想知道有没有现成测试 |
 | [dev-conventions.md](dev-conventions.md) | 提交信息、回归页、文档更新、代码风格 | 提交前 |
 | [hist-lessons.md](hist-lessons.md) | R 系列经验库：现象 → 根因 → 修法 → 验证 | 遇到眼熟的 bug、想推翻旧结论 |
 | [plan-roadmap.md](plan-roadmap.md) | 待办与验收标准（P0/P1/P2） | 想知道"接下来做什么" |
@@ -52,6 +52,7 @@
 | [ref-virtpass-browser.md](ref-virtpass-browser.md) | **virtpass_browser v1**（跨仓库接口规格，交付 RVVM 侧）：两跳拓扑、共享控制块、ecall 表、中断/帧搬运、RVVM 侧待实现清单、验收 | 做 S3 B3（RVVM 渲染后端）/ 与 RVVM 侧对接 |
 | [ref-ant-engine.md](ref-ant-engine.md) | ant/桥接**哪份是真的**、改引擎链路、ant 的反直觉 | 碰到 JS 引擎、桥接、worker、wasm |
 | [ref-code-index.md](ref-code-index.md) | 函数/机制锚点索引 | 知道机制名、要找函数 |
+| [ref-canvas-field.md](ref-canvas-field.md) | Canvas2D tile16 场函数渐进填充：开关、行为、代码锚点、限制、回归 | 改 Canvas 渐进填充 / 用 `AGB_CANVAS_FIELD` |
 
 ## 常见路径
 

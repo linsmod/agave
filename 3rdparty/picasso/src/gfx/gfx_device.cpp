@@ -7,6 +7,10 @@
 #include "common.h"
 #include "math_type.h"
 #include "color_type.h"
+#include <cmath>
+#include <cstdio>
+#include <algorithm>
+#include "picasso.h"
 
 #include "gfx_device.h"
 #include "gfx_painter.h"
@@ -17,8 +21,93 @@
 #include "gfx_pixfmt_rgba.h"
 #include "gfx_pixfmt_rgb.h"
 #include "gfx_pixfmt_rgb16.h"
+#include "gfx_field_mask.h"
 
 namespace gfx {
+
+PICASSO_THREAD_LOCAL FieldMaskFunc g_field_mask_func = 0;
+PICASSO_THREAD_LOCAL void* g_field_mask_user = 0;
+PICASSO_THREAD_LOCAL double g_field_mask_time = 0.0;
+PICASSO_THREAD_LOCAL float g_field_mask_threshold = 0.0f;
+
+static PICASSO_THREAD_LOCAL bool g_field_flat_warned = false;
+
+// C++98 build: <cmath> std::isfinite is not guaranteed to be exposed.
+static bool field_value_valid(float v)
+{
+    return (v == v) && v > -1e30f && v < 1e30f;
+}
+
+static void clear_field_mask_state(void)
+{
+    g_field_mask_func = 0;
+    g_field_mask_user = 0;
+    g_field_mask_time = 0.0;
+    g_field_mask_threshold = 0.0f;
+}
+
+// A flat (spatially constant) field degenerates to an all-or-nothing fill.
+// Sample a spread of coordinates (including adjacent pixels to catch very
+// high-frequency fields) and reject it with a warning instead of silently
+// turning every frame into a full fill.
+static bool field_mask_is_degenerate(FieldMaskFunc func, double t, void* user, int w, int h)
+{
+    if (w <= 0) w = 1024;
+    if (h <= 0) h = 768;
+    int xs[10] = {
+        0, 1, w / 7 + 3, w / 5, w / 3,
+        w / 2, (2 * w) / 3, (4 * w) / 5, w - 2, w - 1
+    };
+    int ys[8] = {
+        0, 1, h / 5, h / 3, h / 2, (2 * h) / 3, h - 2, h - 1
+    };
+    float first = func(xs[0] < 0 ? 0 : xs[0], ys[0] < 0 ? 0 : ys[0], t, user);
+    if (!field_value_valid(first)) {
+        return true;
+    }
+    float lo = first, hi = first;
+    for (int yi = 0; yi < 8; ++yi) {
+        int y = ys[yi];
+        if (y < 0) y = 0;
+        for (int xi = 0; xi < 10; ++xi) {
+            int x = xs[xi];
+            if (x < 0) x = 0;
+            if (xi == 0 && yi == 0) continue;
+            float v = func(x, y, t, user);
+            if (!field_value_valid(v)) {
+                return true;
+            }
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+    }
+    return (hi - lo) <= 1e-6f;
+}
+
+extern "C" void PICAPI ps_set_field_mask(const ps_field_mask* mask)
+{
+    if (!mask || !mask->func) {
+        clear_field_mask_state();
+        return;
+    }
+
+    FieldMaskFunc func = (FieldMaskFunc)mask->func;
+    if (field_mask_is_degenerate(func, mask->t, mask->user, mask->width, mask->height)) {
+        clear_field_mask_state();
+        if (!g_field_flat_warned) {
+            fprintf(stderr,
+                "[picasso] WARN: field is spatially flat or invalid; "
+                "progressive field mask disabled (would degenerate to a full fill)\n");
+            g_field_flat_warned = true;
+        }
+        return;
+    }
+    g_field_flat_warned = false;
+    g_field_mask_func = func;
+    g_field_mask_user = mask->user;
+    g_field_mask_time = mask->t;
+    g_field_mask_threshold = mask->threshold;
+}
 
 gfx_device* gfx_device::create(void)
 {

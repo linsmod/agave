@@ -181,6 +181,9 @@ for-in 枚举（含原型链），节点的原型 accessor（`style` → `style.
 `CanvasRenderingContext2D::drawImage` 走到 `GraphicsContext::drawImage` 之后没有任何像素落地，
 与 R138 的异步解码无关（关掉 `AGB_IMG_ASYNC` 同样不画；canvas 本来就走内联同步路径）。
 `fillText`/`measureText` 仍缺（见 [plan-roadmap.md](plan-roadmap.md) 的 canvas 项）。
+另有一个**默认关闭**的场函数渐进填充模式：`AGB_CANVAS_FIELD=tile16` 时每帧首个大 `fillRect`
+按 16×16 瓷砖场逐帧更新，未选中像素保留上一帧；底层是 Picasso `ps_set_field_mask`。
+详见 [ref-canvas-field.md](ref-canvas-field.md)，回归 `tools/run_canvas_field_tests.ps1`。
 复测页：`debug/canvas_drawimage.html`（`big_image.jpg` 画进 canvas）。
 
 `Audio` 全局构造器在 `prelude.js` 里：`new Audio(src)` 返回真正的 `<audio>` 元素

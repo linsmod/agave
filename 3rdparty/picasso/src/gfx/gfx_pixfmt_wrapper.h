@@ -11,6 +11,7 @@
 
 #include "gfx_mask_layer.h"
 #include "gfx_image_accessors.h"
+#include "gfx_field_mask.h"
 
 namespace gfx {
 
@@ -174,6 +175,9 @@ public:
     void blend_pixel(int x, int y, const color_type& c, cover_type cover)
     {
         if (m_colorkey && m_colorkey == c) {
+            return;
+        }
+        if (field_mask_active() && field_mask_skip(x, y)) {
             return;
         }
 

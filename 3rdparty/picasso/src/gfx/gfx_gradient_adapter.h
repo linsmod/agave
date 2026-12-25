@@ -140,6 +140,27 @@ public:
 
         m_interpolator->begin(INT_TO_SCALAR(x) + FLT_TO_SCALAR(0.5f),
                               INT_TO_SCALAR(y) + FLT_TO_SCALAR(0.5f), len);
+        if (field_mask_active()) {
+            FieldMaskSnapshot fm = field_mask_snapshot();
+            for (unsigned int i = 0; i < len; ++i) {
+                if (!field_mask_skip(fm, x + (int)i, y)) {
+                    int gx, gy;
+                    m_interpolator->coordinates(&gx, &gy);
+                    int d = m_gradient_function->calculate(gx >> downscale_shift,
+                                                           gy >> downscale_shift, m_d2);
+                    d = ((d - m_d1) * (int)m_color_function->size()) / dd;
+                    if (d < 0) {
+                        d = 0;
+                    }
+                    if (d >= (int)m_color_function->size()) {
+                        d = m_color_function->size() - 1;
+                    }
+                    span[i] = (*m_color_function)[d];
+                }
+                ++(*m_interpolator);
+            }
+            return;
+        }
         do {
             m_interpolator->coordinates(&x, &y);
             int d = m_gradient_function->calculate(x >> downscale_shift,

@@ -217,6 +217,9 @@ namespace WebCore {
 
         HTMLCanvasElement* m_canvas;
         Vector<State, 1> m_stateStack;
+        bool m_fieldStarted;
+        int m_fieldTileFrame;
+        unsigned m_fieldLastDrawFrame;
     };
 
 } // namespace WebCore
