@@ -79,6 +79,10 @@ agave_app.exe [appDir]
 - HTMLParser 对 SVG 外来内容自闭合 `<path/>`/`<rect/>` 不立即闭合、后续兄弟被错误嵌套
   → `insertNode()` 对 SVG 元素识别自闭合 token（`brokenXMLStyle`/`flat`）后不压栈；文档流
   与 `innerHTML` 片段均覆盖于 `webcore_regress.html`。
+- `element.matches(':focus-within')` / `querySelector(':focus-within')` 曾返回 false（只有样式引擎
+  认识该伪类，JS 桥的 `AgbSelector` 未实现）→ `AgbSelector` 增加 `:focus`/`:focus-within`，
+  与 `CSSStyleSelector` 同源判断 focusedNode + frame active；`interaction_regress.js` 断言
+  matches/querySelector/closest 在 focus/blur/refocus 下的结果。
 
 ## 4. 已知剩余差距（按影响排序）
 
@@ -97,9 +101,7 @@ agave_app.exe [appDir]
 - flex 自动外边距只对“内容撑宽”的项正确；若项显式 `width`/`flex-basis` 且有
   `margin-left:auto`，auto margin 计算偏大（可能溢出或异常收缩）。回归页用与
   `.title-actions` 一致的内部固定宽度子元素撑宽。
-- grid item 的 `margin` 被忽略（`gap`/fr/repeat/auto-fill/对齐均正常）。
-- `element.matches(':focus-within')` 返回 false，但 computed style 正确命中
-  `:focus-within`（交互回归只断言 computed style）。
+- Grid item 的 `margin` 被忽略（`gap`/fr/repeat/auto-fill/对齐均正常）。
 
 ## 5. 验收与调试入口
 

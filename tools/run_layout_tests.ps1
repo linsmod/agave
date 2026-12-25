@@ -542,9 +542,12 @@ try {
         'clicks=search:150,15|inner:60,120', 'active=inner',
         'fw-border=rgb(200, 30, 40)', 'fw-bg=rgb(241, 242, 243)',
         'fw-inner=rgb(230, 240, 250)', 'fw-other=rgb(0, 0, 0)',
+        'fw-matches=true,true,true,false,true,false', 'fw-qs=true,true,true,true',
         'blur-active=[]', 'blur-border=rgb(10, 20, 30)', 'blur-bg=rgb(250, 250, 250)',
         'blur-inner=rgba(0, 0, 0, 0)', 'blur-other=rgb(0, 0, 0)',
-        'refocus-border=rgb(200, 30, 40)', 'refocus-bg=rgb(241, 242, 243)')
+        'blur-matches=false,false,false,false,false,false', 'blur-qs=false,true,false,true',
+        'refocus-border=rgb(200, 30, 40)', 'refocus-bg=rgb(241, 242, 243)',
+        'refocus-matches=true,true,true,false,true,false', 'refocus-qs=true,true,true,true')
 
     # 7aa887a: hover cursor styles through real WM_MOUSEMOVE + WM_SETCURSOR.
     $cur = $res['cursor_styles']

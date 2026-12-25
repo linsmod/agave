@@ -12,7 +12,7 @@
  * type/universal/id/class/attribute selectors with all six operators
  * (= ~= |= ^= $= *=), and the common pseudo-classes (first/last/only-child,
  * nth-child(an+b|odd|even), first/last-of-type, empty, root, checked,
- * disabled, enabled, not(simple)).
+ * disabled, enabled, focus, focus-within, not(simple)).
  *
  * Matching is allocation free on the hot path: tag/id/class/attribute names are
  * interned once at parse time (AtomicString) and compared with operator==, and
@@ -31,6 +31,8 @@
 
 #include "Element.h"
 #include "Node.h"
+#include "Document.h"
+#include "Frame.h"
 #include "HTMLInputElement.h"
 #include "HTMLOptionElement.h"
 #include "HTMLNames.h"
@@ -73,6 +75,8 @@ enum PseudoKind {
     PS_CHECKED,
     PS_DISABLED,
     PS_ENABLED,
+    PS_FOCUS,
+    PS_FOCUS_WITHIN,
     PS_NOT
 };
 
@@ -171,6 +175,8 @@ static inline int pseudoFromName(const std::string& name)
     if (name == "checked")       return PS_CHECKED;
     if (name == "disabled")      return PS_DISABLED;
     if (name == "enabled")       return PS_ENABLED;
+    if (name == "focus")         return PS_FOCUS;
+    if (name == "focus-within")  return PS_FOCUS_WITHIN;
     if (name == "not")           return PS_NOT;
     return PS_UNKNOWN;
 }
@@ -687,6 +693,19 @@ static inline bool matchPseudo(const Cond& cond, WebCore::Element* element)
         return element->isControl() && !element->isEnabled();
     case PS_ENABLED:
         return element->isControl() && element->isEnabled();
+    case PS_FOCUS: {
+        WebCore::Document* doc = element->document();
+        WebCore::Frame* frame = doc ? doc->frame() : 0;
+        return doc && doc->focusedNode() == element && frame && frame->isActive();
+    }
+    case PS_FOCUS_WITHIN: {
+        WebCore::Document* doc = element->document();
+        WebCore::Frame* frame = doc ? doc->frame() : 0;
+        WebCore::Node* focused = doc ? doc->focusedNode() : 0;
+        if (!frame || !frame->isActive() || !focused)
+            return false;
+        return focused == element || focused->isDescendantOf(element);
+    }
     case PS_NOT:
         return !matchCompound(cond.notConds, element);
     default:

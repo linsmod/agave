@@ -22,13 +22,26 @@ out.push('fw-border=' + cs(field, 'border-top-color'));
 out.push('fw-bg=' + cs(field, 'background-color'));
 out.push('fw-inner=' + cs(innerWrap, 'background-color'));
 out.push('fw-other=' + cs(other, 'border-top-color'));
+function matchState(prefix) {
+  out.push(prefix + '-matches=' + field.matches(':focus-within') + ',' +
+           innerWrap.matches(':focus-within') + ',' + inner.matches(':focus-within') + ',' +
+           other.matches(':focus-within') + ',' + inner.matches(':focus') + ',' +
+           field.matches(':focus'));
+  out.push(prefix + '-qs=' + (document.querySelector('#field:focus-within') === field) + ',' +
+           (document.querySelector('#other:focus-within') === null) + ',' +
+           (inner.closest('#field:focus-within') === field) + ',' +
+           (inner.closest('#other:focus-within') === null));
+}
+matchState('fw');
 inner.blur();
 out.push('blur-active=[' + document.activeElement.id + ']');
 out.push('blur-border=' + cs(field, 'border-top-color'));
 out.push('blur-bg=' + cs(field, 'background-color'));
 out.push('blur-inner=' + cs(innerWrap, 'background-color'));
 out.push('blur-other=' + cs(other, 'border-top-color'));
+matchState('blur');
 inner.focus();
 out.push('refocus-border=' + cs(field, 'border-top-color'));
 out.push('refocus-bg=' + cs(field, 'background-color'));
+matchState('refocus');
 probeExit(out.join('\n'));
