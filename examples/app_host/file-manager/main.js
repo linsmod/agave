@@ -46,6 +46,7 @@ function mapError(err) {
   if (code === 'EACCES' || code === 'EPERM') return fail('PERMISSION', '没有访问权限');
   if (code === 'EEXIST') return fail('CONFLICT', '目标已存在');
   if (code === 'ENOTEMPTY') return fail('CONFLICT', '目录不是空的');
+  if (code === 'ENOTDIR') return fail('NOT_A_FOLDER', '目标不是文件夹');
   if (code === 'EBUSY') return fail('BUSY', '文件正被其他程序占用');
   return fail('IO_ERROR', (err && err.message) || String(err));
 }
@@ -131,6 +132,28 @@ function resolveDir(rel) {
   return res;
 }
 
+/* 异步直读路径：readdir/lstat/realpath 走宿主 libuv 异步 fs，不阻塞 App Realm。 */
+async function resolveExistingAsync(rel) {
+  var norm = normRel(rel);
+  if (norm == null) return fail('BAD_PATH', '非法路径');
+  var abs = absForNorm(norm);
+  var real;
+  try {
+    real = await fs.promises.realpath(abs);
+  } catch (err) {
+    return mapError(err);
+  }
+  if (!isInside(rootAbs, real)) return fail('FORBIDDEN', '路径超出根目录');
+  return { ok: true, norm: norm, abs: real };
+}
+
+async function resolveDirAsync(rel) {
+  var res = await resolveExistingAsync(rel);
+  if (!res.ok) return res;
+  // 不再单独 lstat 判断目录：readdir 遇到文件会返回 ENOTDIR，由 mapError 统一映射。
+  return res;
+}
+
 function mtimeOf(st) {
   if (st && typeof st.mtimeMs === 'number') return Math.round(st.mtimeMs);
   if (st && st.mtime && typeof st.mtime.getTime === 'function') return st.mtime.getTime();
@@ -153,31 +176,36 @@ function relOf(parentNorm, name) {
   return parentNorm ? parentNorm + '/' + name : name;
 }
 
-function listEntries(normDir, absDir) {
-  var list = fs.readdirSync(absDir, { withFileTypes: true });
-  var out = [];
+async function listEntries(normDir, absDir) {
+  var list = await fs.promises.readdir(absDir, { withFileTypes: true });
+  var jobs = [];
   for (var i = 0; i < list.length; i++) {
-    var d = list[i];
-    var name = d && d.name != null ? String(d.name) : '';
-    if (!name) continue;
-    var childAbs = path.join(absDir, name);
-    var st;
-    try {
-      st = fs.lstatSync(childAbs);
-    } catch (err) {
-      continue;
-    }
-    if (st.isSymbolicLink && st.isSymbolicLink()) continue;
-    var isDir = st.isDirectory();
-    var isFile = st.isFile();
-    if (!isDir && !isFile) continue;
-    out.push({
-      name: name,
-      rel: relOf(normDir, name),
-      kind: isDir ? 'folder' : 'file',
-      size: isDir ? 0 : Math.max(0, Number(st.size) || 0),
-      mtime: mtimeOf(st),
-    });
+    (function (d) {
+      var name = d && d.name != null ? String(d.name) : '';
+      if (!name) return;
+      if (d && typeof d.isSymbolicLink === 'function' && d.isSymbolicLink()) return;
+      var childAbs = path.join(absDir, name);
+      jobs.push(fs.promises.lstat(childAbs).then(function (st) {
+        if (!st || (st.isSymbolicLink && st.isSymbolicLink())) return null;
+        var isDir = st.isDirectory();
+        var isFile = st.isFile();
+        if (!isDir && !isFile) return null;
+        return {
+          name: name,
+          rel: relOf(normDir, name),
+          kind: isDir ? 'folder' : 'file',
+          size: isDir ? 0 : Math.max(0, Number(st.size) || 0),
+          mtime: mtimeOf(st),
+        };
+      }, function () {
+        return null;
+      }));
+    })(list[i]);
+  }
+  var resolved = await Promise.all(jobs);
+  var out = [];
+  for (var j = 0; j < resolved.length; j++) {
+    if (resolved[j]) out.push(resolved[j]);
   }
   return out;
 }
@@ -228,15 +256,23 @@ function initRoot() {
 /* ── IPC 注册 ───────────────────────────────────────────────── */
 
 function registerHandlers() {
-  handle('fm:init', function () {
-    var entries = listEntries('', rootAbs);
-    return { ok: true, rootName: rootName, entries: entries };
+  handle('fm:init', async function () {
+    try {
+      var entries = await listEntries('', rootAbs);
+      return { ok: true, rootName: rootName, entries: entries };
+    } catch (err) {
+      return mapError(err);
+    }
   });
 
-  handle('fm:list', function (rel) {
-    var dir = resolveDir(rel);
+  handle('fm:list', async function (rel) {
+    var dir = await resolveDirAsync(rel);
     if (!dir.ok) return dir;
-    return { ok: true, entries: listEntries(dir.norm, dir.abs) };
+    try {
+      return { ok: true, entries: await listEntries(dir.norm, dir.abs) };
+    } catch (err) {
+      return mapError(err);
+    }
   });
 
   handle('fm:mkdir', function (relDir, name) {
@@ -338,7 +374,9 @@ function registerHandlers() {
       }
       throw err;
     }
-    return { ok: true, entries: listEntries(target.norm, target.abs) };
+    return listEntries(target.norm, target.abs).then(function (entries) {
+      return { ok: true, entries: entries };
+    });
   });
 
   handle('fm:move', function (rels, targetRel) {
@@ -377,7 +415,9 @@ function registerHandlers() {
         }
       }
     }
-    return { ok: true, entries: listEntries(target.norm, target.abs) };
+    return listEntries(target.norm, target.abs).then(function (entries) {
+      return { ok: true, entries: entries };
+    });
   });
 
   handle('fm:window', function (action) {

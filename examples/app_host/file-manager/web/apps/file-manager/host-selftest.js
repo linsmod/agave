@@ -1,10 +1,11 @@
 /*!
- * host-selftest.js · app_host 本地文件系统端到端自检
+ * host-selftest.js · app_host 本地文件系统异步直读自检
  * ------------------------------------------------------------------
- * 在 AGAVE_FM_SELFTEST=1 提供的临时夹具根目录上运行，验证：
- * - HostFileModel 与 preload/host fs 桥的读写链路；
- * - 懒加载、后台预扫、树展开按需加载；
+ * 验证：
+ * - HostFileModel 每次导航/刷新/展开/写后都直接向宿主异步读取 OS；
+ * - 不维护整树缓存、不后台预扫；折叠分支后数据丢弃，再展开重新读盘；
  * - 页面 UI（列表行、标题、窗口按钮）与宿主窗口状态；
+ * - 写操作后当前视图与受影响树分支自动重读；
  * - 沙箱拒绝越界路径与危险操作。
  * 结果通过 hostFs.report 写回宿主指定的 JSON 文件。
  */
@@ -15,15 +16,6 @@ function assert(cond, message) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitUntil(fn, { timeout = 4000, interval = 40, label = '条件' } = {}) {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    if (fn()) return true;
-    await sleep(interval);
-  }
-  throw new Error(`等待超时：${label}`);
 }
 
 function shadowOf(host) {
@@ -42,13 +34,14 @@ function rowNames(app) {
   });
 }
 
-function childByName(model, parentId, name) {
-  return model.children(parentId).find((n) => n.name === name) || null;
+function hasName(list, name) {
+  return (list || []).some((n) => n && n.name === name);
 }
 
 export async function runHostSelfTest(app, host) {
   const checks = [];
   const run = async (name, fn) => {
+    const started = Date.now();
     let ok = true;
     let detail = '';
     try {
@@ -57,26 +50,35 @@ export async function runHostSelfTest(app, host) {
       ok = false;
       detail = (err && err.stack) || (err && err.message) || String(err);
     }
-    checks.push({ name, ok, detail });
-    // 实时更新，页面被强制结束时可从 diag/外部看到进度。
+    const durationMs = Date.now() - started;
+    checks.push({ name, ok, detail, durationMs });
+    if (host && typeof host.diag === 'function') {
+      try { Promise.resolve(host.diag(`[hostselftest] ${ok ? 'PASS' : 'FAIL'} ${name} ${durationMs}ms`)).then(() => {}, () => {}); } catch (err) {}
+    }
     window.__WB_FM_HOST_CHECKS = checks.slice();
     return ok;
   };
 
   const model = app._model;
   let rootName = '';
-  let overview = {};
+  const overview = {};
 
-  await run('host mode & root model', async () => {
+  await run('host mode & root view (no tree cache)', async () => {
     assert(app.hostMode === true, 'app.hostMode 应为 true');
+    assert(app._isHost(), '应走 host 直读路径');
     assert(app._homeId === 'root', `_homeId 应为 root，实际 ${app._homeId}`);
     assert(app._currentId === 'root', `初始 _currentId 应为 root，实际 ${app._currentId}`);
     assert(model && model.rootId === 'root', '模型 rootId 应为 root');
-    const root = model.node('root');
-    assert(root && root.kind === 'folder' && root._loaded, 'root 应已加载');
-    rootName = root.name || '';
+    assert(model.currentId === 'root', `模型 currentId 应为 root，实际 ${model.currentId}`);
+    assert(typeof model._byId === 'undefined', '不应再有整树 _byId 映射缓存');
+    assert(typeof model.startBackgroundScan === 'undefined', '不应再有后台预扫');
+    const entries = model.currentEntries();
+    for (const want of ['docs', 'media', 'notes.txt', 'zeta.txt']) {
+      assert(hasName(entries, want), `根目录快照缺少 ${want}`);
+    }
+    rootName = model.rootName || '';
     overview.rootName = rootName;
-    overview.rootCount = root.children.length;
+    overview.rootCount = entries.length;
   });
 
   await run('root UI & window controls', async () => {
@@ -84,7 +86,7 @@ export async function runHostSelfTest(app, host) {
     for (const want of ['docs', 'media', 'notes.txt', 'zeta.txt']) {
       assert(names.includes(want), `根目录 UI 缺少 ${want}，实际：${names.join(', ')}`);
     }
-    assert(app._titleEl.textContent === rootName, `标题应为 ${rootName}，实际 ${app._titleEl.textContent}`);
+    assert(app._titleEl.textContent === (rootName || '根目录'), `标题应为 ${rootName}，实际 ${app._titleEl.textContent}`);
     const controls = document.querySelector('[data-fm="window-controls"]');
     assert(controls, '缺少窗口控制按钮组');
     assert(controls.querySelectorAll('.fm-win-btn').length === 3, '窗口控制按钮应为 3 个');
@@ -93,167 +95,202 @@ export async function runHostSelfTest(app, host) {
     assert(st && st.ok === true, 'hostWindow.state() 应返回 ok');
     assert(typeof st.maximized === 'boolean', 'hostWindow.state() 缺少 maximized');
     overview.window = st;
+    const crumbs = app.crumb.items || [];
+    assert(crumbs.length === 1 && crumbs[0].id === 'root', '根目录面包屑应显示 root');
+  });
+
+  await run('direct OS reads: re-list sees external change immediately', async () => {
+    const added = await host.createFile('', 'direct-read-probe.txt');
+    assert(added && added.ok, `宿主创建探针失败：${added && added.message}`);
+    const r1 = await model.openDir('root');
+    assert(r1 && r1.ok, 'openDir(root) 失败');
+    assert(hasName(model.currentEntries(), 'direct-read-probe.txt'), '再次 openDir 应立即看到外部新增文件（无缓存）');
+    const removed = await host.remove(['direct-read-probe.txt']);
+    assert(removed && removed.ok, `宿主删除探针失败：${removed && removed.message}`);
+    const r2 = await app.navigate('root');
+    await r2;
+    assert(!rowNames(app).includes('direct-read-probe.txt'), '导航回根目录后应立即看不到已删除文件');
+    assert(!hasName(model.currentEntries(), 'direct-read-probe.txt'), '模型快照仍保留已删除文件');
   });
 
   let docsId = '';
+  let mediaId = '';
   let buildId = '';
   let deepId = '';
-  let mediaId = '';
 
-  await run('lazy load docs & nested build', async () => {
-    docsId = model.children('root').find((n) => n.name === 'docs').id;
-    mediaId = model.children('root').find((n) => n.name === 'media').id;
-    app.navigate(docsId);
-    await waitUntil(() => model.isLoaded(docsId), { label: 'docs 加载' });
-    await app.whenIdle();
+  await run('navigate docs & nested build reads OS each time', async () => {
+    docsId = model.idOf('docs');
+    mediaId = model.idOf('media');
+    buildId = model.idOf('docs/build');
+    deepId = model.idOf('docs/build/deep');
+    assert(docsId && mediaId && buildId && deepId, 'rel id 生成失败');
+
+    const p = app.navigate(docsId);
+    assert(model.loading || app._hostLoading, '导航开始时应先进入加载态');
+    await p;
+    assert(app._currentId === docsId, '导航到 docs 失败');
+    assert(model.currentId === docsId, '模型 currentId 未切到 docs');
     const names = rowNames(app);
     assert(names.includes('build'), `docs UI 缺少 build：${names.join(', ')}`);
     assert(names.includes('readme.md'), `docs UI 缺少 readme.md：${names.join(', ')}`);
-    assert(app._currentId === docsId, '导航到 docs 失败');
-    const build = childByName(model, docsId, 'build');
-    assert(build, 'docs 缓存中缺少 build');
-    buildId = build.id;
-    await model.loadFolder(buildId);
-    assert(model.isLoaded(buildId), 'build 应加载完成');
-    const deep = childByName(model, buildId, 'deep');
-    assert(deep, 'build 缓存中缺少 deep');
-    deepId = deep.id;
+    assert(model.treeLoaded(docsId), 'docs 的树分支应已加载');
+    assert(!model.treeLoaded(buildId), '未展开的 build 不应预先加载');
+    assert(!model.treeLoaded(deepId), '未展开的 deep 不应预先加载');
+
+    await app.navigate(buildId);
+    assert(app._currentId === buildId, '导航到 docs/build 失败');
+    const buildRows = rowNames(app);
+    assert(buildRows.includes('deep'), `build UI 缺少 deep：${buildRows.join(', ')}`);
+    assert(model.treeLoaded(buildId), 'build 的树分支应已加载');
+    assert(!model.treeLoaded(deepId), 'deep 未展开时不应加载');
   });
 
-  await run('tree expand lazily loads deeper folder', async () => {
-    await model.loadFolder('root');
-    const build = childByName(model, docsId, 'build');
-    assert(build && model.isLoaded(build.id), 'build 应已加载');
-    const deep = childByName(model, build.id, 'deep');
-    assert(deep, 'build 下缺少 deep');
-    assert(!model.isLoaded(deep.id), 'deep 初始应未加载（不在后台预扫范围）');
-    app._onTree({ action: 'expand', id: deep.id });
-    await waitUntil(() => model.isLoaded(deep.id), { label: 'deep 展开懒加载' });
-    assert(childByName(model, deep.id, 'deep.txt'), 'deep 加载后缺少 deep.txt');
+  await run('tree expand reads directly; collapse drops branch', async () => {
+    assert(!model.treeLoaded(deepId), 'deep 初始应未加载');
+    await app._onTree({ action: 'expand', id: deepId });
+    assert(model.treeLoaded(deepId), '展开 deep 后应直接从 OS 读到分支');
+    assert(app._hostTreeExpanded.has(deepId), 'deep 应记录为已展开');
+    assert(Array.isArray(model.treeFolders(deepId)) && model.treeFolders(deepId).length === 0, 'deep 没有子文件夹，树分支应为空');
+
+    // 展开状态下再触发一次 expand：必须重新读 OS，而不是复用旧结果。
+    const mk = await host.mkdir('docs/build/deep', 'external-sub');
+    assert(mk && mk.ok, `宿主创建子目录失败：${mk && mk.message}`);
+    await app._onTree({ action: 'expand', id: deepId });
+    assert(hasName(model.treeFolders(deepId), 'external-sub'), '重复展开应重新读 OS 并看到外部新增子目录');
+    const rm = await host.remove(['docs/build/deep/external-sub']);
+    assert(rm && rm.ok, `宿主删除子目录失败：${rm && rm.message}`);
+
+    await app._onTree({ action: 'collapse', id: deepId });
+    assert(!model.treeLoaded(deepId), '折叠后应丢弃该分支视图数据');
+    assert(!app._hostTreeExpanded.has(deepId), '折叠后应移出已展开集合');
+    await app._onTree({ action: 'expand', id: deepId });
+    assert(model.treeLoaded(deepId), '再次展开应重新读取');
+    assert(!hasName(model.treeFolders(deepId), 'external-sub'), '重新展开应看到磁盘上已删除的子目录');
+
+    await app.navigate(deepId);
+    assert(rowNames(app).includes('deep.txt'), 'deep UI 缺少 deep.txt');
   });
 
   let createdId = '';
   let fileId = '';
-  let copiedId = '';
 
-  await run('mkdir & createFile reflect in UI and cache', async () => {
+  await run('mkdir & createFile reflect in UI after direct reload', async () => {
+    await app.navigate('root');
     const r1 = await model.createFolder('root', 'created-by-selftest');
     assert(r1 && r1.ok, `createFolder 失败：${r1 && r1.message}`);
-    const created = childByName(model, 'root', 'created-by-selftest');
-    assert(created && created.kind === 'folder', '缓存缺少新建文件夹');
-    createdId = created.id;
-    app.navigate('root');
-    await app.whenIdle();
+    createdId = model.idOf('created-by-selftest');
     assert(rowNames(app).includes('created-by-selftest'), '根目录 UI 未出现新建文件夹');
+    assert(hasName(model.currentEntries(), 'created-by-selftest'), '当前快照缺少新建文件夹');
 
+    await app.navigate(createdId);
+    fileId = model.idOf('created-by-selftest/hello.txt');
     const r2 = await model.createFile(createdId, 'hello.txt');
     assert(r2 && r2.ok, `createFile 失败：${r2 && r2.message}`);
-    const file = childByName(model, createdId, 'hello.txt');
-    assert(file && file.kind === 'file', '缓存缺少新建文件');
-    fileId = file.id;
+    assert(rowNames(app).includes('hello.txt'), 'created 目录 UI 未出现新建文件');
     const hostList = await host.list('created-by-selftest');
-    assert(hostList.ok && hostList.entries.some((e) => e.name === 'hello.txt'), '宿主目录缺少 hello.txt');
+    assert(hostList.ok && hasName(hostList.entries, 'hello.txt'), '宿主目录缺少 hello.txt');
   });
 
-  await run('rename keeps node id and updates disk', async () => {
+  await run('rename updates UI and disk (id is rel path)', async () => {
+    const oldId = fileId;
     const r = await model.rename(fileId, 'renamed.txt');
     assert(r && r.ok, `rename 失败：${r && r.message}`);
-    assert(!childByName(model, createdId, 'hello.txt'), '旧名称仍在缓存');
-    const cur = childByName(model, createdId, 'renamed.txt');
-    assert(cur && cur.id === fileId, '重命名后节点 id 应保持不变');
-    assert(cur._rel === 'created-by-selftest/renamed.txt', `_rel 未重定位：${cur._rel}`);
+    fileId = model.idOf('created-by-selftest/renamed.txt');
+    assert(!model.node(oldId), '旧路径 id 不应仍在当前视图');
+    const cur = model.node(fileId);
+    assert(cur && cur.name === 'renamed.txt', '新路径节点缺失或名称错误');
+    const names = rowNames(app);
+    assert(names.includes('renamed.txt') && !names.includes('hello.txt'), `UI 未更新重命名：${names.join(', ')}`);
     const hostList = await host.list('created-by-selftest');
-    assert(hostList.ok && hostList.entries.some((e) => e.name === 'renamed.txt'), '宿主目录未更新 renamed.txt');
-    assert(!hostList.entries.some((e) => e.name === 'hello.txt'), '宿主目录仍有 hello.txt');
+    assert(hostList.ok && hasName(hostList.entries, 'renamed.txt') && !hasName(hostList.entries, 'hello.txt'), '宿主目录未更新 renamed.txt');
   });
 
-  await run('copy to docs & move to media', async () => {
+  await run('copy to docs, move to media, move back to root', async () => {
     const rCopy = await model.copy(fileId, docsId);
     assert(rCopy && rCopy.ok, `copy 失败：${rCopy && rCopy.message}`);
-    const inDocs = childByName(model, docsId, 'renamed.txt');
-    assert(inDocs && inDocs.kind === 'file', 'docs 缓存缺少复制结果');
-    copiedId = inDocs.id;
-    assert(inDocs._rel === 'docs/renamed.txt', `copy 后相对路径异常：${inDocs._rel}`);
+    let hostDocs = await host.list('docs');
+    assert(hostDocs.ok && hasName(hostDocs.entries, 'renamed.txt'), '宿主 docs 缺少复制结果');
 
-    app.navigate(docsId);
-    await app.whenIdle();
+    await app.navigate(docsId);
     assert(rowNames(app).includes('renamed.txt'), 'docs UI 缺少复制后的文件');
-
-    const rMove = await model.move(copiedId, mediaId);
+    const docsFileId = model.idOf('docs/renamed.txt');
+    const rMove = await model.move(docsFileId, mediaId);
     assert(rMove && rMove.ok, `move 失败：${rMove && rMove.message}`);
-    assert(!childByName(model, docsId, 'renamed.txt'), 'docs 缓存仍保留已移动文件');
-    const inMedia = childByName(model, mediaId, 'renamed.txt');
-    assert(inMedia && inMedia.kind === 'file', 'media 缓存缺少移动结果');
-    assert(inMedia._rel === 'media/renamed.txt', `move 后相对路径异常：${inMedia._rel}`);
+    assert(!rowNames(app).includes('renamed.txt'), '移动后当前 docs 视图仍显示该文件');
+    hostDocs = await host.list('docs');
+    assert(!hasName(hostDocs.entries, 'renamed.txt'), '宿主 docs 仍有已移动文件');
 
-    app.navigate(mediaId);
-    await app.whenIdle();
-    const names = rowNames(app);
-    assert(names.includes('renamed.txt'), 'media UI 缺少移动后的文件');
-    assert(names.includes('logo.bin'), 'media UI 缺少 logo.bin');
+    await app.navigate(mediaId);
+    const mediaNames = rowNames(app);
+    assert(mediaNames.includes('renamed.txt'), 'media UI 缺少移动后的文件');
+    assert(mediaNames.includes('logo.bin'), 'media UI 缺少 logo.bin');
 
-    // 移动对话框在 host 模式下提供“根目录”，模型也需要允许移回根。
-    const rBack = await model.move(copiedId, 'root');
+    const mediaFileId = model.idOf('media/renamed.txt');
+    const rBack = await model.move(mediaFileId, 'root');
     assert(rBack && rBack.ok, `move 回根目录失败：${rBack && rBack.message}`);
-    assert(!childByName(model, mediaId, 'renamed.txt'), 'media 缓存仍保留已移回根的文件');
-    const atRoot = childByName(model, 'root', 'renamed.txt');
-    assert(atRoot && atRoot.id === copiedId, '根缓存缺少移回的文件或 id 变化');
-    assert(atRoot._rel === 'renamed.txt', `移回根后相对路径异常：${atRoot._rel}`);
+    assert(!rowNames(app).includes('renamed.txt'), '移回根后当前 media 视图仍显示该文件');
     const hostRoot = await host.list('');
-    assert(hostRoot.ok && hostRoot.entries.some((e) => e.name === 'renamed.txt'), '宿主根目录缺少移回的文件');
-    const rAgain = await model.move(copiedId, mediaId);
-    assert(rAgain && rAgain.ok, `移回 media 失败：${rAgain && rAgain.message}`);
-    assert(childByName(model, mediaId, 'renamed.txt'), 'media 缓存缺少再次移动的文件');
+    assert(hostRoot.ok && hasName(hostRoot.entries, 'renamed.txt'), '宿主根目录缺少移回的文件');
 
-    app.navigate('root');
-    await app.whenIdle();
+    await app.navigate('root');
+    assert(rowNames(app).includes('renamed.txt'), '根目录 UI 缺少移回的文件');
+    const rootFileId = model.idOf('renamed.txt');
+    const rAgain = await model.move(rootFileId, mediaId);
+    assert(rAgain && rAgain.ok, `移回 media 失败：${rAgain && rAgain.message}`);
+    assert(!rowNames(app).includes('renamed.txt'), '移走后根目录 UI 仍显示该文件');
+    hostDocs = await host.list('media');
+    assert(hostDocs.ok && hasName(hostDocs.entries, 'renamed.txt'), '宿主 media 缺少再次移动的文件');
   });
 
-  await run('copy/rename/move folder keeps subtree rebased', async () => {
-    const build = childByName(model, docsId, 'build');
-    assert(build, 'docs 下缺少 build');
-    const rCopy = await model.copy(build.id, mediaId);
-    assert(rCopy && rCopy.ok, `复制文件夹失败：${rCopy && rCopy.message}`);
-    const copied = childByName(model, mediaId, 'build');
-    assert(copied && copied.kind === 'folder', 'media 缺少复制后的 build 文件夹');
-    await model.loadFolder(copied.id);
-    const deep = childByName(model, copied.id, 'deep');
-    assert(deep, '复制后的 build 缺少 deep');
-    await model.loadFolder(deep.id);
-    const deepFile = childByName(model, deep.id, 'deep.txt');
-    assert(deepFile && deepFile._rel === 'media/build/deep/deep.txt', `复制子路径异常：${deepFile && deepFile._rel}`);
-    const hostDeep = await host.list('media/build/deep');
-    assert(hostDeep.ok && hostDeep.entries.some((e) => e.name === 'deep.txt'), '宿主缺少复制后的嵌套文件');
+  let archiveId = '';
+  let movedDeepId = '';
 
-    const rRename = await model.rename(copied.id, 'build-renamed');
+  await run('folder copy/rename/move keeps disk subtree and UI in sync', async () => {
+    await app.navigate(mediaId);
+    const rCopy = await model.copy(buildId, mediaId);
+    assert(rCopy && rCopy.ok, `复制文件夹失败：${rCopy && rCopy.message}`);
+    const copiedId = model.idOf('media/build');
+    assert(rowNames(app).includes('build'), 'media UI 缺少复制后的 build 文件夹');
+
+    await app.navigate(copiedId);
+    assert(rowNames(app).includes('deep'), '复制后的 build UI 缺少 deep');
+    await app.navigate(model.idOf('media/build/deep'));
+    assert(rowNames(app).includes('deep.txt'), '复制后的深层 UI 缺少 deep.txt');
+    const hostDeep = await host.list('media/build/deep');
+    assert(hostDeep.ok && hasName(hostDeep.entries, 'deep.txt'), '宿主缺少复制后的嵌套文件');
+
+    await app.navigate(mediaId);
+    const rRename = await model.rename(copiedId, 'build-renamed');
     assert(rRename && rRename.ok, `重命名文件夹失败：${rRename && rRename.message}`);
-    assert(copied.id && copied._rel === 'media/build-renamed', `文件夹 _rel 未重定位：${copied._rel}`);
-    assert(model.node(deep.id) && model.node(deep.id)._rel === 'media/build-renamed/deep', '子目录 _rel 未随父文件夹重定位');
-    assert(deepFile._rel === 'media/build-renamed/deep/deep.txt', '深层文件 _rel 未随父文件夹重定位');
+    const renamedId = model.idOf('media/build-renamed');
+    assert(rowNames(app).includes('build-renamed') && !rowNames(app).includes('build'), 'media UI 未刷新重命名后的文件夹');
     const oldPath = await host.list('media/build');
     assert(oldPath.ok === false && oldPath.code === 'NOT_FOUND', '重命名后旧目录仍存在');
 
+    await app.navigate(renamedId);
+    assert(rowNames(app).includes('deep'), '重命名后文件夹 UI 缺少 deep');
+    await app.navigate(model.idOf('media/build-renamed/deep'));
+    assert(rowNames(app).includes('deep.txt'), '重命名后深层 UI 缺少 deep.txt');
+
+    await app.navigate('root');
     const rArchive = await model.createFolder('root', 'archive-selftest');
     assert(rArchive && rArchive.ok, `创建 archive 失败：${rArchive && rArchive.message}`);
-    const archive = childByName(model, 'root', 'archive-selftest');
-    assert(archive, '缓存缺少 archive-selftest');
-    const rMove = await model.move(copied.id, archive.id);
+    archiveId = model.idOf('archive-selftest');
+    const rMove = await model.move(renamedId, archiveId);
     assert(rMove && rMove.ok, `移动文件夹失败：${rMove && rMove.message}`);
-    assert(copied._rel === 'archive-selftest/build-renamed', `移动后文件夹 _rel 异常：${copied._rel}`);
-    assert(model.node(deepFile.id) && model.node(deepFile.id)._rel === 'archive-selftest/build-renamed/deep/deep.txt', '移动后深层文件 _rel 异常');
-    const movedDeep = await host.list('archive-selftest/build-renamed/deep');
-    assert(movedDeep.ok && movedDeep.entries.some((e) => e.name === 'deep.txt'), '宿主缺少移动后的嵌套文件');
+    const movedDeepPath = 'archive-selftest/build-renamed/deep';
+    const movedDeep = await host.list(movedDeepPath);
+    assert(movedDeep.ok && hasName(movedDeep.entries, 'deep.txt'), '宿主缺少移动后的嵌套文件');
     const gone = await host.list('media/build-renamed');
     assert(gone.ok === false && gone.code === 'NOT_FOUND', '移动后原目录仍存在');
 
-    const rRemove = await model.remove([archive.id]);
-    assert(rRemove && rRemove.ok, `删除 archive 失败：${rRemove && rRemove.message}`);
-    assert(!model.node(deepFile.id), '递归删除后深层文件仍在缓存');
-    const hostGone = await host.list('archive-selftest');
-    assert(hostGone.ok === false && hostGone.code === 'NOT_FOUND', '递归删除后宿主目录仍存在');
+    movedDeepId = model.idOf(movedDeepPath);
+    await app.navigate(movedDeepId);
+    assert(rowNames(app).includes('deep.txt'), '移动后的深层 UI 缺少 deep.txt');
   });
 
   await run('conflict & forbidden operations', async () => {
+    await app.navigate('root');
     const dup = await model.createFile('root', 'notes.txt');
     assert(dup && !dup.ok && dup.code === 'CONFLICT', `同名创建应冲突，实际：${JSON.stringify(dup)}`);
     const rmRoot = await model.remove(['root']);
@@ -262,32 +299,50 @@ export async function runHostSelfTest(app, host) {
     assert(badMove && !badMove.ok && badMove.code === 'FORBIDDEN', '把父目录移入子孙应被拒绝');
     const badCopy = await model.copy(docsId, deepId);
     assert(badCopy && !badCopy.ok && badCopy.code === 'FORBIDDEN', '把父目录复制进子孙应被拒绝');
+    const noop = await model.move(model.idOf('notes.txt'), 'root');
+    assert(noop && !noop.ok && noop.code === 'NOOP', '已在根目录的项目移动到根应返回 NOOP');
   });
 
-  await run('remove recursive folder & disk', async () => {
-    const r = await model.remove([createdId]);
+  await run('delete current ancestor falls back to root; disk cleanup', async () => {
+    // 当前位于 archive-selftest/build-renamed/deep
+    await app.navigate(movedDeepId);
+    assert(app._currentId === movedDeepId, '前置状态应在 archive 深层目录');
+    const r = await model.remove([archiveId]);
     assert(r && r.ok, `remove 失败：${r && r.message}`);
-    assert(!childByName(model, 'root', 'created-by-selftest'), '缓存仍保留已删除文件夹');
-    assert(!model.node(createdId), '已删除节点仍在 _byId');
-    const hostList = await host.list('created-by-selftest');
-    assert(!hostList.ok && hostList.code === 'NOT_FOUND', `磁盘目录应已删除：${JSON.stringify(hostList)}`);
-    app.navigate('root');
-    await app.whenIdle();
-    assert(!rowNames(app).includes('created-by-selftest'), '根目录 UI 仍显示已删除文件夹');
+    assert(app._currentId === 'root', '删除当前所在祖先目录后应回退到根目录');
+    assert(model.currentId === 'root', '模型 currentId 应回退到根目录');
+    assert(rowNames(app).includes('docs') && !rowNames(app).includes('archive-selftest'), '回退后的根目录 UI 不正确');
+    const hostGone = await host.list('archive-selftest');
+    assert(hostGone.ok === false && hostGone.code === 'NOT_FOUND', '递归删除后宿主目录仍存在');
+
+    const rCreated = await model.remove([createdId]);
+    assert(rCreated && rCreated.ok, `删除 created 失败：${rCreated && rCreated.message}`);
+    assert(!rowNames(app).includes('created-by-selftest'), '根目录 UI 仍显示已删除的 created 文件夹');
+    const hostCreated = await host.list('created-by-selftest');
+    assert(hostCreated.ok === false && hostCreated.code === 'NOT_FOUND', 'created 目录未从磁盘删除');
+    assert(model.node(createdId) === null, '已删除目录仍能从视图取到');
   });
 
-  await run('external disk change appears on refresh', async () => {
+  await run('external disk change appears on refresh (direct reload)', async () => {
+    await app.navigate('root');
     const created = await host.createFile('', 'external-added.txt');
     assert(created && created.ok, `宿主直接创建失败：${created && created.message}`);
-    await model.loadFolder('root', { force: true, silent: true });
-    assert(childByName(model, 'root', 'external-added.txt'), '强制刷新后未出现外部新增文件');
-    app.navigate('root');
-    await app.whenIdle();
-    assert(rowNames(app).includes('external-added.txt'), '根目录 UI 刷新后未出现外部新增文件');
-    const removed = await host.remove(['external-added.txt']);
-    assert(removed && removed.ok, `宿主直接删除失败：${removed && removed.message}`);
-    await model.loadFolder('root', { force: true, silent: true });
-    assert(!childByName(model, 'root', 'external-added.txt'), '强制刷新后仍保留已删除外部文件');
+    await app._refreshNow();
+    assert(rowNames(app).includes('external-added.txt'), '刷新后未出现外部新增文件');
+    await host.remove(['external-added.txt']);
+    await app._refreshNow();
+    assert(!rowNames(app).includes('external-added.txt'), '刷新后仍保留已删除外部文件');
+  });
+
+  await run('up/back/forward navigation goes through OS directly', async () => {
+    await app.navigate(docsId);
+    assert(app._currentId === docsId, '应位于 docs');
+    await app.up();
+    assert(app._currentId === 'root', '从顶层 docs 上一级应回到 root');
+    await app.back();
+    assert(app._currentId === docsId, '后退应回到 docs');
+    await app.forward();
+    assert(app._currentId === 'root', '前进应回到 root');
   });
 
   await run('host sandbox rejects traversal/absolute paths', async () => {

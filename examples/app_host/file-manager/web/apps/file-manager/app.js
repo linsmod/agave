@@ -182,7 +182,7 @@ export class FileManagerApp {
     this._sortKey = UI_DEF.sortKey;
     this._sortDir = UI_DEF.sortDir;
     this._query = '';
-    this._recursive = true;
+    this._recursive = !this.hostMode;
 
     this._currentId = this._homeId;
     this._history = [this._homeId];
@@ -191,6 +191,10 @@ export class FileManagerApp {
     this._detailId = null;
     this._ctx = null;
     this._selftestRunning = false;
+    this._hostLoading = false;
+    this._hostError = '';
+    this._hostTreeExpanded = new Set();
+    this._navSeq = 0;
 
     this.studio = new Studio({
       parent,
@@ -224,7 +228,10 @@ export class FileManagerApp {
       order: () => this._listItems.map((it) => it.id),
     });
     this._treeSelection = createSelection({ multi: false });
-    this._treeExpanded = DEFAULT_EXPANDED.slice();
+    this._treeExpanded = this.hostMode ? [] : DEFAULT_EXPANDED.slice();
+    if (this._isHost() && typeof this._model.setExpandedProvider === 'function') {
+      this._model.setExpandedProvider(() => [...this._hostTreeExpanded]);
+    }
 
     this._buildTop();
     this._buildLeft();
@@ -235,7 +242,16 @@ export class FileManagerApp {
     this._bind();
 
     this._modelSub = this._model.subscribe(() => {
-      if (!this._disposed) this.refresh();
+      if (this._disposed) return;
+      if (this._isHost()) {
+        if (this._model.currentId && this._model.currentId !== this._currentId) {
+          this._currentId = this._model.currentId;
+        }
+        for (const id of [...this._hostTreeExpanded]) {
+          if (!this._model.treeLoaded(id)) this._hostTreeExpanded.delete(id);
+        }
+      }
+      this.refresh();
     });
     this._selOff = this._selection.subscribe(() => {
       if (!this._disposed) {
@@ -253,6 +269,11 @@ export class FileManagerApp {
   _add(ctl) {
     if (ctl) this._controls.push(ctl);
     return ctl;
+  }
+
+  /** 本地 host 模式：异步直读 OS，不维护目录树缓存。 */
+  _isHost() {
+    return !!(this.hostMode && this._model && typeof this._model.openDir === 'function');
   }
 
   /* ── 顶部 ─────────────────────────────────────────────────── */
@@ -307,9 +328,10 @@ export class FileManagerApp {
 
     this.recursive = this._add(new Checkbox({
       parent: bar,
-      text: '子文件夹',
-      checked: true,
-      label: '搜索包含子文件夹',
+      text: this.hostMode ? '仅当前目录' : '子文件夹',
+      checked: !this.hostMode,
+      disabled: !!this.hostMode,
+      label: this.hostMode ? '本地模式搜索只覆盖当前目录' : '搜索包含子文件夹',
     }));
     this.recursive.el.classList.add('fm-recursive');
     this.recursive.el.dataset.fm = 'recursive';
@@ -407,8 +429,11 @@ export class FileManagerApp {
           { label: '按类型排序', action: 'sort-kind', hint: sortHint('kind') },
           { label: '按大小排序', action: 'sort-size', hint: sortHint('size') },
           { label: '按时间排序', action: 'sort-mtime', hint: sortHint('mtime') },
+          ...(this.hostMode ? [] : [
+            { separator: true },
+            { label: '展开全部', action: 'expand-all' },
+          ]),
           { separator: true },
-          { label: '展开全部', action: 'expand-all' },
           { label: '折叠全部', action: 'collapse-all' },
         ],
       },
@@ -439,9 +464,9 @@ export class FileManagerApp {
       parent: this.leftPanel.body,
       label: '文件夹树',
       nodes: [],
-      persist: this.studio.store,
+      persist: this.hostMode ? null : this.studio.store,
       persistKey: 'tree',
-      expanded: this._treeExpanded.slice(),
+      expanded: this.hostMode ? [] : this._treeExpanded.slice(),
       selection: this._treeSelection,
       externalDrop: true,
     }));
@@ -582,7 +607,7 @@ export class FileManagerApp {
 
     const size = document.createElement('div');
     size.className = 'fm-cell fm-size';
-    size.textContent = formatBytes(item.size);
+    size.textContent = (this._isHost() && item.kind === 'folder') ? '—' : formatBytes(item.size);
 
     const mtime = document.createElement('div');
     mtime.className = 'fm-cell fm-mtime';
@@ -795,6 +820,7 @@ export class FileManagerApp {
 
   _onTree(detail) {
     if (!detail) return;
+    if (this._isHost()) return this._onTreeHost(detail);
     if (detail.action === 'expand') {
       const m = this._model;
       if (detail.id != null && typeof m.loadFolder === 'function' && !m.isLoaded(detail.id)) {
@@ -833,9 +859,68 @@ export class FileManagerApp {
     }
   }
 
+  _onTreeHost(detail) {
+    const action = detail.action;
+    if (action === 'expand') {
+      const id = detail.id;
+      if (id == null) return Promise.resolve();
+      return this._model.loadTree(id).then((ok) => {
+        if (this._disposed) return;
+        if (ok) {
+          this._hostTreeExpanded.add(id);
+        } else {
+          this._notice('读取文件夹失败', 'danger');
+        }
+        this._refreshTree();
+      });
+    }
+    if (action === 'collapse') {
+      const id = detail.id;
+      this._hostTreeExpanded.delete(id);
+      this._model.dropTree(id);
+      const rel = this._model.relOf(id);
+      if (rel) {
+        const prefix = rel + '/';
+        for (const other of [...this._hostTreeExpanded]) {
+          const orel = this._model.relOf(other);
+          if (orel && orel.startsWith(prefix)) this._hostTreeExpanded.delete(other);
+        }
+      }
+      this._refreshTree();
+      return;
+    }
+    if (action === 'select') {
+      const node = this._model.node(detail.id);
+      if (node && node.kind === 'folder' && detail.id !== this._currentId) return this.navigate(detail.id);
+      return;
+    }
+    if (action === 'menu') {
+      this._openContext(detail, 'tree');
+      return;
+    }
+    if (action === 'drop') {
+      const ids = (detail.ids || []).filter((id) => this._model.node(id));
+      const target = detail.targetId;
+      if (!ids.length || !target || target === 'root') return;
+      return this._op('移动到文件夹', () => this._model.move(ids, target)).then((r) => {
+        if (r.ok) this._setStatusMessage(r.label);
+      });
+    }
+    if (action === 'move') {
+      const target = detail.position === 'inside'
+        ? detail.targetId
+        : (this._model.parentOf(detail.targetId) || {}).id;
+      if (!target || target === 'root') { this.refresh(); return; }
+      return this._op('移动文件夹', () => this._model.move(detail.id, target)).then((r) => {
+        if (r.ok) this._setStatusMessage(r.label);
+      });
+    }
+  }
+
   /* ── 刷新 / 同步 ──────────────────────────────────────────── */
 
   _folderNodes() {
+    if (this._isHost()) return this._hostFolderTree('root');
     const build = (folderId) => this._model.children(folderId)
       .filter((n) => n.kind === 'folder')
       .map((n) => ({
@@ -845,6 +930,23 @@ export class FileManagerApp {
         children: build(n.id),
       }));
     return build('root');
+  }
+
+  _hostFolderTree(folderId) {
+    const list = this._model.treeFolders(folderId);
+    if (!list) return [];
+    return list.map((n) => {
+      const loaded = this._model.treeLoaded(n.id);
+      return {
+        id: n.id,
+        label: n.name,
+        icon: 'folder',
+        // 未展开的分支放一个禁用占位子项：TreeView 才会显示展开箭头；展开时再实时读 OS。
+        children: loaded
+          ? this._hostFolderTree(n.id)
+          : [{ id: `${n.id}::lazy`, label: '正在加载…', disabled: true }],
+      };
+    });
   }
 
   _refreshTree() {
@@ -857,6 +959,7 @@ export class FileManagerApp {
 
   refresh() {
     if (this._disposed) return this;
+    if (this._isHost()) return this._refreshHost();
     const m = this._model;
     const currentNode = m.node(this._currentId);
     if (!currentNode || currentNode.kind !== 'folder') {
@@ -939,6 +1042,103 @@ export class FileManagerApp {
     return this;
   }
 
+  _refreshHost() {
+    const m = this._model;
+    const loading = !!(this._hostLoading || m.loading);
+    const err = !loading ? (this._hostError || m.error || '') : '';
+    let activeId = this._currentId;
+    let current = m.node(activeId);
+    if (!loading && !err && (!current || current.kind !== 'folder')) {
+      if (activeId !== this._homeId && m.node(this._homeId)) {
+        activeId = this._homeId;
+        this._currentId = activeId;
+        current = m.node(activeId);
+        if (this._query) {
+          this._query = '';
+          if (this.search) this.search.value = '';
+        }
+      } else if (activeId !== this._homeId) {
+        return this;
+      }
+    }
+
+    const searching = !!this._query;
+    const entries = (loading || err) ? [] : m.list(activeId, {
+      sortKey: this._sortKey,
+      sortDir: this._sortDir,
+      query: this._query,
+      recursive: false,
+    });
+
+    this._listItems = entries.map((n) => {
+      const folder = n.kind === 'folder';
+      const size = folder ? 0 : (Number(n.size) || 0);
+      const pathText = searching ? (n.pathText || '') : '';
+      return {
+        id: n.id,
+        label: n.name,
+        kind: n.kind,
+        size,
+        mtime: n.mtime,
+        pathText,
+        search: searching,
+        sig: `${n.kind}\u0001${size}\u0001${n.mtime}\u0001${pathText}\u0001${searching ? 1 : 0}`,
+      };
+    });
+
+    const path = m.path(activeId);
+    const stats = m.stats(activeId);
+    const title = current ? (current.name || m.rootName || '根目录')
+      : (path.length ? path[path.length - 1].name : (m.rootName || '根目录'));
+    this._titleEl.textContent = title || '根目录';
+    this._statsEl.textContent = loading
+      ? '正在读取目录…'
+      : err
+        ? `读取失败：${err}`
+        : searching
+          ? `${this._listItems.length} 个结果`
+          : `${stats.folders} 个文件夹 · ${stats.files} 个文件 · ${formatBytes(stats.bytes)}`;
+
+    this.listView.set({ items: this._listItems });
+    this.gridView.set({
+      items: this._listItems.map((it) => ({
+        id: it.id,
+        label: it.label,
+        icon: iconForNode(it),
+        badge: (it.kind === 'folder') ? '—' : formatBytes(it.size),
+        sig: it.sig,
+      })),
+    });
+
+    const has = this._listItems.length > 0;
+    const grid = this._view === 'grid';
+    this.listView.el.hidden = !has || grid;
+    this.gridView.el.hidden = !has || !grid;
+    this.emptyFolder.el.hidden = has || searching || loading || !!err;
+    this.emptySearch.el.hidden = !(searching && !has);
+    this._paintCols();
+
+    const segs = this._isHost()
+      ? [{ id: 'root', name: m.rootName || '根目录' }, ...path]
+      : path.filter((p) => p.id !== 'root');
+    this.crumb.items = segs.map((p, i) => ({
+      id: p.id,
+      label: p.name,
+      disabled: i === segs.length - 1,
+    }));
+    this._refreshTree();
+
+    const alive = new Set(this._listItems.map((it) => it.id));
+    this._selection.setOrder(() => this._listItems.map((it) => it.id));
+    const kept = this._selection.ids.filter((id) => alive.has(id));
+    if (kept.length !== this._selection.ids.length) this._selection.select(kept);
+
+    this._syncSelection();
+    this._syncChrome();
+    this._syncStatus();
+    return this;
+  }
+
   _paintCols() {
     const list = this._view === 'list';
     this._colsEl.hidden = !list;
@@ -970,7 +1170,7 @@ export class FileManagerApp {
       this.props.setValues({
         name: node.name,
         type: typeLabelOf(node),
-        size: formatBytes(m.sizeOf(id)),
+        size: (this._isHost() && node.kind === 'folder') ? '—' : formatBytes(m.sizeOf(id)),
         mtime: formatTime(node.mtime),
         path: m.pathText(id) || '根目录',
       });
@@ -983,7 +1183,9 @@ export class FileManagerApp {
       this._previewIcon.innerHTML = iconSvg('info', 34);
       this._previewName.textContent = `${ids.length} 个项目`;
       const total = ids.reduce((sum, id) => sum + m.sizeOf(id), 0);
-      this._multiEl.textContent = `已选 ${ids.length} 项 · 合计 ${formatBytes(total)}`;
+      this._multiEl.textContent = this._isHost()
+        ? `已选 ${ids.length} 项 · 文件合计 ${formatBytes(total)}`
+        : `已选 ${ids.length} 项 · 合计 ${formatBytes(total)}`;
       this._multiEl.hidden = false;
       this._emptyDetail.hidden = true;
       this.props.el.hidden = true;
@@ -1007,7 +1209,9 @@ export class FileManagerApp {
     this.backBtn.disabled = this._histAt <= 0;
     this.forwardBtn.disabled = this._histAt >= this._history.length - 1;
     const parent = m.parentOf(this._currentId);
-    this.upBtn.disabled = !parent || parent.id === 'root';
+    this.upBtn.disabled = this._isHost()
+      ? this._currentId === 'root'
+      : (!parent || parent.id === 'root');
     this.undoBtn.disabled = !m.canUndo;
     this.redoBtn.disabled = !m.canRedo;
     this.menu.set({ items: this._menuItems() });
@@ -1058,12 +1262,27 @@ export class FileManagerApp {
   }
 
   _refreshNow() {
-    if (this.hostMode && this._model && typeof this._model.loadFolder === 'function') {
+    if (this._isHost()) {
       const id = this._currentId;
-      this._model.loadFolder(id, { force: true }).then((ok) => {
-        if (ok && !this._disposed) this._setStatusMessage('已刷新');
+      this._hostLoading = true;
+      this._hostError = '';
+      this.refresh();
+      return this._model.openDir(id).then(async (res) => {
+        if (this._disposed) return;
+        if (res && res.stale) return;
+        this._hostLoading = false;
+        if (!res || !res.ok) {
+          this._hostError = (res && res.message) || '读取目录失败';
+          this._notice(`刷新失败：${this._hostError}`, 'danger');
+          this.refresh();
+          return;
+        }
+        const expanded = [...this._hostTreeExpanded].filter((x) => x !== id);
+        await this._model.reloadTree(expanded, id);
+        if (this._disposed) return;
+        this.refresh();
+        this._setStatusMessage('已刷新');
       });
-      return;
     }
     this.studio.store.flushAll();
     this.refresh();
@@ -1073,6 +1292,7 @@ export class FileManagerApp {
   /* ── 导航 ─────────────────────────────────────────────────── */
 
   navigate(id, { push = true, select = null } = {}) {
+    if (this._isHost()) return this._navigateHost(id, { push, select });
     const node = this._model.node(id);
     if (!node || node.kind !== 'folder') return this;
     if (this._query) {
@@ -1091,13 +1311,69 @@ export class FileManagerApp {
     this._currentId = id;
     this._selection.clear();
     this.refresh();
-    if (select && this._listItems.some((it) => it.id === select)) {
-      this._selection.select([select]);
-    }
     return this;
   }
 
+  /** host 模式导航：直接读 OS；先渲染加载态，返回 Promise。 */
+  _navigateHost(id, { push = true, select = null } = {}) {
+    if (this._disposed) return Promise.resolve(this);
+    const rel = typeof this._model.relOf === 'function' ? this._model.relOf(id) : null;
+    if (rel == null) return Promise.resolve(this);
+    const known = this._model.node(id);
+    if (known && known.kind !== 'folder') return Promise.resolve(this);
+    if (this._query) {
+      this._query = '';
+      if (this.search) this.search.value = '';
+    }
+    if (push) {
+      if (this._history[this._histAt] !== id) {
+        this._history = this._history.slice(0, this._histAt + 1);
+        this._history.push(id);
+        this._histAt = this._history.length - 1;
+      }
+    } else if (this._history[this._histAt] !== id) {
+      this._history[this._histAt] = id;
+    }
+    this._currentId = id;
+    this._selection.clear();
+    this._hostLoading = true;
+    this._hostError = '';
+    this.refresh();
+    const seq = ++this._navSeq;
+    // 非根目录：当前目录直读与根/祖先树分支并行读 OS；根目录的 openDir 已覆盖 root 树分支。
+    const treeReady = rel ? this._model.ensureTreePath(id) : Promise.resolve(true);
+    return this._model.openDir(id).then(async (res) => {
+      if (this._disposed || seq !== this._navSeq) return this;
+      if (res && res.stale) return this;
+      this._hostLoading = false;
+      if (!res || !res.ok) {
+        this._hostError = (res && res.message) || '读取目录失败';
+        this._notice(`打开文件夹失败：${this._hostError}`, 'danger');
+        this.refresh();
+        this._setStatusMessage(`操作失败：${this._hostError}`);
+        return this;
+      }
+      this._hostError = '';
+      if (rel) await treeReady;
+      if (this._disposed || seq !== this._navSeq) return this;
+      for (const p of this._model.path(id)) {
+        if (p.id !== id) this._hostTreeExpanded.add(p.id);
+      }
+      this.refresh();
+      if (select && this._listItems.some((it) => it.id === select)) {
+        this._selection.select([select]);
+      }
+      return this;
+    });
+  }
+
   back() {
+    if (this._isHost()) {
+      if (this._histAt <= 0) return this;
+      this._histAt -= 1;
+      this._selection.clear();
+      return this._navigateHost(this._history[this._histAt], { push: false });
+    }
     if (this._histAt <= 0) return this;
     this._histAt -= 1;
     this._currentId = this._history[this._histAt];
@@ -1107,6 +1383,12 @@ export class FileManagerApp {
   }
 
   forward() {
+    if (this._isHost()) {
+      if (this._histAt >= this._history.length - 1) return this;
+      this._histAt += 1;
+      this._selection.clear();
+      return this._navigateHost(this._history[this._histAt], { push: false });
+    }
     if (this._histAt >= this._history.length - 1) return this;
     this._histAt += 1;
     this._currentId = this._history[this._histAt];
@@ -1117,7 +1399,8 @@ export class FileManagerApp {
 
   up() {
     const parent = this._model.parentOf(this._currentId);
-    if (!parent || parent.id === 'root') return this;
+    if (!parent) return this;
+    if (!this._isHost() && parent.id === 'root') return this;
     return this.navigate(parent.id);
   }
 
@@ -1255,7 +1538,8 @@ export class FileManagerApp {
     const next = d.value == null ? '' : String(d.value);
     if (next === node.name) return;
 
-    const checked = validateName(next, parent.children, id);
+    const siblings = this._isHost() ? this._model.currentEntries() : parent.children;
+    const checked = validateName(next, siblings, id);
     if (!checked.ok) {
       this._notice(checked.message, 'danger');
       this.props.setValues({ name: node.name });
@@ -1446,7 +1730,7 @@ export class FileManagerApp {
       case 'sort-size':
       case 'sort-mtime': this._setSort(name.slice(5)); break;
       case 'expand-all': this.expandAll(); break;
-      case 'collapse-all': this.tree.setExpanded([]); break;
+      case 'collapse-all': this.collapseAll(); break;
       case 'shortcuts': this._showShortcuts(); break;
       case 'selftest': this.runSelfTest(); break;
       default: break;
@@ -1559,20 +1843,50 @@ export class FileManagerApp {
         break;
       case 'select-all': this._selectAll(); break;
       case 'refresh': this._refreshNow(); break;
-      case 'tree-expand': if (ctx.id != null) this.tree.expand(ctx.id); break;
-      case 'tree-collapse': if (ctx.id != null) this.tree.collapse(ctx.id); break;
+      case 'tree-expand':
+        if (ctx.id != null) {
+          if (this._isHost()) this._onTree({ action: 'expand', id: ctx.id });
+          else this.tree.expand(ctx.id);
+        }
+        break;
+      case 'tree-collapse':
+        if (ctx.id != null) {
+          if (this._isHost()) this._onTree({ action: 'collapse', id: ctx.id });
+          else this.tree.collapse(ctx.id);
+        }
+        break;
       case 'expand-all': this.expandAll(); break;
-      case 'collapse-all': this.tree.setExpanded([]); break;
+      case 'collapse-all': this.collapseAll(); break;
       default: break;
     }
   }
 
   expandAll() {
+    if (this._isHost()) {
+      // 不枚举整棵树：只展开当前路径上已经读到的分支。
+      for (const p of this._model.path(this._currentId)) {
+        if (p.id !== this._currentId) {
+          this._hostTreeExpanded.add(p.id);
+        }
+      }
+      this._refreshTree();
+      this._setStatusMessage('已展开当前路径（本地模式不枚举整棵树）');
+      return this;
+    }
     const ids = this._model.allNodes()
       .filter((n) => n.kind === 'folder' && n.id !== 'root')
       .map((n) => n.id);
     this.tree.setExpanded(ids);
     this._setStatusMessage('已展开全部文件夹');
+    return this;
+  }
+
+  collapseAll() {
+    if (this._isHost()) {
+      for (const id of [...this._hostTreeExpanded]) this._model.dropTree(id);
+      this._hostTreeExpanded.clear();
+    }
+    this.tree.setExpanded([]);
     return this;
   }
 
@@ -1636,7 +1950,9 @@ export class FileManagerApp {
       kind: 'about',
       title: '关于',
       width: 460,
-      text: 'WBKit 文件管理器 · FM1\n虚拟文件系统 Demo：模型、持久化、撤销重做、列表/网格、搜索排序、拖放与右键菜单。\n数据保存在当前浏览器，不读写真实磁盘。',
+      text: this.hostMode
+        ? '本地文件管理器 · FM1（app_host）\n异步直读本地文件系统，不维护目录树缓存；所有修改直接落盘，删除不可撤销。\n搜索只覆盖当前目录；文件夹不递归统计大小；不会枚举整棵目录树。'
+        : 'WBKit 文件管理器 · FM1\n虚拟文件系统 Demo：模型、持久化、撤销重做、列表/网格、搜索排序、拖放与右键菜单。\n数据保存在当前浏览器，不读写真实磁盘。',
       buttons: [{ text: '关闭', action: 'close' }],
     });
   }
@@ -1781,7 +2097,11 @@ export class FileManagerApp {
   }) {
     const folder = this._model.node(folderId);
     if (!folder || folder.kind !== 'folder') return null;
-    const siblings = folder.children;
+    const siblings = this._isHost()
+      ? (folderId === this._currentId
+        ? this._model.currentEntries()
+        : (this._model.treeFolders(folderId) || []))
+      : folder.children;
 
     const input = new TextInput({
       label: '名称',

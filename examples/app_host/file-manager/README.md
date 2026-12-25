@@ -3,6 +3,7 @@
 把 WBKit 的 `apps/file-manager` 改造成运行在 `agave_app` 上的本地文件管理器案例。
 
 - **不是 Electron 应用**：页面只看到 `window.hostFs` 和 `window.hostWindow`，不暴露 Electron 品牌 API；主进程使用 `app_host` 的薄宿主能力（App Realm + 预加载桥 + 无边框窗口）。
+- **异步直读，不做目录树缓存**：导航、刷新、展开树、写操作之后都通过宿主异步桥重新向 OS 读取；页面只保留当前目录视图快照和正在展开的树分支，折叠即丢弃，没有后台预扫、整树枚举或子树 rebase。
 - **控件不分裂**：WBKit 依赖闭包固定在 `web/` 下（`controls/`、`core/`、`composite/`、`theme/`、`editors/`、`studio.js`，清单见 `web/vendor.manifest.json`）。需要扩充控件时先改 wb 仓库，再重新固定闭包；不要在 agave 里另写一份控件。
 - **单根目录沙箱**：宿主只允许访问一个根目录；页面只传相对路径，越界路径（`..`、绝对路径、盘符、非法名称）在宿主侧拒绝，列表中跳过符号链接/重解析点。
 
@@ -11,15 +12,15 @@
 ```
 examples/app_host/file-manager/
 ├─ package.json          # main: main.js
-├─ main.js               # App Realm：Window 生命周期 + IPC + 文件系统沙箱
+├─ main.js               # App Realm：Window 生命周期 + IPC + 文件系统沙箱（读接口走异步 fs）
 ├─ preload.js            # view_bridge 之后注入：暴露 hostFs / hostWindow
 └─ web/
    ├─ vendor.manifest.json
    ├─ controls|core|composite|theme|editors/studio.js   # WBKit 固定闭包
    └─ apps/file-manager/
       ├─ index.html      # 异步 boot：host 模式 / 虚拟演示模式
-      ├─ app.js          # WBKit FileManagerApp 的案例适配版
-      ├─ host-model.js   # HostFileModel：FileModel 接口的本地文件系统实现
+      ├─ app.js          # WBKit FileManagerApp 的案例适配版（host 模式走异步导航/刷新）
+      ├─ host-model.js   # HostFileModel：异步直读适配器 + 当前视图快照
       ├─ host-selftest.js
       ├─ model.js / seed.js / selftest.js / file-manager.css
 ```
@@ -53,7 +54,7 @@ icacls build-zig-native\agave_app.exe
 
 ## 宿主文件系统桥
 
-`main.js` 在 App Realm 里用 Ant 的 Node builtin `fs` 实现同步磁盘操作，通过 `ipcMain.handle` 暴露：
+`main.js` 在 App Realm 里用 Ant 的 Node builtin `fs` 实现，通过 `ipcMain.handle` 暴露。`fm:init` / `fm:list` 的路径解析（`realpath`/`lstat`）、目录枚举（`readdir`）和逐项 `lstat` 使用 `fs.promises.*` 异步 API，不阻塞 App Realm；`copy`/`move` 完成后也异步返回目标目录列表。
 
 | 通道 | 参数 | 返回 |
 | --- | --- | --- |
@@ -69,35 +70,41 @@ icacls build-zig-native\agave_app.exe
 | `fm:report` | `data` | 写入 `AGAVE_FM_REPORT` 指定的 JSON（自检用） |
 | `fm:diag` | `text` | 追加到 `AGAVE_FM_DIAG` 指定的日志（诊断用） |
 
-所有条目形状：`{ name, rel, kind: 'folder'|'file', size?, mtime }`，`rel` 为相对根目录的 POSIX 路径（根目录是空串）。
+所有条目形状：`{ name, rel, kind: 'folder'|'file', size, mtime }`，`rel` 为相对根目录的 POSIX 路径（根目录是空串）。
 
 `preload.js` 把上述通道包装成：
 
 - `window.hostFs.init/list/mkdir/createFile/rename/remove/copy/move/report/diag`
 - `window.hostWindow.minimize/toggleMaximize/close/state`
 
-## 页面模型与懒加载
+## 页面模型：异步直读
 
-`host-model.js` 的 `HostFileModel` 保持与原 `FileModel` 相同的读接口（同步、走内存缓存），写接口返回 Promise：
+`host-model.js` 的 `HostFileModel` 不再缓存目录树。节点 id 直接编码相对路径：根为 `root`，其余为 `r:<rel>`，因此改名/移动后 id 自然变化，不需要 `_byId` 映射或子树 rebase。
 
-- 节点 id 只在会话内稳定；改名/移动后保持 id 并重定位整棵已缓存子树的 `_rel`；
-- `loadFolder(id, { force, silent })` 懒加载；`isLoaded(id)` 判断目录是否加载过；加载失败也会标记为已加载并记住 `_loadError`，避免刷新循环；
-- 启动后对根目录子文件夹做 BFS 预扫（最多 2 层、60 个目录，约 250ms 合并一次刷新），让顶部层级能显示展开箭头；
-- 树的 `expand` 事件触发 `model.loadFolder(id)`，进入未加载目录或点刷新时也会按需加载；
-- 搜索只覆盖当前已加载的缓存树；目录大小只统计已加载子树；
-- 没有撤销/重做（`canUndo/canRedo === false`），删除会直接写入磁盘，确认框文案已改为不可撤销；
-- host 模式下隐藏“重置演示数据/运行自检”；“刷新”重新读当前目录。
+视图状态只有两类：
+
+- **当前目录快照**：最近一次 `openDir(id)` 从宿主读回的 entries、加载态、错误信息；页面渲染时的 `node()` / `list()` / `stats()` 只读这份快照。
+- **树展开分支**：`_treeFolders` 只保存当前画面上展开的文件夹级列表。展开时调用 `model.loadTree(id)` 实时读 OS；折叠时 `dropTree(id)` 丢弃该分支及其后代，下次展开重新读盘。未展开的文件夹只放一个禁用的“正在加载…”占位子项以显示展开箭头。
+
+操作流程：
+
+- 导航：`app.navigate(id)` 先渲染加载态，再 `await model.openDir(id)` 直读当前目录，然后 `ensureTreePath(id)` 重读根和祖先分支，最后刷新列表/面包屑/树/状态栏。
+- 刷新：`app._refreshNow()` 直接重读当前目录 + 根 + 已展开分支；外部在磁盘上新增/删除的文件会立刻出现或消失。
+- 树展开/折叠：`_onTreeHost()` 直接调用 `loadTree` / `dropTree`，不再走“已加载就跳过”的缓存判断。
+- 写操作（新建、改名、复制、移动、删除）：`HostFileModel` 直接调用宿主，成功后重新 `openDir(currentId)` 并 `reloadTree(已展开分支, currentId)`；当前目录被外部删除或属于被删目录时自动回退到根目录。之后通知 app 刷新。
+- 搜索只覆盖当前目录（`_recursive` 在 host 模式下禁用为“仅当前目录”）；文件夹不递归统计大小，列表/详情里文件夹大小显示 `—`，状态栏只统计当前目录的直接文件。
+- 没有撤销/重做（`canUndo/canRedo === false`），删除直接落盘，确认框文案为不可撤销；host 模式下隐藏“重置演示数据/运行自检/展开全部”。
 
 `index.html` 的启动顺序：
 
-1. 检测 `window.hostFs`，有则 `HostFileModel.create(window.hostFs)`，初始页为 `root`；
+1. 检测 `window.hostFs`，有则 `HostFileModel.create(window.hostFs)`（异步 `host.init()`），初始页为 `root`；
 2. 没有 `hostFs`，或 URL 带 `?virtual=1`，回退到原版 `FileModel` 种子数据（演示/回归模式）；
 3. `?selftest=1` 跑原版 28 项 UI 自检（虚拟模式）；
 4. `?hostselftest=1` 跑 `host-selftest.js`，把报告交给 `hostFs.report` 后关闭窗口。
 
 ## 自检
 
-端到端（真实 `agave_app.exe` + 临时夹具根目录，会覆盖创建/改名/复制/移动/删除/刷新/沙箱拒绝/窗口按钮等 12 组检查）：
+端到端（真实 `agave_app.exe` + 临时夹具根目录，覆盖异步直读、无缓存重读、懒加载树、增删改复制移动、文件夹子树、冲突/禁止操作、当前祖先删除回退、外部磁盘变更刷新、前进后退、沙箱拒绝、窗口按钮等 14 组检查）：
 
 ```powershell
 pwsh -File tools\run_file_manager_example_test.ps1
@@ -116,6 +123,8 @@ build-zig-native\agave_shell.exe --probe "file:///E:/mybrowsers/agave/examples/a
 
 - 仅一个根目录，不支持多盘符切换；默认是用户主目录，可用 `AGAVE_FM_ROOT` 覆盖。
 - 符号链接/重解析点不显示、不复制、不跟随，避免逃出沙箱。
-- 写操作是同步 `fs` 调用（跨 IPC 异步回复），超大文件/目录会短暂阻塞 App Realm。
-- 文件打开（双击）仍只显示提示，尚未调用系统默认程序。
+- 目录列表读路径已异步化；写操作（`mkdir/createFile/rename/remove/copy/move` 的磁盘部分）仍是同步 `fs` 调用，超大目录复制/删除会阻塞 App Realm，后续可继续异步化或分片。
+- 树视图只保留当前展开分支；改名/移动后节点 id 随相对路径变化，选中项按新列表存活情况裁剪。
+- “移动到…”对话框的文件夹树只展示根目录和当前已读到的分支，不预扫整棵树；目标在未展开分支时，可先在主树展开或直接剪切后导航到目标再粘贴。
+- 搜索不做整树递归；文件打开（双击）仍只显示提示，尚未调用系统默认程序。
 - `copy` 失败会回滚本次已复制的目标项；`move` 跨卷时回退为复制后删除。

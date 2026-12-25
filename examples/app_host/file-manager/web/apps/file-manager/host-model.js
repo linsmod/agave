@@ -1,40 +1,31 @@
 /*!
- * host-model.js · app_host 本地文件系统模型
+ * host-model.js · app_host 本地文件系统直读模型
  * ------------------------------------------------------------------
- * 给 WBKit file-manager 的 FileModel 接口做一层本地文件系统实现：
- * - 读 API 保持同步（页面渲染热路径），数据来自按目录懒加载的内存缓存；
- * - 写 API 返回 Promise，落到 preload 注入的 window.hostFs 异步桥；
- * - 节点 id 只在本次会话内稳定，真实路径永远通过 id 映射，不直接拼进页面；
- * - 所有 host 调用只带“根目录内的相对路径”（root 为空串），越界检查在宿主侧。
- *
- * 与 FileModel 的差异：
- * - 没有撤销/重做历史（真实磁盘操作不做整树快照）；
- * - 目录大小只统计已加载的子项，未加载目录按 0 处理；
- * - 搜索只覆盖已加载的目录树。
+ * 不再维护目录树缓存：
+ * - 目录内容只保留“当前视图快照”（当前目录 entries）和正在展开的树分支；
+ * - 导航/刷新/展开/写操作之后都用宿主异步桥重新向 OS 读取；
+ * - 页面读接口仍是同步的，但只读当前快照，不跨目录缓存；
+ * - 节点 id 直接编码相对路径：根为 root，其余为 r:<rel>，改名/移动后 id 自然变化；
+ * - 没有后台预扫、没有整树枚举、没有子树 rebase。
  */
 
-import { validateName } from './model.js';
+const ROOT_ID = 'root';
+const REL_PREFIX = 'r:';
 
-const MAX_SCAN_DEPTH = 2;
-const MAX_SCAN_DIRS = 60;
-const SCAN_NOTIFY_MS = 250;
+export function idOfRel(rel) {
+  const norm = normalizeRel(rel);
+  if (norm == null) return null;
+  return norm ? REL_PREFIX + norm : ROOT_ID;
+}
+
+export function relOfId(id) {
+  if (id === ROOT_ID) return '';
+  if (typeof id !== 'string' || !id.startsWith(REL_PREFIX)) return null;
+  return normalizeRel(id.slice(REL_PREFIX.length));
+}
 
 function fail(code, message) {
   return { ok: false, code, message };
-}
-
-function joinRel(dir, name) {
-  return dir ? `${dir}/${name}` : name;
-}
-
-function parentRel(rel) {
-  const i = rel.lastIndexOf('/');
-  return i < 0 ? '' : rel.slice(0, i);
-}
-
-function baseName(rel) {
-  const i = rel.lastIndexOf('/');
-  return i < 0 ? rel : rel.slice(i + 1);
 }
 
 function normalizeRel(rel) {
@@ -42,44 +33,103 @@ function normalizeRel(rel) {
   s = s.replace(/\\/g, '/');
   if (s === '.' || s === '/') return '';
   while (s.startsWith('/')) s = s.slice(1);
-  if (!s || s.split('/').some((p) => p === '..' || p === '.' || p === '')) return null;
-  return s;
+  if (!s) return '';
+  const parts = s.split('/');
+  if (parts.some((p) => p === '' || p === '.' || p === '..')) return null;
+  return parts.join('/');
 }
 
-/** 文件夹大小 = 已加载子树求和；文件就是 size。 */
-function nodeSize(node) {
-  if (!node || node.kind !== 'folder') return Math.max(0, Number(node && node.size) || 0);
-  let total = 0;
-  for (const child of node.children || []) total += nodeSize(child);
-  return total;
+function baseName(rel) {
+  const i = rel.lastIndexOf('/');
+  return i < 0 ? rel : rel.slice(i + 1);
+}
+
+function parentRelOf(rel) {
+  const i = rel.lastIndexOf('/');
+  return i < 0 ? '' : rel.slice(0, i);
+}
+
+function isInsideRel(child, parent) {
+  if (!parent) return true;
+  return child === parent || child.startsWith(parent + '/');
+}
+
+function normalizeEntry(raw, parentRel) {
+  if (!raw || (raw.kind !== 'folder' && raw.kind !== 'file')) return null;
+  const name = raw.name == null ? '' : String(raw.name);
+  if (!name) return null;
+  const rel = normalizeRel(raw.rel != null ? raw.rel : (parentRel ? parentRel + '/' + name : name));
+  if (rel == null || !rel) return null;
+  const node = {
+    id: REL_PREFIX + rel,
+    rel,
+    name,
+    kind: raw.kind,
+    size: raw.kind === 'folder' ? 0 : Math.max(0, Number(raw.size) || 0),
+    mtime: Number(raw.mtime) || 0,
+  };
+  return node;
+}
+
+function normalizeEntries(list, parentRel) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const node = normalizeEntry(raw, parentRel);
+    if (!node || seen.has(node.rel)) continue;
+    seen.add(node.rel);
+    out.push(node);
+  }
+  return out;
+}
+
+function foldersOf(entries) {
+  return (entries || []).filter((n) => n && n.kind === 'folder');
+}
+
+function compareItems(a, b, sortKey, dir) {
+  const fa = a.kind === 'folder' ? 0 : 1;
+  const fb = b.kind === 'folder' ? 0 : 1;
+  if (fa !== fb) return fa - fb;
+  const cmpName = (x, y) => String(x.name).localeCompare(String(y.name), 'zh-Hans-CN');
+  let v = 0;
+  if (sortKey === 'size') v = (Number(a.size) || 0) - (Number(b.size) || 0);
+  else if (sortKey === 'mtime') v = (Number(a.mtime) || 0) - (Number(b.mtime) || 0);
+  else if (sortKey === 'kind') v = String(a.kind).localeCompare(String(b.kind)) || cmpName(a, b);
+  else v = cmpName(a, b);
+  if (v) return v * dir;
+  const tie = cmpName(a, b);
+  if (tie) return tie * dir;
+  return String(a.id).localeCompare(String(b.id));
 }
 
 export class HostFileModel {
   constructor(host, { rootName = '', entries = [] } = {}) {
     this._host = host;
-    this._seq = 0;
-    this._subs = new Set();
-    this._byId = new Map();
-    this._parent = new Map();
-    this._idToRel = new Map();
-    this._relToId = new Map();
-    this._loading = new Map();
-    this._disposed = false;
-    this._scanning = false;
-
-    this._tree = {
-      id: 'root',
-      name: rootName || '根目录',
+    this._rootName = rootName || '根目录';
+    this._rootNode = {
+      id: ROOT_ID,
+      rel: '',
+      name: this._rootName,
       kind: 'folder',
-      children: [],
-      mtime: Date.now(),
-      _rel: '',
-      _loaded: true,
+      size: 0,
+      mtime: 0,
     };
-    this._byId.set('root', this._tree);
-    this._idToRel.set('root', '');
-    this._relToId.set('', 'root');
-    this._applyEntries('root', entries || []);
+
+    // 当前视图：只保存最近一次 openDir 的目录内容和加载状态。
+    this._currentId = ROOT_ID;
+    this._entries = normalizeEntries(entries, '');
+    this._loading = false;
+    this._error = '';
+
+    // 树视图：只保存当前显示出来的已展开分支（folder 级），不是跨目录缓存。
+    this._treeFolders = new Map();
+    this._treeFolders.set(ROOT_ID, foldersOf(this._entries));
+
+    this._reqSeq = 0;
+    this._expandedProvider = null;
+    this._subs = new Set();
+    this._disposed = false;
   }
 
   static async create(host) {
@@ -87,589 +137,424 @@ export class HostFileModel {
     if (!res || !res.ok) {
       throw new Error((res && res.message) || '无法读取本地根目录');
     }
-    const model = new HostFileModel(host, {
+    return new HostFileModel(host, {
       rootName: res.rootName || '',
       entries: res.entries || [],
     });
-    model.startBackgroundScan();
-    return model;
   }
 
-  get rootId() { return 'root'; }
+  /* ── 元信息与基础读接口（同步，只读当前快照/树视图） ───────── */
+
+  get rootId() { return ROOT_ID; }
+  get rootName() { return this._rootName; }
+  get currentId() { return this._currentId; }
+  get loading() { return this._loading; }
+  get error() { return this._error; }
   get canUndo() { return false; }
   get canRedo() { return false; }
   get historyLabel() { return ''; }
   get redoLabel() { return ''; }
   get historyDepth() { return 0; }
 
-  /* ── 缓存维护 ─────────────────────────────────────────────── */
+  idOf(rel) { return idOfRel(rel); }
+  relOf(id) { return relOfId(id); }
 
-  _idForRel(rel) {
-    let id = this._relToId.get(rel);
-    if (!id) {
-      this._seq += 1;
-      id = `h${this._seq}`;
-      this._relToId.set(rel, id);
-      this._idToRel.set(id, rel);
-    }
-    return id;
+  currentEntries() {
+    return this._entries.slice();
   }
 
-  _applyEntries(parentId, entries) {
-    const parent = this._byId.get(parentId);
-    if (!parent || parent.kind !== 'folder') return;
-    const parentPath = this._idToRel.get(parentId) || '';
-    const children = [];
-    const seen = new Set();
-
-    for (const raw of entries || []) {
-      if (!raw || raw.kind !== 'folder' && raw.kind !== 'file') continue;
-      const name = raw.name == null ? '' : String(raw.name);
-      if (!name) continue;
-      const rel = normalizeRel(raw.rel != null ? raw.rel : joinRel(parentPath, name));
-      if (rel == null || !rel) continue;
-      if (!seen.has(rel)) seen.add(rel);
-
-      const id = this._idForRel(rel);
-      let node = this._byId.get(id);
-      const kind = raw.kind;
-
-      if (!node) {
-        node = {
-          id,
-          name,
-          kind,
-          mtime: Number(raw.mtime) || 0,
-          _rel: rel,
-          _loaded: kind !== 'folder',
-          children: kind === 'folder' ? [] : undefined,
-        };
-        if (kind !== 'folder') node.size = Math.max(0, Number(raw.size) || 0);
-        this._byId.set(id, node);
-      } else {
-        node.name = name;
-        node.kind = kind;
-        node.mtime = Number(raw.mtime) || 0;
-        node._rel = rel;
-        if (kind === 'folder') {
-          if (!Array.isArray(node.children)) {
-            node.children = [];
-            node._loaded = false;
-            delete node.size;
-          }
-        } else {
-          node.size = Math.max(0, Number(raw.size) || 0);
-          delete node.children;
-          node._loaded = true;
-        }
-      }
-      this._parent.set(id, parent);
-      children.push(node);
-    }
-
-    for (const old of parent.children || []) {
-      if (!seen.has(old._rel) && old.id !== parentId) this._dropSubtree(old.id);
-    }
-    parent.children = children;
-    parent._loaded = true;
+  treeFolders(id) {
+    return this._treeFolders.has(id) ? this._treeFolders.get(id).slice() : null;
   }
 
-  _dropSubtree(id) {
-    const node = this._byId.get(id);
-    if (!node || id === 'root') return;
-    if (Array.isArray(node.children)) {
-      for (const child of node.children.slice()) this._dropSubtree(child.id);
-    }
-    const rel = this._idToRel.get(id);
-    if (rel != null && this._relToId.get(rel) === id) this._relToId.delete(rel);
-    this._idToRel.delete(id);
-    this._parent.delete(id);
-    this._byId.delete(id);
+  treeLoaded(id) {
+    return this._treeFolders.has(id);
   }
 
-  /** 节点改名/移动后，整棵已缓存子树的相对路径一起重定位，id 保持不变。 */
-  _rebaseNode(id, oldRel, newRel) {
-    if (oldRel === newRel) return;
-    const prefix = oldRel + '/';
-    const ids = [];
-    for (const [nodeId, rel] of this._idToRel) {
-      if (rel === oldRel || rel.startsWith(prefix)) ids.push([nodeId, rel]);
-    }
-    for (const [nodeId, rel] of ids) {
-      if (this._relToId.get(rel) === nodeId) this._relToId.delete(rel);
-    }
-    for (const [nodeId, rel] of ids) {
-      const next = rel === oldRel ? newRel : newRel + rel.slice(oldRel.length);
-      this._idToRel.set(nodeId, next);
-      this._relToId.set(next, nodeId);
-      const node = this._byId.get(nodeId);
-      if (node) node._rel = next;
-    }
+  setExpandedProvider(fn) {
+    this._expandedProvider = typeof fn === 'function' ? fn : null;
+  }
+
+  subscribe(fn) {
+    if (typeof fn !== 'function') return () => {};
+    this._subs.add(fn);
+    return () => this._subs.delete(fn);
   }
 
   _notify(event) {
     for (const fn of [...this._subs]) {
-      try {
-        fn(event);
-      } catch (err) {
-        console.error('[FM-host] model 订阅回调出错', err);
-      }
+      try { fn(event); } catch (err) { console.error('[FM-host] 订阅回调出错', err); }
     }
-  }
-
-  _call(op, args) {
-    if (this._disposed) return Promise.resolve(fail('DISPOSED', '模型已释放'));
-    return Promise.resolve().then(() => this._host[op].apply(this._host, args)).then(
-      (res) => (res && typeof res === 'object') ? res : fail('IO_ERROR', '宿主返回异常'),
-      (err) => fail('IO_ERROR', (err && err.message) || String(err)),
-    );
-  }
-
-  /* ── 懒加载 / 后台预扫 ───────────────────────────────────── */
-
-  isLoaded(id) {
-    const node = this._byId.get(id);
-    return !!node && (node.kind !== 'folder' || node._loaded === true);
-  }
-
-  loadFolder(id, { force = false, silent = false } = {}) {
-    const node = this._byId.get(id);
-    if (!node || node.kind !== 'folder' || this._disposed) return Promise.resolve(false);
-    if (!force && node._loaded) return Promise.resolve(true);
-    if (!force && this._loading.has(id)) return this._loading.get(id);
-
-    const rel = this._idToRel.get(id) || '';
-    const p = this._call('list', [rel]).then((res) => {
-      if (this._disposed) return false;
-      if (!res || !res.ok) {
-        node._loadError = (res && res.message) || '读取目录失败';
-        node._loaded = true;
-        node.children = [];
-        if (!silent) this._notify({ type: 'error', label: node._loadError });
-        return false;
-      }
-      node._loadError = null;
-      this._applyEntries(id, res.entries || []);
-      if (!silent) this._notify({ type: 'load', label: `已加载「${node.name}」` });
-      return true;
-    }).then((ok) => {
-      this._loading.delete(id);
-      return ok;
-    }, (err) => {
-      this._loading.delete(id);
-      node._loadError = (err && err.message) || '读取目录失败';
-      node._loaded = true;
-      node.children = [];
-      if (!silent) this._notify({ type: 'error', label: node._loadError });
-      return false;
-    });
-    this._loading.set(id, p);
-    return p;
-  }
-
-  startBackgroundScan() {
-    if (this._scanning || this._disposed) return;
-    this._scanning = true;
-    const queue = [];
-    for (const child of this._tree.children || []) {
-      if (child.kind === 'folder') queue.push({ id: child.id, depth: 1 });
-    }
-    let scanned = 0;
-    let lastNotify = 0;
-
-    const step = () => {
-      if (this._disposed || !queue.length || scanned >= MAX_SCAN_DIRS) {
-        this._scanning = false;
-        if (!this._disposed) this._notify({ type: 'scan', label: '目录扫描完成' });
-        return;
-      }
-      const item = queue.shift();
-      const node = this._byId.get(item.id);
-      if (!node || node.kind !== 'folder') return step();
-      const run = node._loaded ? Promise.resolve(true) : this.loadFolder(item.id, { silent: true });
-      run.then((ok) => {
-        if (this._disposed) return;
-        if (ok) {
-          scanned += 1;
-          if (item.depth < MAX_SCAN_DEPTH) {
-            for (const child of node.children || []) {
-              if (child.kind === 'folder') queue.push({ id: child.id, depth: item.depth + 1 });
-            }
-          }
-          const now = Date.now();
-          if (now - lastNotify >= SCAN_NOTIFY_MS) {
-            lastNotify = now;
-            this._notify({ type: 'scan', label: '正在扫描目录' });
-          }
-        }
-        setTimeout(step, 0);
-      });
-    };
-    step();
-  }
-
-  /* ── 读 API（同步，全部走缓存） ───────────────────────────── */
-
-  node(id) {
-    return this._byId.get(id) || null;
-  }
-
-  children(id) {
-    const node = this._byId.get(id);
-    return node && node.kind === 'folder' ? (node.children || []).slice() : [];
-  }
-
-  parentOf(id) {
-    return this._parent.get(id) || null;
-  }
-
-  path(id) {
-    const node = this._byId.get(id);
-    if (!node || id === 'root') return [];
-    const out = [];
-    let cur = node;
-    while (cur && cur.id !== 'root') {
-      out.push({ id: cur.id, name: cur.name });
-      cur = this._parent.get(cur.id);
-    }
-    return out.reverse();
-  }
-
-  pathText(id) {
-    return this.path(id).map((p) => p.name).join(' / ');
-  }
-
-  allNodes() {
-    return [...this._byId.values()];
-  }
-
-  sizeOf(id) {
-    const node = this._byId.get(id);
-    return node ? nodeSize(node) : 0;
-  }
-
-  stats(folderId) {
-    const out = { folders: 0, files: 0, bytes: 0 };
-    const start = this._byId.get(folderId);
-    if (!start || start.kind !== 'folder') return out;
-    const walk = (node) => {
-      for (const child of node.children || []) {
-        if (child.kind === 'folder') {
-          out.folders += 1;
-          walk(child);
-        } else {
-          out.files += 1;
-          out.bytes += Math.max(0, Number(child.size) || 0);
-        }
-      }
-    };
-    walk(start);
-    return out;
-  }
-
-  _rowSize(row) {
-    if (!row) return 0;
-    if (row.kind === 'folder') {
-      const live = this._byId.get(row.id);
-      return live ? nodeSize(live) : Math.max(0, Number(row.size) || 0);
-    }
-    return Math.max(0, Number(row.size) || 0);
-  }
-
-  sortItems(items, { sortKey = 'name', sortDir = 'asc' } = {}) {
-    const list = Array.isArray(items) ? items.slice() : [];
-    const dir = sortDir === 'desc' ? -1 : 1;
-    const cmpName = (a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
-    list.sort((a, b) => {
-      const fa = a.kind === 'folder' ? 0 : 1;
-      const fb = b.kind === 'folder' ? 0 : 1;
-      if (fa !== fb) return fa - fb;
-
-      let v = 0;
-      if (sortKey === 'size') v = this._rowSize(a) - this._rowSize(b);
-      else if (sortKey === 'mtime') v = (Number(a.mtime) || 0) - (Number(b.mtime) || 0);
-      else if (sortKey === 'kind') v = String(a.kind).localeCompare(String(b.kind)) || cmpName(a, b);
-      else v = cmpName(a, b);
-
-      if (v) return v * dir;
-      const tie = cmpName(a, b);
-      if (tie) return tie * dir;
-      return String(a.id).localeCompare(String(b.id));
-    });
-    return list;
-  }
-
-  search(folderId, query, { recursive = true } = {}) {
-    const start = this._byId.get(folderId);
-    const q = query == null ? '' : String(query).trim().toLowerCase();
-    if (!start || start.kind !== 'folder' || !q) return [];
-
-    const out = [];
-    const visit = (node, parent) => {
-      for (const child of node.children || []) {
-        if (String(child.name).toLowerCase().includes(q)) {
-          out.push({
-            id: child.id,
-            name: child.name,
-            kind: child.kind,
-            size: this._rowSize(child),
-            mtime: child.mtime,
-            pathText: parent ? this.pathText(parent.id) : '',
-          });
-        }
-        if (recursive && child.kind === 'folder' && child._loaded) visit(child, child);
-      }
-    };
-    visit(start, start);
-    return out;
-  }
-
-  list(folderId, { sortKey = 'name', sortDir = 'asc', query = '', recursive = true } = {}) {
-    const node = this._byId.get(folderId);
-    if (!node || node.kind !== 'folder') return [];
-    const q = query == null ? '' : String(query).trim();
-    if (q) return this.sortItems(this.search(folderId, q, { recursive }), { sortKey, sortDir });
-    return this.sortItems((node.children || []).map((child) => child), { sortKey, sortDir });
-  }
-
-  /* ── 写 API（异步，落到 hostFs） ──────────────────────────── */
-
-  _run(fn) {
-    if (this._disposed) return Promise.resolve(fail('DISPOSED', '模型已释放'));
-    return Promise.resolve().then(() => {
-      if (this._disposed) return fail('DISPOSED', '模型已释放');
-      return fn();
-    });
-  }
-
-  _validateInFolder(parent, name, selfId = null) {
-    return validateName(name, parent.children || [], selfId);
-  }
-
-  _isAncestor(ancestorId, id) {
-    let cur = this._byId.get(id);
-    while (cur) {
-      if (cur.id === ancestorId) return true;
-      cur = this._parent.get(cur.id);
-    }
-    return false;
-  }
-
-  createFolder(parentId, name) {
-    return this._run(async () => {
-      const parent = this._byId.get(parentId);
-      if (!parent) return fail('NOT_FOUND', '目标文件夹不存在');
-      if (parent.kind !== 'folder') return fail('NOT_A_FOLDER', '目标不是文件夹');
-      const checked = this._validateInFolder(parent, name);
-      if (!checked.ok) return checked;
-
-      const rel = this._idToRel.get(parentId) || '';
-      const res = await this._call('mkdir', [rel, checked.name]);
-      if (!res.ok) return res;
-      await this.loadFolder(parentId, { force: true, silent: true });
-      this._notify({ type: 'createFolder', label: `新建文件夹「${checked.name}」` });
-      return { ok: true, label: `新建文件夹「${checked.name}」` };
-    });
-  }
-
-  createFile(parentId, name, { size = null, ext = '' } = {}) {
-    return this._run(async () => {
-      const parent = this._byId.get(parentId);
-      if (!parent) return fail('NOT_FOUND', '目标文件夹不存在');
-      if (parent.kind !== 'folder') return fail('NOT_A_FOLDER', '目标不是文件夹');
-      const checked = this._validateInFolder(parent, name);
-      if (!checked.ok) return checked;
-
-      let finalName = checked.name;
-      const extension = ext == null ? '' : String(ext).replace(/^\.+/, '').trim();
-      if (extension && !/\.[^./\\]+$/.test(finalName)) {
-        finalName = `${finalName}.${extension}`;
-        const again = this._validateInFolder(parent, finalName);
-        if (!again.ok) return again;
-      }
-
-      const rel = this._idToRel.get(parentId) || '';
-      const res = await this._call('createFile', [rel, finalName]);
-      if (!res.ok) return res;
-      await this.loadFolder(parentId, { force: true, silent: true });
-      this._notify({ type: 'createFile', label: `新建文件「${finalName}」` });
-      return { ok: true, label: `新建文件「${finalName}」` };
-    });
-  }
-
-  rename(id, name) {
-    return this._run(async () => {
-      const node = this._byId.get(id);
-      if (!node) return fail('NOT_FOUND', '项目不存在');
-      if (id === 'root') return fail('FORBIDDEN', '根目录不能重命名');
-      const parent = this._parent.get(id);
-      if (!parent) return fail('FORBIDDEN', '根目录不能重命名');
-      const checked = validateName(name, parent.children || [], id);
-      if (!checked.ok) return checked;
-      if (checked.name === node.name) return fail('NOOP', '名称未改变');
-
-      const oldRel = this._idToRel.get(id) || '';
-      const res = await this._call('rename', [oldRel, checked.name]);
-      if (!res.ok) return res;
-      const entry = res.entry || {};
-      const newRel = normalizeRel(entry.rel != null ? entry.rel : joinRel(parentRel(oldRel), entry.name || checked.name));
-      if (newRel == null) return fail('IO_ERROR', '宿主返回了非法路径');
-      const oldName = node.name;
-      this._rebaseNode(id, oldRel, newRel);
-      node.name = entry.name || baseName(newRel);
-      node.mtime = Number(entry.mtime) || Date.now();
-      const label = `重命名「${oldName}」→「${node.name}」`;
-      this._notify({ type: 'rename', label });
-      return { ok: true, label };
-    });
-  }
-
-  remove(ids) {
-    return this._run(async () => {
-      const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
-      if (!list.length) return fail('NOT_FOUND', '没有选中要删除的项目');
-      const top = [];
-      for (const id of list) {
-        const node = this._byId.get(id);
-        if (!node) return fail('NOT_FOUND', `项目不存在：${id}`);
-        if (id === 'root') return fail('FORBIDDEN', '根目录不能删除');
-        top.push(node);
-      }
-      const chosen = top.filter((node) => !top.some((other) => (
-        other !== node && this._isAncestor(other.id, node.id)
-      )));
-      const rels = chosen.map((node) => this._idToRel.get(node.id) || '').filter(Boolean);
-      if (!rels.length) return fail('FORBIDDEN', '根目录不能删除');
-      const res = await this._call('remove', [rels]);
-      if (!res.ok) return res;
-
-      for (const node of chosen) {
-        const parent = this._parent.get(node.id);
-        if (parent && Array.isArray(parent.children)) {
-          parent.children = parent.children.filter((child) => child.id !== node.id);
-        }
-        this._dropSubtree(node.id);
-      }
-      const label = chosen.length === 1
-        ? `删除「${chosen[0].name}」`
-        : `删除 ${chosen.length} 项`;
-      this._notify({ type: 'remove', label });
-      return { ok: true, label };
-    });
-  }
-
-  move(ids, targetId) {
-    return this._run(async () => {
-      const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
-      if (!list.length) return fail('NOT_FOUND', '没有选中要移动的项目');
-      const target = this._byId.get(targetId);
-      if (!target) return fail('NOT_FOUND', '目标文件夹不存在');
-      if (target.kind !== 'folder') return fail('NOT_A_FOLDER', '目标不是文件夹');
-
-      const sources = [];
-      for (const id of list) {
-        const node = this._byId.get(id);
-        if (!node) return fail('NOT_FOUND', `项目不存在：${id}`);
-        if (id === 'root') return fail('FORBIDDEN', '根目录不能移动');
-        if (id === targetId || this._isAncestor(id, targetId)) {
-          return fail('FORBIDDEN', '不能把文件夹放进自己的子孙');
-        }
-        const parent = this._parent.get(id);
-        if (!parent) return fail('FORBIDDEN', '根目录不能移动');
-        if (parent.id === targetId) continue;
-        const conflict = validateName(node.name, target.children || []);
-        if (!conflict.ok) return fail('CONFLICT', `目标文件夹里已有「${node.name}」`);
-        sources.push(node);
-      }
-      if (!sources.length) return fail('NOOP', '项目已在该文件夹中');
-
-      const rels = sources.map((node) => this._idToRel.get(node.id) || '').filter(Boolean);
-      const targetRel = this._idToRel.get(targetId) || '';
-      const res = await this._call('move', [rels, targetRel]);
-      if (!res.ok) return res;
-
-      for (const node of sources) {
-        const oldParent = this._parent.get(node.id);
-        if (oldParent && Array.isArray(oldParent.children)) {
-          oldParent.children = oldParent.children.filter((child) => child.id !== node.id);
-        }
-        const oldRel = this._idToRel.get(node.id) || '';
-        const newRel = joinRel(targetRel, node.name);
-        this._rebaseNode(node.id, oldRel, newRel);
-        this._parent.set(node.id, target);
-        if (Array.isArray(target.children)) target.children.push(node);
-        node.mtime = Date.now();
-      }
-      target.mtime = Date.now();
-      const label = sources.length === 1
-        ? `移动「${sources[0].name}」到「${target.name}」`
-        : `移动 ${sources.length} 项到「${target.name}」`;
-      this._notify({ type: 'move', label });
-      return { ok: true, label };
-    });
-  }
-
-  copy(ids, targetId) {
-    return this._run(async () => {
-      const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
-      if (!list.length) return fail('NOT_FOUND', '没有选中要复制的项目');
-      if (targetId === 'root') return fail('FORBIDDEN', '不能复制到根目录');
-      const target = this._byId.get(targetId);
-      if (!target) return fail('NOT_FOUND', '目标文件夹不存在');
-      if (target.kind !== 'folder') return fail('NOT_A_FOLDER', '目标不是文件夹');
-
-      const sources = [];
-      for (const id of list) {
-        const node = this._byId.get(id);
-        if (!node) return fail('NOT_FOUND', `项目不存在：${id}`);
-        if (id === 'root') return fail('FORBIDDEN', '根目录不能复制');
-        if (this._isAncestor(id, targetId)) {
-          return fail('FORBIDDEN', '不能把文件夹复制进自己的子孙');
-        }
-        const conflict = validateName(node.name, target.children || []);
-        if (!conflict.ok) return fail('CONFLICT', `目标文件夹里已有「${node.name}」`);
-        sources.push(node);
-      }
-
-      const rels = sources.map((node) => this._idToRel.get(node.id) || '').filter(Boolean);
-      const targetRel = this._idToRel.get(targetId) || '';
-      const res = await this._call('copy', [rels, targetRel]);
-      if (!res.ok) return res;
-
-      await this.loadFolder(targetId, { force: true, silent: true });
-      const label = sources.length === 1
-        ? `复制「${sources[0].name}」到「${target.name}」`
-        : `复制 ${sources.length} 项到「${target.name}」`;
-      this._notify({ type: 'copy', label });
-      return { ok: true, label };
-    });
-  }
-
-  undo() {
-    return Promise.resolve(fail('NOOP', '本地文件模式不支持撤销'));
-  }
-
-  redo() {
-    return Promise.resolve(fail('NOOP', '本地文件模式不支持重做'));
-  }
-
-  reset() {
-    return this._run(async () => {
-      await this.loadFolder('root', { force: true, silent: true });
-      this._notify({ type: 'reset', label: '已刷新目录' });
-      return { ok: true, label: '已刷新目录' };
-    });
-  }
-
-  subscribe(fn) {
-    if (typeof fn !== 'function') throw new TypeError('[FM-host] subscribe(fn)');
-    this._subs.add(fn);
-    return () => this._subs.delete(fn);
   }
 
   dispose() {
     this._disposed = true;
     this._subs.clear();
-    this._loading.clear();
+    this._treeFolders.clear();
+  }
+
+  /* ── 直接读宿主：每次真实访问 OS ─────────────────────────── */
+
+  async openDir(id) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const rel = relOfId(id);
+    if (rel == null) return fail('BAD_PATH', '非法路径');
+    const seq = ++this._reqSeq;
+    this._loading = true;
+    this._error = '';
+    const res = await this._call('list', [rel]);
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    if (seq !== this._reqSeq) return { ok: false, code: 'STALE', stale: true, message: '已被更新的读取取代' };
+    this._loading = false;
+    this._currentId = id;
+    if (!res || !res.ok) {
+      this._entries = [];
+      this._treeFolders.delete(id);
+      this._error = (res && res.message) || '读取目录失败';
+      return res || fail('IO_ERROR', this._error);
+    }
+    this._error = '';
+    this._entries = normalizeEntries(res.entries || [], rel);
+    // 当前目录刚读完，树视图里当前分支的 folder 列表直接复用这次结果。
+    this._treeFolders.set(id, foldersOf(this._entries));
+    return { ok: true, entries: this._entries.slice() };
+  }
+
+  async _loadTreeFresh(id) {
+    if (this._disposed) return false;
+    const rel = relOfId(id);
+    if (rel == null) return false;
+    const res = await this._call('list', [rel]);
+    if (this._disposed) return false;
+    if (!res || !res.ok) {
+      this._treeFolders.delete(id);
+      return false;
+    }
+    const entries = normalizeEntries(res.entries || [], rel);
+    this._treeFolders.set(id, foldersOf(entries));
+    return true;
+  }
+
+  /** 展开/刷新一个树分支：每次直接向 OS 重新读取。 */
+  async loadTree(id) {
+    return this._loadTreeFresh(id);
+  }
+
+  /** 折叠分支后丢弃该分支的视图数据，下次展开重新读 OS。 */
+  dropTree(id) {
+    const rel = relOfId(id);
+    if (rel == null || rel === '') return;
+    const prefix = rel + '/';
+    for (const key of [...this._treeFolders.keys()]) {
+      if (key === id) {
+        this._treeFolders.delete(key);
+        continue;
+      }
+      const krel = relOfId(key);
+      if (krel && krel.startsWith(prefix)) this._treeFolders.delete(key);
+    }
+  }
+
+  /** 导航后加载当前路径的祖先分支，保证树能显示到当前文件夹。 */
+  async ensureTreePath(id) {
+    if (this._disposed) return false;
+    const rel = relOfId(id);
+    if (rel == null) return false;
+    let ok = await this._loadTreeFresh(ROOT_ID);
+    if (!rel) return ok;
+    const parts = rel.split('/');
+    for (let i = 0; i < parts.length - 1; i++) {
+      const anc = REL_PREFIX + parts.slice(0, i + 1).join('/');
+      if (!(await this._loadTreeFresh(anc))) ok = false;
+    }
+    return ok;
+  }
+
+  /**
+   * 写操作后重载树视图：只重读根、当前路径、以及 app 记录的展开分支。
+   * 当前目录内容由调用方在重载树之前用 openDir 刷新。
+   */
+  async reloadTree(expandedIds, currentId) {
+    if (this._disposed) return;
+    this._treeFolders.clear();
+    await this._loadTreeFresh(ROOT_ID);
+    const list = Array.isArray(expandedIds) ? expandedIds.slice() : [];
+    for (const id of list) {
+      const rel = relOfId(id);
+      if (rel == null || rel === '') continue;
+      if (id === currentId) continue;
+      if (id === this._currentId) continue;
+      const parts = rel.split('/');
+      for (let i = 0; i < parts.length - 1; i++) {
+        const anc = REL_PREFIX + parts.slice(0, i + 1).join('/');
+        if (!this._treeFolders.has(anc)) await this._loadTreeFresh(anc);
+      }
+      if (!this._treeFolders.has(id)) await this._loadTreeFresh(id);
+    }
+    if (currentId != null && currentId === this._currentId) {
+      const crel = relOfId(currentId);
+      if (crel) {
+        const parts = crel.split('/');
+        for (let i = 0; i < parts.length - 1; i++) {
+          const anc = REL_PREFIX + parts.slice(0, i + 1).join('/');
+          if (!this._treeFolders.has(anc)) await this._loadTreeFresh(anc);
+        }
+      }
+      // 当前目录的 listing 刚由 openDir 更新，树里的 folder 级快照与它同源。
+      this._treeFolders.set(currentId, foldersOf(this._entries));
+    }
+  }
+
+  _call(op, args) {
+    if (this._disposed) return Promise.resolve(fail('DISPOSED', '模型已释放'));
+    const host = this._host;
+    if (!host || typeof host[op] !== 'function') {
+      return Promise.resolve(fail('IO_ERROR', `宿主缺少接口：${op}`));
+    }
+    return Promise.resolve().then(() => host[op].apply(host, args)).then(
+      (res) => (res && typeof res === 'object') ? res : fail('IO_ERROR', '宿主返回异常'),
+      (err) => fail('IO_ERROR', (err && err.message) || String(err)),
+    );
+  }
+
+  /* ── 同步读接口：只从当前快照/树视图取数 ─────────────────── */
+
+  node(id) {
+    if (id === ROOT_ID) return this._rootNode;
+    for (const n of this._entries) {
+      if (n.id === id) return n;
+    }
+    for (const list of this._treeFolders.values()) {
+      for (const n of list) {
+        if (n.id === id) return n;
+      }
+    }
+    if (id === this._currentId) {
+      const rel = relOfId(id);
+      if (rel) {
+        return { id, rel, name: baseName(rel), kind: 'folder', size: 0, mtime: 0 };
+      }
+    }
+    return null;
+  }
+
+  children(id) {
+    if (id === this._currentId) return this._entries.slice();
+    return this._treeFolders.has(id) ? this._treeFolders.get(id).slice() : [];
+  }
+
+  parentOf(id) {
+    const rel = relOfId(id);
+    if (rel == null || rel === '') return null;
+    const parentRel = parentRelOf(rel);
+    if (!parentRel) return this.node(ROOT_ID);
+    const parentId = REL_PREFIX + parentRel;
+    return this.node(parentId) || {
+      id: parentId,
+      rel: parentRel,
+      name: baseName(parentRel),
+      kind: 'folder',
+      size: 0,
+      mtime: 0,
+    };
+  }
+
+  path(id) {
+    const rel = relOfId(id);
+    if (rel == null || rel === '') return [];
+    const parts = rel.split('/');
+    const out = [];
+    let acc = '';
+    for (const part of parts) {
+      acc = acc ? acc + '/' + part : part;
+      out.push({ id: REL_PREFIX + acc, name: part });
+    }
+    return out;
+  }
+
+  pathText(id) {
+    const rel = relOfId(id);
+    if (rel == null || rel === '') return '';
+    return rel.split('/').join(' / ');
+  }
+
+  allNodes() {
+    const seen = new Set();
+    const out = [];
+    const add = (n) => {
+      if (!n || seen.has(n.id)) return;
+      seen.add(n.id);
+      out.push(n);
+    };
+    add(this._rootNode);
+    for (const n of this._entries) add(n);
+    for (const list of this._treeFolders.values()) {
+      for (const n of list) add(n);
+    }
+    return out;
+  }
+
+  sizeOf(id) {
+    const node = this.node(id);
+    if (!node || node.kind === 'folder') return 0;
+    return Math.max(0, Number(node.size) || 0);
+  }
+
+  stats(folderId) {
+    const out = { folders: 0, files: 0, bytes: 0 };
+    if (folderId !== this._currentId) return out;
+    for (const n of this._entries) {
+      if (n.kind === 'folder') out.folders += 1;
+      else {
+        out.files += 1;
+        out.bytes += Math.max(0, Number(n.size) || 0);
+      }
+    }
+    return out;
+  }
+
+  list(folderId, { sortKey = 'name', sortDir = 'asc', query = '', recursive = false } = {}) {
+    if (folderId !== this._currentId) return [];
+    const q = query == null ? '' : String(query).trim().toLowerCase();
+    let items = this._entries.slice();
+    if (q) {
+      items = items
+        .filter((n) => String(n.name).toLowerCase().includes(q))
+        .map((n) => ({
+          id: n.id,
+          rel: n.rel,
+          name: n.name,
+          kind: n.kind,
+          size: n.size,
+          mtime: n.mtime,
+          pathText: this.pathText(this._currentId) || '根目录',
+        }));
+    }
+    const dir = sortDir === 'desc' ? -1 : 1;
+    items.sort((a, b) => compareItems(a, b, sortKey, dir));
+    return items;
+  }
+
+  /* ── 写操作：直接调用宿主，完成后重新读当前视图与树 ───────── */
+
+  async _afterChange() {
+    if (this._disposed) return;
+    const cur = this._currentId;
+    const res = await this.openDir(cur);
+    if (!res.ok && cur !== ROOT_ID) {
+      await this.openDir(ROOT_ID);
+    }
+    const expanded = this._expandedProvider ? this._expandedProvider() : [];
+    await this.reloadTree(expanded, this._currentId);
+    this._notify({ type: 'change' });
+  }
+
+  async createFolder(folderId, name) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const rel = relOfId(folderId);
+    if (rel == null) return fail('BAD_PATH', '非法目标路径');
+    const res = await this._call('mkdir', [rel, name]);
+    if (!res || !res.ok) return res;
+    await this._afterChange();
+    return { ok: true, label: `新建文件夹「${name}」` };
+  }
+
+  async createFile(folderId, name) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const rel = relOfId(folderId);
+    if (rel == null) return fail('BAD_PATH', '非法目标路径');
+    const res = await this._call('createFile', [rel, name]);
+    if (!res || !res.ok) return res;
+    await this._afterChange();
+    return { ok: true, label: `新建文件「${name}」` };
+  }
+
+  async rename(id, newName) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const rel = relOfId(id);
+    if (rel == null) return fail('BAD_PATH', '非法路径');
+    if (!rel) return fail('FORBIDDEN', '根目录不能重命名');
+    const oldName = baseName(rel);
+    const res = await this._call('rename', [rel, newName]);
+    if (!res || !res.ok) return res;
+    await this._afterChange();
+    return { ok: true, label: `重命名「${oldName}」→「${newName}」` };
+  }
+
+  async remove(ids) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
+    if (!list.length) return fail('NOT_FOUND', '没有选中要删除的项目');
+    const rels = [];
+    const labels = [];
+    for (const id of list) {
+      if (id === ROOT_ID) return fail('FORBIDDEN', '根目录不能删除');
+      const rel = relOfId(id);
+      if (rel == null) return fail('BAD_PATH', '非法路径');
+      if (!rel) return fail('FORBIDDEN', '根目录不能删除');
+      rels.push(rel);
+      labels.push(baseName(rel));
+    }
+    const res = await this._call('remove', [rels]);
+    if (!res || !res.ok) return res;
+    await this._afterChange();
+    const label = labels.length === 1 ? `删除「${labels[0]}」` : `删除 ${labels.length} 项`;
+    return { ok: true, label };
+  }
+
+  async copy(ids, targetId) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
+    if (!list.length) return fail('NOT_FOUND', '没有选中要复制的项目');
+    const targetRel = relOfId(targetId);
+    if (targetRel == null) return fail('BAD_PATH', '非法目标路径');
+    const rels = [];
+    for (const id of list) {
+      if (id === ROOT_ID) return fail('FORBIDDEN', '根目录不能复制');
+      const rel = relOfId(id);
+      if (rel == null) return fail('BAD_PATH', '非法路径');
+      if (!rel) return fail('FORBIDDEN', '根目录不能复制');
+      if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹复制进自己的子孙');
+      rels.push(rel);
+    }
+    const res = await this._call('copy', [rels, targetRel]);
+    if (!res || !res.ok) return res;
+    await this._afterChange();
+    const targetName = targetRel ? baseName(targetRel) : this._rootName;
+    const label = rels.length === 1
+      ? `复制「${baseName(rels[0])}」到「${targetName}」`
+      : `复制 ${rels.length} 项到「${targetName}」`;
+    return { ok: true, label };
+  }
+
+  async move(ids, targetId) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
+    if (!list.length) return fail('NOT_FOUND', '没有选中要移动的项目');
+    const targetRel = relOfId(targetId);
+    if (targetRel == null) return fail('BAD_PATH', '非法目标路径');
+    if (targetId === ROOT_ID && list.length && list.every((id) => {
+      const rel = relOfId(id);
+      return rel != null && !rel.includes('/');
+    })) {
+      return fail('NOOP', '项目已在根目录中');
+    }
+    const rels = [];
+    for (const id of list) {
+      if (id === ROOT_ID) return fail('FORBIDDEN', '根目录不能移动');
+      const rel = relOfId(id);
+      if (rel == null) return fail('BAD_PATH', '非法路径');
+      if (!rel) return fail('FORBIDDEN', '根目录不能移动');
+      if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹移动到自己的子孙');
+      rels.push(rel);
+    }
+    const res = await this._call('move', [rels, targetRel]);
+    if (!res || !res.ok) return res;
+    await this._afterChange();
+    const targetName = targetRel ? baseName(targetRel) : this._rootName;
+    const label = rels.length === 1
+      ? `移动「${baseName(rels[0])}」到「${targetName}」`
+      : `移动 ${rels.length} 项到「${targetName}」`;
+    return { ok: true, label };
   }
 }
