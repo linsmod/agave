@@ -1,6 +1,6 @@
 {
   "app": "file-manager",
-  "generatedAt": "2026-12-25T14:22:57.450Z",
+  "generatedAt": "2026-12-25T16:07:19.766Z",
   "wb": {
     "commit": "",
     "dirty": false,
@@ -9,13 +9,13 @@
   "files": [
     {
       "path": "composite/asset-grid.js",
-      "sha256": "ffd1fae7bf6ee6d914771fe073f2157874dc673d75f2ad6849dbd4f2188847b5",
-      "bytes": 14258
+      "sha256": "98586ad43f68548e452facf4f54642544790190a14557f6a262a204008c894e2",
+      "bytes": 19640
     },
     {
       "path": "composite/list-view.js",
-      "sha256": "a87dd43ee95a44ca78aa1fcdbf57b301eea9703c058340b2ea7973747328fe22",
-      "bytes": 13892
+      "sha256": "d284b528b116358d26e432b8ce0651355ca7a1f1797d514a02f922c2d36f19fb",
+      "bytes": 19211
     },
     {
       "path": "composite/property-grid.js",

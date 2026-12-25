@@ -28,6 +28,7 @@ import { createSelection } from '../core/services/selection.js';
 
 const STYLES = `
 :host { display: block; min-width: 0; }
+.ag-space { pointer-events: none; }
 .ag {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--ag-size, 92px), 1fr));
@@ -78,9 +79,33 @@ export class AssetGrid extends Control {
     grid.className = 'ag';
     grid.setAttribute('role', 'listbox');
     grid.setAttribute('aria-label', String(o.label || o.ariaLabel || '资源'));
-    this.shadow.append(grid);
+
+    const spacerTop = document.createElement('div');
+    spacerTop.className = 'ag-space';
+    spacerTop.setAttribute('aria-hidden', 'true');
+    spacerTop.style.height = '0px';
+    const spacerBottom = document.createElement('div');
+    spacerBottom.className = 'ag-space';
+    spacerBottom.setAttribute('aria-hidden', 'true');
+    spacerBottom.style.height = '0px';
+    this.shadow.append(spacerTop, grid, spacerBottom);
 
     this._grid = grid;
+    this._spacerTop = spacerTop;
+    this._spacerBottom = spacerBottom;
+    this._virtualCfg = o.virtual && typeof o.virtual === 'object' ? o.virtual : (o.virtual ? {} : null);
+    this._scrollEl = this._virtualCfg ? (this._virtualCfg.scroll || null) : null;
+    this._virtualOverscan = Number(this._virtualCfg && this._virtualCfg.overscan) || 2;
+    this._virtualThreshold = Number(this._virtualCfg && this._virtualCfg.threshold) || 120;
+    this._rowHeight = Number(this._virtualCfg && this._virtualCfg.rowHeight) || 0;
+    this._virtualCols = 0;
+    this._virtualBaseTop = null;
+    this._virtualStart = 0;
+    this._virtualEnd = 0;
+    this._virtualRendered = [];
+    this._virtualPending = 0;
+    this._virtualPendingKind = '';
+    this._virtualTop = -1;
     this._items = [];
     this._byId = new Map();
     this._sid = new Map();       // String(key) → 原始 key
@@ -111,6 +136,9 @@ export class AssetGrid extends Control {
     });
 
     const sig = this._ac.signal;
+    if (this._scrollEl) {
+      this._scrollEl.addEventListener('scroll', () => this._scheduleVirtualRender(), { signal: sig });
+    }
     grid.addEventListener('click', (ev) => this._onClick(ev), { signal: sig });
     grid.addEventListener('dblclick', (ev) => this._onDblClick(ev), { signal: sig });
     grid.addEventListener('contextmenu', (ev) => this._onContextMenu(ev), { signal: sig });
@@ -186,12 +214,99 @@ export class AssetGrid extends Control {
     }
   }
 
+  _virtualActive() {
+    return !!(this._scrollEl && this._items.length > this._virtualThreshold);
+  }
+
+  _gridTopInScroll() {
+    if (this._virtualBaseTop != null) return this._virtualBaseTop;
+    let top = 0;
+    try {
+      top = this._grid.getBoundingClientRect().top - this._scrollEl.getBoundingClientRect().top
+        + this._scrollEl.scrollTop;
+    } catch { top = 0; }
+    this._virtualBaseTop = top + 4;
+    return this._virtualBaseTop;
+  }
+
+  _scheduleVirtualRender() {
+    if (this.el && this.el.hidden) return;
+    if (this._scrollEl && this._scrollEl.scrollTop === this._virtualTop) return;
+    if (!this._virtualActive() || this._virtualPending) return;
+    const run = () => {
+      this._virtualPending = 0;
+      this._virtualPendingKind = '';
+      if (!this._disposed) this._renderVirtualWindow();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this._virtualPendingKind = 'raf';
+      this._virtualPending = requestAnimationFrame(run);
+    } else {
+      this._virtualPendingKind = 'timer';
+      this._virtualPending = setTimeout(run, 0);
+    }
+  }
+
+  _renderVirtualWindow(force = false) {
+    if (!this._virtualActive()) return false;
+    const items = this._items;
+    const total = items.length;
+    const o = this.opts;
+    const minSize = typeof o.cellSize === 'number' ? o.cellSize : 92;
+    let cols = this._virtualCols;
+    if (!cols) {
+      const width = this._grid.clientWidth || 0;
+      cols = width > 0 ? Math.max(1, Math.floor(width / (minSize + 8))) : 4;
+      this._virtualCols = cols;
+    }
+
+    if (!this._rowHeight) {
+      const probeEnd = Math.min(total, cols * 2);
+      this._kl.update(items.slice(0, probeEnd));
+      const cell = this._grid.firstElementChild;
+      let h = 0;
+      if (cell) {
+        try { h = cell.getBoundingClientRect().height || 0; } catch { h = 0; }
+        if (!(h > 0)) h = cell.offsetHeight || 0;
+      }
+      this._rowHeight = h > 0 ? h + 8 : 120;
+    }
+
+    const totalRows = Math.max(1, Math.ceil(total / cols));
+    const rowH = this._rowHeight;
+    const scrollEl = this._scrollEl;
+    const viewH = scrollEl.clientHeight || 600;
+    const relTop = Math.max(0, scrollEl.scrollTop - this._gridTopInScroll());
+    const firstRow = Math.floor(relTop / rowH);
+    const lastRow = Math.ceil((relTop + viewH) / rowH);
+    const startRow = Math.max(0, firstRow - this._virtualOverscan);
+    const endRow = Math.min(totalRows, lastRow + this._virtualOverscan);
+    const start = Math.min(total, startRow * cols);
+    const end = Math.min(total, endRow * cols);
+
+    if (!force && start === this._virtualStart && end === this._virtualEnd) return false;
+
+    const keepTop = scrollEl.scrollTop;
+    this._virtualStart = start;
+    this._virtualEnd = end;
+    this._spacerTop.style.height = `${startRow * rowH}px`;
+    this._spacerBottom.style.height = `${Math.max(0, totalRows - endRow) * rowH}px`;
+    this._virtualRendered = items.slice(start, end);
+    this._kl.update(this._virtualRendered);
+    this._paintSelection();
+    this._paintRoving();
+    // Agave 在虚拟窗口替换单元格后会把共享滚动容器位置重置为 0；保持窗口渲染前的滚动位置。
+    if (scrollEl.scrollTop !== keepTop) scrollEl.scrollTop = keepTop;
+    this._virtualTop = keepTop;
+    return true;
+  }
+
   _rowsInOrder() {
-    return this._items.map((it) => this._kl.get(this._keyOf(it))).filter(Boolean);
+    return this._virtualRendered.map((it) => this._kl.get(this._keyOf(it))).filter(Boolean);
   }
 
   _paintSelection() {
-    for (const item of this._items) {
+    for (const item of this._virtualRendered) {
       const key = this._keyOf(item);
       const cell = this._kl.get(key);
       if (!cell) continue;
@@ -221,6 +336,7 @@ export class AssetGrid extends Control {
 
   /** 当前列数：靠同一 offsetTop 的格子数算，窗口缩放后自然跟着变 */
   _columns() {
+    if (this._virtualActive() && this._virtualCols) return this._virtualCols;
     const rows = this._rowsInOrder();
     if (!rows.length) return 1;
     const top = rows[0].offsetTop;
@@ -391,9 +507,19 @@ export class AssetGrid extends Control {
         ? `${o.cellSize}px` : String(o.cellSize));
     }
 
-    this._kl.update(items);
-    this._paintSelection();
-    this._paintRoving();
+    if (this._virtualActive()) {
+      if (this._scrollEl && this._scrollEl.scrollTop === 0) this._virtualBaseTop = null;
+      this._renderVirtualWindow(true);
+    } else {
+      this._virtualStart = 0;
+      this._virtualEnd = items.length;
+      this._virtualRendered = items;
+      this._spacerTop.style.height = '0px';
+      this._spacerBottom.style.height = '0px';
+      this._kl.update(items);
+      this._paintSelection();
+      this._paintRoving();
+    }
 
     if (o.label || o.ariaLabel) {
       this._grid.setAttribute('aria-label', String(o.label || o.ariaLabel));
@@ -409,6 +535,13 @@ export class AssetGrid extends Control {
   }
 
   dispose() {
+    if (this._virtualPending) {
+      try {
+        if (this._virtualPendingKind === 'raf' && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this._virtualPending);
+        } else clearTimeout(this._virtualPending);
+      } catch { /* 忽略 */ }
+    }
     if (typeof this._selSub === 'function') this._selSub();
     if (this._ownsSelection) this._selection.dispose();
     this._kl.dispose();

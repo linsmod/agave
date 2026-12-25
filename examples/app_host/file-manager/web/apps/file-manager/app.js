@@ -536,6 +536,7 @@ export class FileManagerApp {
       label: '文件列表',
       styleText: LIST_CSS,
       renderRow: (item) => this._renderListRow(item),
+      virtual: { scroll: viewport, threshold: 150 },
     }));
     this.listView.el.classList.add('fm-list');
     this.listView.el.dataset.fm = 'view-list';
@@ -548,6 +549,7 @@ export class FileManagerApp {
       draggable: true,
       label: '文件网格',
       cellSize: 96,
+      virtual: { scroll: viewport, threshold: 150 },
     }));
     this.gridView.el.classList.add('fm-grid');
     this.gridView.el.dataset.fm = 'view-grid';

@@ -144,7 +144,25 @@ try {
                 if ($data.entries -lt $LoadFiles) {
                     Write-Host ("[FAIL] entries {0} < expected {1}" -f $data.entries, $LoadFiles) -ForegroundColor Red; $failed++
                 }
-                if ($data.view.listRows -ne $LoadFiles) {
+                $expectedMaxRows = [Math]::Min($LoadFiles, 150)
+                if ($expectedMaxRows -lt $LoadFiles) {
+                    if ($data.view.listRows -le 0 -or $data.view.listRows -gt $expectedMaxRows) {
+                        Write-Host ("[FAIL] rendered rows {0} outside virtual window 1..{1}" -f $data.view.listRows, $expectedMaxRows) -ForegroundColor Red; $failed++
+                    }
+                    $vc = $data.virtualCheck
+                    if (-not $vc) {
+                        Write-Host '[FAIL] virtual window check missing' -ForegroundColor Red; $failed++
+                    } else {
+                        if ($vc.listBottomRows -le 0 -or $vc.listBottomRows -gt $expectedMaxRows -or $vc.listLastId -ne $vc.expectedLastId) {
+                            Write-Host ("[FAIL] virtual list scroll check: rows={0} lastId={1} expected={2}" -f $vc.listBottomRows, $vc.listLastId, $vc.expectedLastId) -ForegroundColor Red; $failed++
+                        }
+                        if ($vc.gridCells -le 0 -or $vc.gridCells -gt $expectedMaxRows -or $vc.gridBottomCells -le 0 -or $vc.gridBottomCells -gt $expectedMaxRows -or $vc.gridLastId -ne $vc.expectedLastId) {
+                            Write-Host ("[FAIL] virtual grid scroll check: cells={0} bottom={1} lastId={2} expected={3}" -f $vc.gridCells, $vc.gridBottomCells, $vc.gridLastId, $vc.expectedLastId) -ForegroundColor Red; $failed++
+                        } else {
+                            Write-Host ("[INFO] virtual window ok: listRows={0}, listAtBottom={1}, gridCells={2}, gridAtBottom={3}" -f $vc.listRows, $vc.listBottomRows, $vc.gridCells, $vc.gridBottomCells)
+                        }
+                    }
+                } elseif ($data.view.listRows -ne $LoadFiles) {
                     Write-Host ("[FAIL] rendered rows {0} != expected {1}" -f $data.view.listRows, $LoadFiles) -ForegroundColor Red; $failed++
                 }
             }

@@ -30,6 +30,8 @@ const STYLES = `
 .lv {
   min-width: 0; padding: 2px 0; outline: none;
 }
+.lv-rows { min-width: 0; }
+.lv-space { pointer-events: none; }
 .lv-row {
   display: flex; align-items: center; gap: 8px;
   min-width: 0; padding: 4px 8px;
@@ -67,9 +69,36 @@ export class ListView extends Control {
     list.className = 'lv';
     list.setAttribute('role', 'listbox');
     list.setAttribute('aria-label', String(o.label || o.ariaLabel || '列表'));
+
+    const spacerTop = document.createElement('div');
+    spacerTop.className = 'lv-space';
+    spacerTop.setAttribute('aria-hidden', 'true');
+    spacerTop.style.height = '0px';
+    const rows = document.createElement('div');
+    rows.className = 'lv-rows';
+    const spacerBottom = document.createElement('div');
+    spacerBottom.className = 'lv-space';
+    spacerBottom.setAttribute('aria-hidden', 'true');
+    spacerBottom.style.height = '0px';
+    list.append(spacerTop, rows, spacerBottom);
     this.shadow.append(list);
 
     this._list = list;
+    this._rowsEl = rows;
+    this._spacerTop = spacerTop;
+    this._spacerBottom = spacerBottom;
+    this._virtualCfg = o.virtual && typeof o.virtual === 'object' ? o.virtual : (o.virtual ? {} : null);
+    this._scrollEl = this._virtualCfg ? (this._virtualCfg.scroll || null) : null;
+    this._virtualOverscan = Number(this._virtualCfg && this._virtualCfg.overscan) || 6;
+    this._virtualThreshold = Number(this._virtualCfg && this._virtualCfg.threshold) || 120;
+    this._rowHeight = Number(this._virtualCfg && this._virtualCfg.rowHeight) || 0;
+    this._virtualStart = 0;
+    this._virtualEnd = 0;
+    this._virtualBaseTop = null;
+    this._virtualRendered = [];
+    this._virtualPending = 0;
+    this._virtualPendingKind = '';
+    this._virtualTop = -1;
     this._items = [];
     this._byId = new Map();
     this._sid = new Map();       // String(key) → 原始 key
@@ -84,7 +113,7 @@ export class ListView extends Control {
     this._selSub = this._selection.subscribe(() => this._paintSelection());
 
     this._kl = new KeyedList({
-      container: list,
+      container: rows,
       key: (item) => this._keyOf(item),
       signature: (item) => this._sigOf(item),
       renderRow: (item) => this._renderRow(item),
@@ -100,6 +129,9 @@ export class ListView extends Control {
     });
 
     const sig = this._ac.signal;
+    if (this._scrollEl) {
+      this._scrollEl.addEventListener('scroll', () => this._scheduleVirtualRender(), { signal: sig });
+    }
     list.addEventListener('click', (ev) => this._onClick(ev), { signal: sig });
     list.addEventListener('dblclick', (ev) => this._onDblClick(ev), { signal: sig });
     list.addEventListener('auxclick', (ev) => this._onAuxClick(ev), { signal: sig });
@@ -192,12 +224,89 @@ export class ListView extends Control {
     }
   }
 
+  _virtualActive() {
+    return !!(this._scrollEl && this._items.length > this._virtualThreshold);
+  }
+
+  _listTopInScroll() {
+    if (this._virtualBaseTop != null) return this._virtualBaseTop;
+    let top = 0;
+    try {
+      top = this._list.getBoundingClientRect().top - this._scrollEl.getBoundingClientRect().top
+        + this._scrollEl.scrollTop;
+    } catch { top = 0; }
+    this._virtualBaseTop = top + 2;
+    return this._virtualBaseTop;
+  }
+
+  _scheduleVirtualRender() {
+    if (this.el && this.el.hidden) return;
+    if (this._scrollEl && this._scrollEl.scrollTop === this._virtualTop) return;
+    if (!this._virtualActive() || this._virtualPending) return;
+    const run = () => {
+      this._virtualPending = 0;
+      this._virtualPendingKind = '';
+      if (!this._disposed) this._renderVirtualWindow();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this._virtualPendingKind = 'raf';
+      this._virtualPending = requestAnimationFrame(run);
+    } else {
+      this._virtualPendingKind = 'timer';
+      this._virtualPending = setTimeout(run, 0);
+    }
+  }
+
+  _renderVirtualWindow(force = false) {
+    if (!this._virtualActive()) return false;
+    const items = this._items;
+    const total = items.length;
+
+    if (!this._rowHeight) {
+      const probeEnd = Math.min(total, 12);
+      this._kl.update(items.slice(0, probeEnd));
+      const row = this._rowsEl.firstElementChild;
+      let h = 0;
+      if (row) {
+        try { h = row.getBoundingClientRect().height || 0; } catch { h = 0; }
+        if (!(h > 0)) h = row.offsetHeight || 0;
+      }
+      this._rowHeight = h > 0 ? h : 24;
+    }
+
+    const rowH = this._rowHeight;
+    const scrollEl = this._scrollEl;
+    const viewH = scrollEl.clientHeight || 600;
+    const relTop = Math.max(0, scrollEl.scrollTop - this._listTopInScroll());
+    const first = Math.floor(relTop / rowH);
+    const last = Math.ceil((relTop + viewH) / rowH);
+    let start = Math.max(0, first - this._virtualOverscan);
+    let end = Math.min(total, last + this._virtualOverscan);
+    if (end < start) end = start;
+
+    if (!force && start === this._virtualStart && end === this._virtualEnd) return false;
+
+    const keepTop = scrollEl.scrollTop;
+    this._virtualStart = start;
+    this._virtualEnd = end;
+    this._spacerTop.style.height = `${start * rowH}px`;
+    this._spacerBottom.style.height = `${Math.max(0, total - end) * rowH}px`;
+    this._virtualRendered = items.slice(start, end);
+    this._kl.update(this._virtualRendered);
+    this._paintSelection();
+    this._paintRoving();
+    // Agave 在虚拟窗口替换行节点后会把共享滚动容器位置重置为 0；保持窗口渲染前的滚动位置。
+    if (scrollEl.scrollTop !== keepTop) scrollEl.scrollTop = keepTop;
+    this._virtualTop = keepTop;
+    return true;
+  }
+
   _rowsInOrder() {
-    return this._items.map((it) => this._kl.get(this._keyOf(it))).filter(Boolean);
+    return this._virtualRendered.map((it) => this._kl.get(this._keyOf(it))).filter(Boolean);
   }
 
   _paintSelection() {
-    for (const item of this._items) {
+    for (const item of this._virtualRendered) {
       const key = this._keyOf(item);
       const row = this._kl.get(key);
       if (!row) continue;
@@ -353,9 +462,19 @@ export class ListView extends Control {
     if (this._multi) this._list.setAttribute('aria-multiselectable', 'true');
     else this._list.removeAttribute('aria-multiselectable');
 
-    this._kl.update(items);
-    this._paintSelection();
-    this._paintRoving();
+    if (this._virtualActive()) {
+      if (this._scrollEl && this._scrollEl.scrollTop === 0) this._virtualBaseTop = null;
+      this._renderVirtualWindow(true);
+    } else {
+      this._virtualStart = 0;
+      this._virtualEnd = items.length;
+      this._virtualRendered = items;
+      this._spacerTop.style.height = '0px';
+      this._spacerBottom.style.height = '0px';
+      this._kl.update(items);
+      this._paintSelection();
+      this._paintRoving();
+    }
 
     if (o.label || o.ariaLabel) {
       this._list.setAttribute('aria-label', String(o.label || o.ariaLabel));
@@ -379,13 +498,29 @@ export class ListView extends Control {
   /** 把某一行滚到可见区（block: start / center / nearest） */
   scrollTo(id, { block = 'nearest', behavior = 'auto' } = {}) {
     const key = this._keyOf(id);
-    const row = this._kl.get(key) || this._kl.get(String(key));
+    let row = this._kl.get(key) || this._kl.get(String(key));
+    if (!row && this._virtualActive()) {
+      const item = this._itemAt(id);
+      const at = item ? this._items.indexOf(item) : -1;
+      if (at >= 0 && this._rowHeight) {
+        this._scrollEl.scrollTop = this._listTopInScroll() + at * this._rowHeight;
+        this._renderVirtualWindow(true);
+        row = this._kl.get(key) || this._kl.get(String(key));
+      }
+    }
     if (!row || typeof row.scrollIntoView !== 'function') return this;
     row.scrollIntoView({ block, behavior });
     return this;
   }
 
   dispose() {
+    if (this._virtualPending) {
+      try {
+        if (this._virtualPendingKind === 'raf' && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this._virtualPending);
+        } else clearTimeout(this._virtualPending);
+      } catch { /* 忽略 */ }
+    }
     if (typeof this._selSub === 'function') this._selSub();
     if (this._ownsSelection) this._selection.dispose();
     this._kl.dispose();

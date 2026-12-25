@@ -90,18 +90,53 @@
       window.__WB_FM_READY = ready;
     }
 
-    if (model && params.get('selftest') === '1') {
+    if (params.get('selftest') === '1' && (model || params.get('virtual') === '1')) {
       app.whenIdle().then(() => app.runSelfTest());
     }
 
     if (model && params.get('bootprobe') === '1') {
       const res = await ready;
       await app.whenIdle();
+      let virtualCheck = null;
+      if (model.currentEntries().length > 150) {
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const viewport = app._viewport;
+        const expectedLastId = app._listItems.length ? app._listItems[app._listItems.length - 1].id : '';
+        const scrollMax = () => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+        const listRows = document.querySelectorAll('.lv-row').length;
+        viewport.scrollTop = scrollMax();
+        await wait(150);
+        const listAtBottom = document.querySelectorAll('.lv-row');
+        const listLastId = listAtBottom.length ? listAtBottom[listAtBottom.length - 1].dataset.id : '';
+        const listBottomRows = listAtBottom.length;
+        viewport.scrollTop = 0;
+        await wait(80);
+        app._setView('grid');
+        await app.whenIdle();
+        await wait(80);
+        const gridCells = document.querySelectorAll('.ag-cell').length;
+        viewport.scrollTop = scrollMax();
+        await wait(150);
+        const gridAtBottom = document.querySelectorAll('.ag-cell');
+        const gridLastId = gridAtBottom.length ? gridAtBottom[gridAtBottom.length - 1].dataset.id : '';
+        const gridBottomCells = gridAtBottom.length;
+        viewport.scrollTop = 0;
+        virtualCheck = {
+          listRows,
+          listBottomRows,
+          listLastId,
+          gridCells,
+          gridBottomCells,
+          gridLastId,
+          expectedLastId,
+        };
+      }
       const report = {
         ok: !!(res && res.ok),
         boot: window.__WB_FM_BOOT || {},
         entries: model.currentEntries().length,
         rootName: model.rootName,
+        virtualCheck,
         view: {
           title: app._titleEl ? app._titleEl.textContent : '',
           stats: app._statsEl ? app._statsEl.textContent : '',
