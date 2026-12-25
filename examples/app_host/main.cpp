@@ -1939,6 +1939,8 @@ static void agbMemMapProbe(void)
     size_t reserveBytes = 0, freeBytes = 0;
     struct { uintptr_t base; size_t size; DWORD type; DWORD protect; } top[48];
     int topCount = 0;
+    struct { uintptr_t base; size_t size; DWORD type; DWORD protect; } smallTop[24];
+    int smallTopCount = 0;
     size_t histCount[5] = {0,0,0,0,0};
     size_t histBytes[5] = {0,0,0,0,0};
     uintptr_t addr;
@@ -2029,6 +2031,24 @@ static void agbMemMapProbe(void)
                                     top[min].protect = mbi.Protect;
                                 }
                             }
+                        } else if (mbi.RegionSize >= (64u << 10)) {
+                            if (smallTopCount < 24) {
+                                smallTop[smallTopCount].base = base;
+                                smallTop[smallTopCount].size = mbi.RegionSize;
+                                smallTop[smallTopCount].type = mbi.Type;
+                                smallTop[smallTopCount].protect = mbi.Protect;
+                                smallTopCount++;
+                            } else {
+                                int min = 0;
+                                for (int i = 1; i < smallTopCount; i++)
+                                    if (smallTop[i].size < smallTop[min].size) min = i;
+                                if (mbi.RegionSize > smallTop[min].size) {
+                                    smallTop[min].base = base;
+                                    smallTop[min].size = mbi.RegionSize;
+                                    smallTop[min].type = mbi.Type;
+                                    smallTop[min].protect = mbi.Protect;
+                                }
+                            }
                         }
                     }
                 }
@@ -2061,6 +2081,16 @@ static void agbMemMapProbe(void)
            histCount[2], histBytes[2] / 1048576.0,
            histCount[3], histBytes[3] / 1048576.0,
            histCount[4], histBytes[4] / 1048576.0);
+    for (int i = 0; i < smallTopCount; i++) {
+        unsigned long long h0 = 0, h1 = 0;
+        DWORD prot = smallTop[i].protect;
+        if (!(prot & 0x101) && smallTop[i].size >= 16)
+            memcpy(&h0, (const void*)smallTop[i].base, 8),
+            memcpy(&h1, (const void*)(smallTop[i].base + 8), 8);
+        appLog("[memmap] small[%d] base=0x%llx size=%.0fKB protect=0x%lx head=%016llx %016llx",
+               i, (unsigned long long)smallTop[i].base,
+               smallTop[i].size / 1024.0, (unsigned long)prot, h0, h1);
+    }
 }
 
 /* Diagnostics: AGB_MEM_HEAPS=1 once (after 3s) walks every Windows heap and
@@ -2070,19 +2100,36 @@ static void agbMemHeapProbe(void)
 {
     static int done = 0;
     static DWORD startTick = 0;
+    static DWORD lastTick = 0;
 
-    if (!getenv("AGB_MEM_HEAPS") || done)
+    if (!getenv("AGB_MEM_HEAPS"))
         return;
+
     DWORD now = GetTickCount();
     if (!startTick)
         startTick = now ? now : 1;
-    if (now - startTick < 3000)
-        return;
-    done = 1;
+    const char* intervalEnv = getenv("AGB_MEM_HEAPS_INTERVAL_MS");
+    DWORD interval = intervalEnv ? (DWORD)atoi(intervalEnv) : 0;
+
+    if (interval) {
+        if (lastTick && now - lastTick < interval)
+            return;
+        if (!lastTick && now - startTick < 3000)
+            return;
+        lastTick = now;
+    } else {
+        if (done || now - startTick < 3000)
+            return;
+        done = 1;
+    }
 
     HANDLE heaps[64];
     DWORD count = GetProcessHeaps(64, heaps);
     size_t totalBusy = 0, totalBlocks = 0;
+    size_t bucketBytes[6] = {0,0,0,0,0,0};
+    size_t bucketCount[6] = {0,0,0,0,0,0};
+    struct { size_t size; void* ptr; DWORD heap; } top[16];
+    int topCount = 0;
     for (DWORD i = 0; i < count && i < 64; i++) {
         size_t busy = 0, blocks = 0, largest = 0, freeBytes = 0;
         MEMORY_BASIC_INFORMATION mbi;
@@ -2098,6 +2145,23 @@ static void agbMemHeapProbe(void)
                     busy += e.cbData;
                     blocks++;
                     if (e.cbData > largest) largest = e.cbData;
+                    int b = e.cbData >= (1u << 20) ? 0 :
+                            e.cbData >= (256u << 10) ? 1 :
+                            e.cbData >= (64u << 10) ? 2 :
+                            e.cbData >= (16u << 10) ? 3 :
+                            e.cbData >= (4u << 10) ? 4 : 5;
+                    bucketBytes[b] += e.cbData;
+                    bucketCount[b]++;
+                    if (topCount < 16 || e.cbData > top[topCount - 1].size) {
+                        int pos = topCount < 16 ? topCount++ : 15;
+                        while (pos > 0 && top[pos - 1].size < e.cbData) {
+                            if (pos < 16) top[pos] = top[pos - 1];
+                            pos--;
+                        }
+                        top[pos].size = e.cbData;
+                        top[pos].ptr = e.lpData;
+                        top[pos].heap = i;
+                    }
                 } else if (!(e.wFlags & (PROCESS_HEAP_REGION | PROCESS_HEAP_UNCOMMITTED_RANGE))) {
                     freeBytes += e.cbData;
                 }
@@ -2110,7 +2174,24 @@ static void agbMemHeapProbe(void)
                (unsigned long)i, (void*)heaps[i], region / 1048576.0,
                busy / 1048576.0, freeBytes / 1048576.0, blocks, largest / 1048576.0);
     }
-    appLog("[memheap] total busy=%.2fMB blocks=%zu", totalBusy / 1048576.0, totalBlocks);
+    appLog("[memheap +%lums] total busy=%.2fMB blocks=%zu", (unsigned long)(now - startTick), totalBusy / 1048576.0, totalBlocks);
+    appLog("[memheap +%lums] hist >=1M:%zu(%.1fMB) 256K-1M:%zu(%.1fMB) 64-256K:%zu(%.1fMB) 16-64K:%zu(%.1fMB) 4-16K:%zu(%.1fMB) <4K:%zu(%.1fMB)",
+           (unsigned long)(now - startTick),
+           bucketCount[0], bucketBytes[0] / 1048576.0,
+           bucketCount[1], bucketBytes[1] / 1048576.0,
+           bucketCount[2], bucketBytes[2] / 1048576.0,
+           bucketCount[3], bucketBytes[3] / 1048576.0,
+           bucketCount[4], bucketBytes[4] / 1048576.0,
+           bucketCount[5], bucketBytes[5] / 1048576.0);
+    for (int i = 0; i < topCount; i++) {
+        unsigned char head[16] = {0};
+        if (top[i].ptr)
+            memcpy(head, top[i].ptr, sizeof(head));
+        appLog("[memheap] top[%d] heap=%lu size=%.2fMB head=%02x%02x%02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x%02x%02x",
+               i, (unsigned long)top[i].heap, top[i].size / 1048576.0,
+               head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7],
+               head[8], head[9], head[10], head[11], head[12], head[13], head[14], head[15]);
+    }
 }
 
 static void agbMemStatsProbe(void)
