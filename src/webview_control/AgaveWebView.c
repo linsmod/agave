@@ -322,6 +322,7 @@ struct AgaveWebView {
     char               url[2048];
     char               title[512];
     char               status[512];
+    MC_CURSOR          cursor;          /* latest cursor requested by the engine */
     int                progress;
     int                loading;
     unsigned           stateDirty;     /* AGW_STATE_*: host callbacks owed */
@@ -1032,10 +1033,13 @@ static void agwOnError(int err, const char* failedUrl)
     }
 }
 
+static MC_CURSOR g_lastCursor = POINTER_CURSOR;
+
 static void agwApplyCursor(MC_CURSOR cursor)
 {
     LPCSTR name = IDC_ARROW;
 
+    g_lastCursor = cursor;
     switch (cursor) {
     case HAND_CURSOR:       name = IDC_HAND; break;
     case IBEAM_CURSOR:      name = IDC_IBEAM; break;
@@ -2318,6 +2322,8 @@ static void agwDispatchBackendEvent(AgaveWebView* item, const AgwViewEvent* ev)
         break;
 
     case AGW_VIEW_EVENT_CURSOR:
+        if (item)
+            item->cursor = (MC_CURSOR)ev->a;
         agwApplyCursor((MC_CURSOR)ev->a);
         break;
 
@@ -3069,6 +3075,18 @@ static LRESULT CALLBACK agwProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
 
     case WM_ERASEBKGND:
         return 1;
+
+    case WM_SETCURSOR:
+        /* DefWindowProc resets the class cursor (arrow) before every mouse
+         * move, discarding the SetCursor done when the engine reports a new
+         * cursor.  Re-apply the latest cursor for client-area hit tests. */
+        if (LOWORD(lParam) == HTCLIENT) {
+            MC_CURSOR cur = (item && item->cursor != POINTER_CURSOR)
+                                ? item->cursor : g_lastCursor;
+            agwApplyCursor(cur);
+            return TRUE;
+        }
+        break;
 
     case AGW_MSG_REPAINT:
         InvalidateRect(hwnd, NULL, FALSE);

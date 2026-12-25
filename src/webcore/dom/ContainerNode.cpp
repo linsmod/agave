@@ -830,6 +830,13 @@ void ContainerNode::setFocus(bool received)
 
     EventTargetNode::setFocus(received);
 
+    // a :focus-within ancestor may need restyling on focus gain/loss
+    for (Node* ancestor = parentNode(); ancestor; ancestor = ancestor->parentNode()) {
+        if (ancestor->isElementNode() && ancestor->renderStyle()
+            && ancestor->renderStyle()->affectedByFocusWithinRules())
+            ancestor->setChanged();
+    }
+
     // note that we need to recalc the style
     setChanged();
 }

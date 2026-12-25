@@ -1242,6 +1242,7 @@ protected:
             (_affectedByHover == other._affectedByHover) &&
             (_affectedByActive == other._affectedByActive) &&
             (_affectedByDrag == other._affectedByDrag) &&
+            (_affectedByFocusWithin == other._affectedByFocusWithin) &&
             (_pseudoBits == other._pseudoBits) &&
             (_unicodeBidi == other._unicodeBidi);
         }
@@ -1268,6 +1269,7 @@ protected:
         bool _affectedByHover : 1;
         bool _affectedByActive : 1;
         bool _affectedByDrag : 1;
+        bool _affectedByFocusWithin : 1;
         unsigned _pseudoBits : 12;
         unsigned _unicodeBidi : 2; // EUnicodeBidi
     } noninherited_flags;
@@ -1359,6 +1361,7 @@ protected:
         noninherited_flags._affectedByHover = false;
         noninherited_flags._affectedByActive = false;
         noninherited_flags._affectedByDrag = false;
+        noninherited_flags._affectedByFocusWithin = false;
         noninherited_flags._pseudoBits = 0;
         noninherited_flags._unicodeBidi = initialUnicodeBidi();
     }
@@ -1383,10 +1386,12 @@ public:
     bool affectedByHoverRules() const { return  noninherited_flags._affectedByHover; }
     bool affectedByActiveRules() const { return  noninherited_flags._affectedByActive; }
     bool affectedByDragRules() const { return  noninherited_flags._affectedByDrag; }
+    bool affectedByFocusWithinRules() const { return  noninherited_flags._affectedByFocusWithin; }
 
     void setAffectedByHoverRules(bool b) {  noninherited_flags._affectedByHover = b; }
     void setAffectedByActiveRules(bool b) {  noninherited_flags._affectedByActive = b; }
     void setAffectedByDragRules(bool b) {  noninherited_flags._affectedByDrag = b; }
+    void setAffectedByFocusWithinRules(bool b) {  noninherited_flags._affectedByFocusWithin = b; }
  
     bool operator==(const RenderStyle& other) const;
     bool        isFloating() const { return !(noninherited_flags._floating == FNONE); }

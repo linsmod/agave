@@ -1622,6 +1622,55 @@ static bool xformIsIdentity(const XForm& m)
     return m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1 && m.e == 0 && m.f == 0;
 }
 
+/* Hit testing walks layout boxes in document coordinates.  CSS transforms
+ * move what is painted without moving layout boxes, so for a layer whose
+ * renderer (or a non-layer ancestor inside its parent layer) is transformed,
+ * map the pointer back into layout space before testing bounds and children:
+ * Argus' .search uses left:50%;transform:translateX(-50%), which made only the
+ * right half of the visible input clickable.  Transforms on the parent layer
+ * itself were already applied when that layer was entered, so stop there to
+ * avoid applying the same matrix twice. */
+static bool layerHitTestTransform(const RenderLayer* layer, XForm& out)
+{
+    out = xformIdentity();
+    if (!layer || !layer->renderer())
+        return false;
+
+    RenderLayer* parentLayer = layer->parent();
+    RenderObject* stop = parentLayer ? parentLayer->renderer() : 0;
+    Vector<RenderObject*> chain;
+    for (RenderObject* p = layer->renderer(); p && p != stop; p = p->parent()) {
+        if (p->style() && p->style()->hasTransform()
+            && p->width() > 0 && p->height() > 0)
+            chain.append(p);
+    }
+    for (int i = chain.size() - 1; i >= 0; --i) {
+        RenderObject* p = chain[i];
+        int x = 0, y = 0;
+        p->absolutePosition(x, y);
+        out = xformMultiply(out, p->style()->absoluteTransformMatrix(x, y, p->width(), p->height()));
+    }
+    return !xformIsIdentity(out);
+}
+
+static bool xformInversePoint(const XForm& m, const IntPoint& in, IntPoint& out)
+{
+    double det = m.a * m.d - m.b * m.c;
+    if (det > -1e-9 && det < 1e-9)
+        return false;
+    double ia =  m.d / det;
+    double ib = -m.b / det;
+    double ic = -m.c / det;
+    double id =  m.a / det;
+    double ie = -(ia * m.e + ic * m.f);
+    double ifv = -(ib * m.e + id * m.f);
+    double x = ia * in.x() + ic * in.y() + ie;
+    double y = ib * in.x() + id * in.y() + ifv;
+    out = IntPoint((int)(x >= 0 ? x + 0.5 : x - 0.5),
+                   (int)(y >= 0 ? y + 0.5 : y - 0.5));
+    return true;
+}
+
 static void beginAncestorPaintTransform(GraphicsContext* p, const XForm& ancestor)
 {
     const AffineTransform& current = p->getMatrix();
@@ -1832,6 +1881,26 @@ RenderLayer* RenderLayer::hitTestLayer(RenderLayer* rootLayer, const HitTestRequ
     // Ensure our lists are up-to-date.
     updateZOrderLists();
     updateOverflowList();
+
+    /* Restore result.point() when this layer returns: callers and
+     * updateHoverActiveState expect the original viewport/document point while
+     * result.localPoint() stays relative to the hit target. */
+    IntPoint savedHitPoint = result.point();
+    struct HitPointGuard {
+        HitTestResult& r;
+        IntPoint saved;
+        bool active;
+        HitPointGuard(HitTestResult& rr, const IntPoint& s) : r(rr), saved(s), active(false) {}
+        ~HitPointGuard() { if (active) r.setPoint(saved); }
+    } pointGuard(result, savedHitPoint);
+    XForm hitTransform;
+    if (layerHitTestTransform(this, hitTransform)) {
+        IntPoint mapped;
+        if (xformInversePoint(hitTransform, savedHitPoint, mapped)) {
+            result.setPoint(mapped);
+            pointGuard.active = true;
+        }
+    }
 
     // This variable tracks which layer the mouse ends up being inside.  The minute we find an insideLayer,
     // we are done and can return it.

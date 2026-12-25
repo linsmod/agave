@@ -1717,6 +1717,18 @@ bool CSSStyleSelector::checkOneSelector(CSSSelector* sel, Element* e, bool isAnc
                 if (e && e->focused() && e->document()->frame()->isActive())
                     return true;
                 break;
+            case CSSSelector::PseudoFocusWithin: {
+                if (element == e && style)
+                    style->setAffectedByFocusWithinRules(true);
+                else if (e->renderStyle())
+                    e->renderStyle()->setAffectedByFocusWithinRules(true);
+                Document* doc = e->document();
+                Node* focused = doc ? doc->focusedNode() : 0;
+                if (focused && doc->frame() && doc->frame()->isActive()
+                    && (focused == e || focused->isDescendantOf(e)))
+                    return true;
+                break;
+            }
             case CSSSelector::PseudoFullPageMedia: {
                 /* Chrome's rule for a bare audio/video document: the body and
                  * the single media element inside it. That is the template
