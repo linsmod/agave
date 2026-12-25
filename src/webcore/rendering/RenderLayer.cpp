@@ -1726,12 +1726,14 @@ RenderLayer::paintLayer(RenderLayer* rootLayer, GraphicsContext* p,
     bool shouldPaint = intersectsDamageRect(layerBounds, damageRect) && m_hasVisibleContent;
     XForm ancestorTransform = ancestorPaintTransform(renderer());
     bool applyAncestorTransform = !xformIsIdentity(ancestorTransform);
+#ifndef NDEBUG
     if (layerTrace() && applyAncestorTransform)
         fprintf(stderr, "[lay] paint id=%u kind=%s bounds=%d,%d %dx%d tx=%d ty=%d anc=(%g,%g,%g,%g,%g,%g)\n",
                 m_dbgId, layerKindName(m_dbgKind), layerBounds.x(), layerBounds.y(),
                 layerBounds.width(), layerBounds.height(), tx, ty,
                 ancestorTransform.a, ancestorTransform.b, ancestorTransform.c,
                 ancestorTransform.d, ancestorTransform.e, ancestorTransform.f);
+#endif
     if (shouldPaint && !selectionOnly && !damageRect.isEmpty()) {
         // Begin transparency layers lazily now that we know we have to paint something.
         if (haveTransparency)
