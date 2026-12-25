@@ -624,11 +624,11 @@ void PICAPI ps_path_add_sub_path(ps_path* path, const ps_path* p)
         return;
     }
 
-    if (picasso::_is_closed_path(path->path)) {
-        path->path.concat_path(const_cast<ps_path*>(p)->path, 0);
-    } else {
-        path->path.join_path(const_cast<ps_path*>(p)->path, 0);
-    }
+    /* Preserve every subpath (including each leading move_to).  join_path()
+     * rewrites move_to to line_to to make one continuous outline, which turns
+     * a multi-subpath SVG path like "M...l... M...l..." into a connected
+     * polygon/line (close button X became a filled bowtie). */
+    path->path.concat_path(const_cast<ps_path*>(p)->path, 0);
 
     global_status = STATUS_SUCCEED;
 }
