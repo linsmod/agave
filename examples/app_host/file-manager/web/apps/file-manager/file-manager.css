@@ -1,0 +1,339 @@
+/*!
+ * file-manager.css · 文件管理器应用层布局
+ * ------------------------------------------------------------------
+ * 只负责"应用自己的 DOM"：工具栏排布、中栏四列、右栏预览、底栏日志、
+ * 浮层容器与窄屏回退。控件外观仍在各自 Shadow DOM 里，这里不碰。
+ * 颜色/尺寸全部走 --wb-*，不写死色值。
+ */
+
+html, body { height: 100%; }
+[hidden] { display: none !important; }
+
+/* ── 顶部工具栏 ─────────────────────────────────────────────── */
+
+[data-wb-area="top"] .st-title {
+  flex: 0 0 auto;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-txt-2);
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+
+.fm-topbar {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--wb-gap);
+}
+
+.fm-nav {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.fm-crumb {
+  flex: 1 1 auto;
+  min-width: 96px;
+  overflow: hidden;
+}
+
+.fm-search {
+  flex: 0 1 220px;
+  width: 220px;
+  min-width: 90px;
+}
+
+.fm-recursive,
+.fm-view-switch { flex: 0 0 auto; }
+
+/* ── 左栏 ─────────────────────────────────────────────────── */
+
+.fm-left-panel {
+  height: 100%;
+  min-height: 0;
+}
+
+/* ── 中栏 ─────────────────────────────────────────────────── */
+
+.fm-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.fm-center-head {
+  flex: 0 0 auto;
+  padding: 8px 4px 0;
+  border-bottom: 1px solid var(--wb-line);
+  background: color-mix(in srgb, var(--wb-bg-1) 42%, transparent);
+}
+
+.fm-center-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.fm-center-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-txt);
+  font-size: var(--wb-fs-l);
+  font-weight: 600;
+}
+
+.fm-center-stats {
+  flex: 0 0 auto;
+  color: var(--wb-txt-3);
+  font-size: var(--wb-fs-xs);
+  white-space: nowrap;
+}
+
+.fm-cols {
+  display: grid;
+  grid-template-columns: var(--fm-list-cols);
+  gap: 8px;
+  padding: 5px 8px 4px;
+  margin-top: 4px;
+}
+
+.fm-col {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-txt-3);
+  font: inherit;
+  font-size: var(--wb-fs-2xs);
+  letter-spacing: .04em;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fm-col:hover { color: var(--wb-txt); }
+.fm-col[data-active="true"] { color: var(--wb-accent-hi); }
+.fm-col[data-fm-col="size"] { justify-content: flex-end; }
+.fm-col[data-fm-col="mtime"] { font-family: var(--wb-mono); display: var(--fm-mtime-disp); }
+.fm-col[data-fm-col="kind"] { display: var(--fm-kind-disp); }
+.fm-col-icon { display: inline-flex; }
+
+.fm-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 4px 8px;
+}
+
+.fm-list { width: 100%; }
+
+.fm-grid {
+  padding: 8px 4px;
+}
+
+.fm-viewport [data-fm="empty"],
+.fm-viewport [data-fm="empty-search"] {
+  margin: 40px auto;
+  max-width: 380px;
+}
+
+/* ── 右栏 ─────────────────────────────────────────────────── */
+
+.fm-right-panel {
+  min-height: 100%;
+}
+
+.fm-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 10px 8px;
+  min-width: 0;
+}
+
+.fm-preview-icon {
+  display: inline-flex;
+  color: var(--wb-accent);
+}
+
+.fm-preview-name {
+  max-width: 100%;
+  color: var(--wb-txt);
+  font-size: var(--wb-fs-m);
+  font-weight: 600;
+  text-align: center;
+  word-break: break-all;
+}
+
+.fm-multi,
+.fm-detail-empty {
+  padding: 8px 10px 12px;
+  color: var(--wb-txt-3);
+  font-size: var(--wb-fs-s);
+  line-height: 1.7;
+}
+
+/* ── 底栏 ─────────────────────────────────────────────────── */
+
+.fm-bottom-panel { height: 100%; }
+
+.fm-log-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fm-log-list {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.fm-log-side {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.fm-progress { width: 120px; }
+
+.fm-log-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ── 浮层 / 对话框 ─────────────────────────────────────────── */
+
+.fm-toasts {
+  position: fixed;
+  right: 12px;
+  bottom: calc(var(--wb-status-h) + 12px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.fm-toasts > * { pointer-events: auto; }
+
+.fm-move-tree {
+  display: block;
+  width: 100%;
+  height: 236px;
+  overflow: auto;
+}
+
+/* ── 列表列宽：唯一来源，列头与行内（经 styleText）共读 ──── */
+
+:root {
+  --fm-list-cols: minmax(160px, 1fr) 110px 88px 150px;
+  --fm-kind-disp: block;
+  --fm-mtime-disp: block;
+}
+
+/* ── 窄屏回退：压缩栏位，不重叠 ────────────────────────────── */
+
+@media (max-width: 1100px) {
+  #wb-app,
+  [data-wb-shell] {
+    --wb-lib-w: 200px;
+    --wb-insp-w: 240px;
+  }
+  .fm-search { flex-basis: 180px; width: 180px; }
+  :root { --fm-list-cols: minmax(150px, 1fr) 100px 82px 140px; }
+}
+
+@media (max-width: 860px) {
+  #wb-app,
+  [data-wb-shell] {
+    --wb-lib-w: 172px;
+    --wb-insp-w: 210px;
+  }
+  .fm-nav { display: none; }
+  .fm-recursive { display: none; }
+  .fm-search { flex-basis: 150px; width: 150px; }
+  :root { --fm-list-cols: minmax(130px, 1fr) 92px 76px 126px; }
+}
+
+@media (max-width: 720px) {
+  #wb-app,
+  [data-wb-shell] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "top"
+      "center"
+      "bottom"
+      "status";
+  }
+  [data-wb-area="left"],
+  [data-wb-area="right"] { display: none; }
+  [data-wb-area="top"] .st-title { display: none; }
+  .fm-view-switch { display: none; }
+  .fm-search { flex: 1 1 auto; width: auto; min-width: 90px; }
+  :root {
+    --fm-list-cols: minmax(120px, 1fr) 84px 110px;
+    --fm-mtime-disp: none;
+  }
+}
+
+@media (max-width: 520px) {
+  :root {
+    --fm-list-cols: minmax(0, 1fr) 92px;
+    --fm-kind-disp: none;
+  }
+  .fm-center-stats { display: none; }
+}
+/* app_host 无边框窗口：顶栏空白与标题可拖动，控件与按钮不拖 */
+[data-wb-area="top"] { -webkit-app-region: drag; }
+[data-wb-area="top"] .st-title { -webkit-app-region: drag; }
+.fm-topbar { -webkit-app-region: drag; }
+.fm-topbar > * { -webkit-app-region: no-drag; }
+.fm-win-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 3px;
+  -webkit-app-region: no-drag;
+}
+.fm-win-btn {
+  width: 26px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--wb-txt-2);
+  cursor: pointer;
+}
+.fm-win-btn:hover { background: var(--wb-bg-1); color: var(--wb-txt); }
+.fm-win-btn[data-fm="win-close"]:hover { background: #d93a3a; color: #fff; }

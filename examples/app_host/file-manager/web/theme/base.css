@@ -1,0 +1,155 @@
+/*!
+ * base.css · 外壳栅格 + 滚动条 + 降级层
+ * ------------------------------------------------------------------
+ * 只做"页面级"的几件事：外壳栅格、滚动条、不可用提示。
+ * 控件自己的样式一律留在各自 Shadow DOM 里，这里不碰。
+ */
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--wb-bg-0);
+  color: var(--wb-txt);
+  font: 400 var(--wb-fs-m)/1.5 var(--wb-font);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+}
+
+/* 输入类元素要能选中文本 —— body 上的 user-select:none 会继承下来 */
+input, textarea, [contenteditable="true"] { user-select: text; }
+
+/* ── 外壳：六区栅格 ───────────────────────────────────────────
+ * 区域用 data-wb-area 声明，不绑定任何标签名：
+ * 宿主可以是 header/aside/main/section，Studio 换结构时不用改 CSS。
+ */
+/* 六区：top / left / center / right / bottom / status。
+ * bottom 行用 auto，区域为空时 display:none，行高自动塌成 0 —— 不用 bottom 的
+ * 工作台不会因为新增的栅格行而少一块可视高度。
+ * [data-wb-shell] 是 Studio 的根标记：默认 id 仍是 #wb-app，临时/嵌套外壳可以换 id
+ * 但保持同一套栅格。 */
+#wb-app,
+[data-wb-shell] {
+  height: 100%;
+  display: grid;
+  grid-template-columns: var(--wb-lib-w) minmax(0, 1fr) var(--wb-insp-w);
+  grid-template-rows: var(--wb-top-h) minmax(0, 1fr) auto var(--wb-status-h);
+  grid-template-areas:
+    "top    top    top"
+    "left   center right"
+    "bottom bottom bottom"
+    "status status status";
+}
+
+[data-wb-area="top"] {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: var(--wb-gap);
+  min-width: 0;
+  padding: 0 var(--wb-pad-x);
+  background: var(--wb-bg-1);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+[data-wb-area="left"] {
+  grid-area: left;
+  min-height: 0;
+  overflow: auto;
+  background: var(--wb-bg-1);
+  border-right: 1px solid var(--wb-line);
+}
+
+/* center 是六区里的主工作区；stage 是 M0–M2 的旧名，保留同一套样式做兼容 */
+[data-wb-area="center"],
+[data-wb-area="stage"] {
+  grid-area: center;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: radial-gradient(125% 100% at 50% 42%, var(--wb-stage-1) 0%, var(--wb-stage-2) 58%, var(--wb-stage-3) 100%);
+}
+
+[data-wb-area="right"] {
+  grid-area: right;
+  min-height: 0;
+  overflow: auto;
+  background: var(--wb-bg-1);
+  border-left: 1px solid var(--wb-line);
+}
+
+[data-wb-area="bottom"] {
+  grid-area: bottom;
+  height: var(--wb-bottom-h);
+  min-height: 0;
+  overflow: auto;
+  background: var(--wb-bg-1);
+  border-top: 1px solid var(--wb-line);
+}
+
+/* 空 bottom 区不占行高：Studio 没收到 bottom 面板时不会平白压掉主区 */
+[data-wb-area="bottom"]:empty { display: none; }
+
+[data-wb-area="status"] {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 var(--wb-pad-x);
+  background: var(--wb-bg-1);
+  border-top: 1px solid var(--wb-line);
+  color: var(--wb-txt-3);
+  font-size: var(--wb-fs-xs);
+}
+
+/* Studio 从注册表创建的 StatusBar 要撑满状态区 */
+[data-wb-area="status"] > .wb-c { flex: 1 1 auto; height: 100%; }
+
+/* 没有注册 StatusBar 时的降级三段 */
+.st-status-left { flex: 0 1 auto; }
+.st-status-center { flex: 1 1 auto; text-align: center; min-width: 0; }
+.st-status-right { flex: 0 1 auto; text-align: right; }
+
+/* 外壳标题：Studio 自己画在 top 区最左，颜色只用 token */
+.st-title {
+  flex: 0 0 auto;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--wb-txt);
+  white-space: nowrap;
+}
+.st-title em { color: var(--wb-accent); font-style: normal; }
+
+/* ── 全局滚动条：细、暗、不抢视线 ───────────────────────────── */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--wb-bg-5);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--wb-bg-5); background-clip: padding-box; }
+
+/* ── 降级层：WebGL / 字体等不可用时的整页提示 ────────────────── */
+[data-wb-fallback] {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: var(--wb-bg-0);
+  color: var(--wb-txt-2);
+  text-align: center;
+  line-height: 1.9;
+  font-size: var(--wb-fs-l);
+}
+[data-wb-fallback].is-on { display: flex; }

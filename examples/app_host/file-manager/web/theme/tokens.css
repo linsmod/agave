@@ -1,0 +1,162 @@
+/*!
+ * tokens.css · WBKit 设计令牌（唯一主题入口）
+ * ------------------------------------------------------------------
+ * 约定：控件内部只允许通过 --wb-* 取色 / 取尺寸，禁止写死颜色。
+ * 明度：<html data-lum="dim|mid|bright">，只改表面与文字，不动语义色。
+ *       外壳根节点带同一个属性也生效（Studio 不写 document.body）。
+ * 皮肤：<html data-skin="default|pose">，只覆盖强调色一族。
+ * 密度：<html data-density="compact|cozy">，M0 只留变量位（P1 才在控件里生效）。
+ *
+ * 明度三档以 mid 为基线写在 :root，其余两档只做覆盖 —— 新增变量只需加在 :root。
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ── 尺寸体系：4px 网格 ─────────────────────────────────── */
+  --wb-r-s: 3px;
+  --wb-r-m: 5px;
+  --wb-r-l: 8px;
+  --wb-r-xl: 12px;
+
+  --wb-fs-2xs: 10px;
+  --wb-fs-xs: 11px;
+  --wb-fs-s: 12px;
+  --wb-fs-m: 13px;
+  --wb-fs-l: 14px;
+
+  --wb-font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+  --wb-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+
+  /* ── 外壳尺寸（布局与控件共用） ─────────────────────────── */
+  --wb-top-h: 42px;
+  --wb-status-h: 22px;
+  --wb-lib-w: 232px;
+  --wb-insp-w: 272px;
+  --wb-bottom-h: 176px;
+
+  /* 控件度量：密度档位只覆盖这一段 */
+  --wb-ctl-h: 26px;
+  --wb-ctl-h-s: 22px;
+  --wb-ctl-h-l: 30px;
+  --wb-gap: 6px;
+  --wb-pad-x: 8px;
+
+  /* ── 语义色：明度档位不动它们 ───────────────────────────── */
+  --wb-accent: #d8a657;
+  --wb-accent-hi: #f0c57e;
+  --wb-accent-dim: rgba(216, 166, 87, 0.14);
+  --wb-accent-line: rgba(216, 166, 87, 0.55);
+  --wb-on-accent: #23282f;
+
+  --wb-info: #63b3c8;
+  --wb-info-dim: rgba(99, 179, 200, 0.14);
+  --wb-danger: #d96b6b;
+  --wb-danger-dim: rgba(217, 107, 107, 0.14);
+  --wb-ok: #7fb069;
+
+  /* 焦点环：冷色，与强调色区分，避免"选中"和"聚焦"混淆 */
+  --wb-focus: #9fd0e8;
+  --wb-focus-dim: rgba(159, 208, 232, 0.26);
+
+  /* ── 表面 / 文字（mid 基线） ────────────────────────────── */
+  --wb-bg-0: #23282f;
+  --wb-bg-1: #292f37;
+  --wb-bg-2: #323841;
+  --wb-bg-3: #3a414b;
+  --wb-bg-4: #454d58;
+  --wb-bg-5: #525b68;
+
+  --wb-line: #414855;
+  --wb-line-2: #545d6b;
+
+  --wb-txt: #f0f3f8;
+  --wb-txt-2: #c8d0dc;
+  --wb-txt-3: #9aa4b3;
+  --wb-txt-4: #737d8c;
+
+  --wb-stage-1: #272d35;
+  --wb-stage-2: #21262d;
+  --wb-stage-3: #1e2229;
+  --wb-stage-fog: #21262d;
+}
+
+/* ── 亮：常规照明下的浅石墨 ────────────────────────────────── */
+:root[data-lum="bright"],
+[data-lum="bright"] {
+  --wb-bg-0: #2b3138;
+  --wb-bg-1: #343b44;
+  --wb-bg-2: #3e4650;
+  --wb-bg-3: #48515c;
+  --wb-bg-4: #545d69;
+  --wb-bg-5: #636d7a;
+
+  --wb-line: #4d5561;
+  --wb-line-2: #616a77;
+
+  --wb-txt: #f8fafc;
+  --wb-txt-2: #d8dfe8;
+  --wb-txt-3: #aeb8c5;
+  --wb-txt-4: #8994a2;
+
+  --wb-stage-1: #343b45;
+  --wb-stage-2: #2c313a;
+  --wb-stage-3: #282d34;
+  --wb-stage-fog: #2c313a;
+
+  --wb-accent: #e0ae5f;
+  --wb-accent-hi: #f6ce8b;
+}
+
+/* ── 深：暗房 / 投影环境 ──────────────────────────────────── */
+:root[data-lum="dim"],
+[data-lum="dim"] {
+  --wb-bg-0: #171a20;
+  --wb-bg-1: #1d2128;
+  --wb-bg-2: #252a32;
+  --wb-bg-3: #2e343d;
+  --wb-bg-4: #383f4a;
+  --wb-bg-5: #454d5b;
+
+  --wb-line: #333a45;
+  --wb-line-2: #454e5c;
+
+  --wb-txt: #e6eaf0;
+  --wb-txt-2: #b3bcc9;
+  --wb-txt-3: #8791a0;
+  --wb-txt-4: #646e7d;
+
+  --wb-stage-1: #1f242b;
+  --wb-stage-2: #171b21;
+  --wb-stage-3: #14171c;
+  --wb-stage-fog: #171b21;
+}
+
+/* ── 皮肤：pose（对齐 parts_lab 现状的暖黄主色） ────────────── */
+:root[data-skin="pose"],
+[data-skin="pose"] {
+  --wb-accent: #ffd75e;
+  --wb-accent-hi: #ffe89a;
+  --wb-accent-dim: rgba(255, 215, 94, 0.16);
+  --wb-accent-line: rgba(255, 215, 94, 0.6);
+  --wb-on-accent: #1a1d23;
+}
+
+/* ── 密度位（P1 才让控件真的用它，M0 只保证变量存在） ────────── */
+:root[data-density="compact"],
+[data-density="compact"] {
+  --wb-ctl-h: 22px;
+  --wb-ctl-h-s: 20px;
+  --wb-ctl-h-l: 26px;
+  --wb-gap: 4px;
+  --wb-pad-x: 6px;
+}
+
+:root[data-density="cozy"],
+[data-density="cozy"] {
+  --wb-ctl-h: 30px;
+  --wb-ctl-h-s: 24px;
+  --wb-ctl-h-l: 34px;
+  --wb-gap: 8px;
+  --wb-pad-x: 10px;
+}

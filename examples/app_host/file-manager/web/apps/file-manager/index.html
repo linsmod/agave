@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN" data-lum="mid" data-skin="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文件管理器 · WBKit</title>
+<link rel="icon" href="data:,">
+
+<link rel="stylesheet" href="../../theme/tokens.css">
+<link rel="stylesheet" href="../../theme/base.css">
+<link rel="stylesheet" href="./file-manager.css">
+</head>
+<body>
+<script type="module">
+  import '../../editors/standard.js';
+  import { FileManagerApp } from './app.js';
+  import { HostFileModel } from './host-model.js';
+
+  const params = new URLSearchParams(location.search);
+  const fast = params.get('fast') === '1';
+
+  window.__WB_FM_CHECKS = [];
+
+  function reportDiag(text) {
+    try {
+      if (window.hostFs && typeof window.hostFs.diag === 'function') {
+        Promise.resolve(window.hostFs.diag(text)).then(() => {}, () => {});
+      }
+    } catch (err) {}
+  }
+
+  window.addEventListener('error', (ev) => {
+    reportDiag(`[page] error: ${ev && ev.message ? ev.message : ''} @ ${ev && ev.filename ? ev.filename : ''}:${ev && ev.lineno ? ev.lineno : ''}`);
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const reason = ev && ev.reason;
+    reportDiag(`[page] unhandledrejection: ${reason && reason.stack ? reason.stack : reason}`);
+  });
+
+  async function boot() {
+    const wantVirtual = params.get('virtual') === '1' || !window.hostFs;
+    let model = null;
+    if (!wantVirtual) {
+      try {
+        model = await HostFileModel.create(window.hostFs);
+      } catch (err) {
+        reportDiag(`[page] host model init failed: ${err && err.stack ? err.stack : err}`);
+        model = null;
+      }
+    }
+
+    const app = new FileManagerApp({
+      parent: document.body,
+      title: '文件管理器',
+      latency: fast ? 0 : 60,
+      model,
+      initialId: model ? 'root' : 'f-workspace',
+      hostMode: !!model,
+      hostWindow: model ? (window.hostWindow || null) : null,
+    });
+    window.__WB_FM = app;
+    window.__WB_FM_HOST_MODE = !!model;
+
+    if (params.get('selftest') === '1') {
+      app.whenIdle().then(() => app.runSelfTest());
+    }
+
+    if (model && params.get('hostselftest') === '1') {
+      const mod = await import('./host-selftest.js');
+      await app.whenIdle();
+      const report = await mod.runHostSelfTest(app, window.hostFs);
+      try {
+        if (window.hostFs && typeof window.hostFs.report === 'function') {
+          await window.hostFs.report(report);
+        }
+      } catch (err) {
+        reportDiag(`[page] report failed: ${err && err.stack ? err.stack : err}`);
+      }
+      if (window.hostWindow && typeof window.hostWindow.close === 'function') {
+        setTimeout(() => { try { window.hostWindow.close(); } catch (err) {} }, 50);
+      }
+    }
+  }
+
+  boot().catch((err) => {
+    reportDiag(`[page] boot failed: ${err && err.stack ? err.stack : err}`);
+    console.error('[FM] boot failed', err);
+  });
+</script>
+</body>
+</html>

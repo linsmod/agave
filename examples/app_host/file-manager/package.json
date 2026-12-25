@@ -1,0 +1,6 @@
+{
+  "name": "agave-file-manager",
+  "version": "0.1.0",
+  "description": "app_host local file manager example based on WBKit file-manager",
+  "main": "main.js"
+}

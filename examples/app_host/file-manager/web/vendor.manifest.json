@@ -1,0 +1,271 @@
+{
+  "app": "file-manager",
+  "generatedAt": "2026-12-25T14:22:57.450Z",
+  "wb": {
+    "commit": "",
+    "dirty": false,
+    "root": "C:\\Users\\linswin\\AppData\\Local\\Doubao\\User Data\\Default\\.doubao\\agent_mode\\workspace\\.sessions\\38461686506842370\\agents\\m_0cwrq2sPi4X\\wb_dist_stage"
+  },
+  "files": [
+    {
+      "path": "composite/asset-grid.js",
+      "sha256": "ffd1fae7bf6ee6d914771fe073f2157874dc673d75f2ad6849dbd4f2188847b5",
+      "bytes": 14258
+    },
+    {
+      "path": "composite/list-view.js",
+      "sha256": "a87dd43ee95a44ca78aa1fcdbf57b301eea9703c058340b2ea7973747328fe22",
+      "bytes": 13892
+    },
+    {
+      "path": "composite/property-grid.js",
+      "sha256": "212f1d0041491a5ef4a8517336d9332b36cc2471f167c48e705fc838307c4db8",
+      "bytes": 11166
+    },
+    {
+      "path": "composite/tree-view.js",
+      "sha256": "92357a676657f711f22a737e1e6fb1bc4f42078308dd40c64527f6ca2d37f6f2",
+      "bytes": 23133
+    },
+    {
+      "path": "composite/vector3-field.js",
+      "sha256": "bb6c10ab40588cc573ea0d022a5d5b69825e4a4aee26079ed9fbd7c8f07d635a",
+      "bytes": 5524
+    },
+    {
+      "path": "controls/accordion.js",
+      "sha256": "3183c1fc34131664bb598894e257bb1650500e52a83e7784215b8d787c84b31f",
+      "bytes": 3951
+    },
+    {
+      "path": "controls/breadcrumb.js",
+      "sha256": "3d07a9a74e58623db5e3d591feccd2c03968ef52b9fc379e12c77c3220cfa0ca",
+      "bytes": 5993
+    },
+    {
+      "path": "controls/button.js",
+      "sha256": "d4f76b42fb90912fee4f6aa0b30df72eedc87fa6dea3e9c18183111141d1d0dd",
+      "bytes": 4182
+    },
+    {
+      "path": "controls/checkbox.js",
+      "sha256": "9b6ac7977449eab75c42f5f821449646918e8d5117eae87dfb02da48f6c7fc15",
+      "bytes": 3432
+    },
+    {
+      "path": "controls/color-picker.js",
+      "sha256": "a02502402da8f0206e184ba9d23e2451ad775bb5ff3892c7e84f50d8d223e2cd",
+      "bytes": 8381
+    },
+    {
+      "path": "controls/context-menu.js",
+      "sha256": "b22b58f05ea33a6a4ebe13a23206482afa6746992e47914fed86058bf601db9c",
+      "bytes": 5980
+    },
+    {
+      "path": "controls/empty-state.js",
+      "sha256": "8baa5007a5853d7d1ab4ece092de405ceff6c92c01d889ca4e8a8860df0b4c0a",
+      "bytes": 3560
+    },
+    {
+      "path": "controls/icon-button.js",
+      "sha256": "ae57c044893ab74577601ea84557deaa5dce11e23a85169e87d642d8d9897e46",
+      "bytes": 3261
+    },
+    {
+      "path": "controls/menu-bar.js",
+      "sha256": "cb474569b545e765247018089c73259ec8b713867cd1154e37306a4e0f6e5fe8",
+      "bytes": 9925
+    },
+    {
+      "path": "controls/modal.js",
+      "sha256": "a2172576419cdd5debea16d4c160e6ed38aa2329995e6a658fdbe7d7ce8c1bae",
+      "bytes": 10264
+    },
+    {
+      "path": "controls/notice.js",
+      "sha256": "318676ec4ca42e1d7040a6b11717cf7c281df511e23c5676b8479df68fa5a865",
+      "bytes": 4001
+    },
+    {
+      "path": "controls/number-box.js",
+      "sha256": "caa88a61b1c3d480090c4dc6ee39c142bdb468e9566d39ed2a11b3549c0f5058",
+      "bytes": 10454
+    },
+    {
+      "path": "controls/panel.js",
+      "sha256": "2397671bea35cc672c5d549a696076585faedaaebd5993d44a926172ae5dc0dd",
+      "bytes": 5152
+    },
+    {
+      "path": "controls/progress-bar.js",
+      "sha256": "1925fc78fce9463072c0ddcc935e0dba0b3f834f3ba275e83bfd5b433c23d0d8",
+      "bytes": 4598
+    },
+    {
+      "path": "controls/resize-handle.js",
+      "sha256": "09fdbb141e312bc21153159e2936a279d0133ea5e239e4785e544522b7d3a3bb",
+      "bytes": 4530
+    },
+    {
+      "path": "controls/search-box.js",
+      "sha256": "a37b8f547b7f2d99176094ce3d0b0956f3273472b09e83ab55174541ba51e0ce",
+      "bytes": 5878
+    },
+    {
+      "path": "controls/segmented.js",
+      "sha256": "cae5951a46c9048cc5bfc9897c8ca84eaa98e70e57105f1c29c6886887f002e3",
+      "bytes": 4715
+    },
+    {
+      "path": "controls/select.js",
+      "sha256": "974452d8763044f14df65c439d02d2dea657aab4237a2334342b2befb2d16306",
+      "bytes": 15512
+    },
+    {
+      "path": "controls/slider.js",
+      "sha256": "f0786c190c8f3a9f4a81333d2a8dd818b0e0c03a056d7304555aad4a8183a8c9",
+      "bytes": 6614
+    },
+    {
+      "path": "controls/split-pane.js",
+      "sha256": "9a1e4686482610f92af82bff8b75168ea4c5d799108df06c08fdc34c64958b55",
+      "bytes": 6650
+    },
+    {
+      "path": "controls/status-bar.js",
+      "sha256": "874b2cd554c7f863a9107ef3ac8ebc16049b6170e6c6720f11976592f1579b60",
+      "bytes": 2957
+    },
+    {
+      "path": "controls/switch.js",
+      "sha256": "7fd926931d19dd48aefd0b45cc785dd93218cce9f317a0f707e791d664479623",
+      "bytes": 3164
+    },
+    {
+      "path": "controls/tabs.js",
+      "sha256": "90007a6a285ea71942fd6f86ab27b967716872d10c710318f96d2d43231cfcb6",
+      "bytes": 8673
+    },
+    {
+      "path": "controls/text-input.js",
+      "sha256": "d66f4ad8cb9d9ee463eedd12f0c428e15058b4d0b442dd9797dc645cf74a94db",
+      "bytes": 5373
+    },
+    {
+      "path": "controls/toggle-button.js",
+      "sha256": "ec117f46f4d0583bc963bf67673f1fe52ccadcd13b1494738ac525ff9140f707",
+      "bytes": 4462
+    },
+    {
+      "path": "controls/tooltip.js",
+      "sha256": "cc30bc7f7181150a6dc9365418045ff34e1be83e6f480049d0d81474bc7eb8a3",
+      "bytes": 3763
+    },
+    {
+      "path": "controls/widescreen.js",
+      "sha256": "258b78f70023f729cd138f62f4e8328e49beb73ac100835d79f8c837043d236b",
+      "bytes": 24580
+    },
+    {
+      "path": "core/behaviors/domain.js",
+      "sha256": "1ac4c3c3cba65d7a60b4cf6ac7f2055e32eb13da2fc57e7402f9cc5f3b2cc37a",
+      "bytes": 2820
+    },
+    {
+      "path": "core/behaviors/gestures.js",
+      "sha256": "9b54f96610be4756333a1427894c2bcb64436b20ba3ce36d7e413d36e2bd18bf",
+      "bytes": 8384
+    },
+    {
+      "path": "core/behaviors/keyed-list.js",
+      "sha256": "14b508fad96d3f9375eb27b2758c5628f5a1ee0940a1f5fefb4fbf639273f8ad",
+      "bytes": 4121
+    },
+    {
+      "path": "core/behaviors/roving-focus.js",
+      "sha256": "55cde2de8325453432e86b74c3c979655de5cac2d9a30b1f313423b2ae118518",
+      "bytes": 3723
+    },
+    {
+      "path": "core/behaviors/value-policy.js",
+      "sha256": "a6cdf422beb8687ece76a9f7fe51d60cf8dd1631284609e742a75949939691e3",
+      "bytes": 3261
+    },
+    {
+      "path": "core/control.js",
+      "sha256": "c8e148df8e4bc2842ec9080af055edaeda466a4ee805c0ff635f717db3addd5a",
+      "bytes": 5030
+    },
+    {
+      "path": "core/emitter.js",
+      "sha256": "886bb9df11ba5fcfaa96916b2891c0bd24782c26cac15ef4c62629de947a6cef",
+      "bytes": 2181
+    },
+    {
+      "path": "core/icons.js",
+      "sha256": "003f333745c94ba5b84469231d6714ea390011d76f1cec471cbe7b0c767102d7",
+      "bytes": 4416
+    },
+    {
+      "path": "core/registry.js",
+      "sha256": "273da37f7518921bf74eb4b2bfa712c905e1d7eec5b49932f52ac9118d235da0",
+      "bytes": 1743
+    },
+    {
+      "path": "core/schema.js",
+      "sha256": "23e8a3bbd0c83c7f13c378e06456dcf52e0ddf22d0588439c1a664352c5a4e72",
+      "bytes": 5394
+    },
+    {
+      "path": "core/services/overlay.js",
+      "sha256": "84d6c72717c655bcdd905adb64ac4ec3c5cf1bb485515dc329c460f92e9ece08",
+      "bytes": 11310
+    },
+    {
+      "path": "core/services/persist.js",
+      "sha256": "9008288c38aaf170ec845d9b5b5fb231f7d05dc9879d35d6fc7a02700a4bafc9",
+      "bytes": 3831
+    },
+    {
+      "path": "core/services/selection.js",
+      "sha256": "bcff10e91b529006fc9b44dca98c8169c95ca7d0a7724ba930d5ba13ea6cc4cf",
+      "bytes": 4760
+    },
+    {
+      "path": "core/sheet.js",
+      "sha256": "5a206191c1357f3fe671098042e6ae8714d5547612d313d651ddeee67ce51cff",
+      "bytes": 1150
+    },
+    {
+      "path": "core/types.js",
+      "sha256": "0ffdd415b5a42ab004eef5c1a863571efeabb109df47c51c85503f47c0726708",
+      "bytes": 1649
+    },
+    {
+      "path": "core/util.js",
+      "sha256": "80be9a78daa550ccdd0fbdd42fa6dc06727d51643381358b1f5f56e45fc6090b",
+      "bytes": 2717
+    },
+    {
+      "path": "editors/standard.js",
+      "sha256": "d68b201b902dea89c25d0d636ae3658bc1a628d7b7a54dfb52423886270fe7c9",
+      "bytes": 2844
+    },
+    {
+      "path": "studio.js",
+      "sha256": "0ba4b2baa216d0021ff3cfcf98b71836d767ec73cb300ecea3d2cc381a3fad59",
+      "bytes": 7396
+    },
+    {
+      "path": "theme/base.css",
+      "sha256": "118eb010ec60233a40006dccfe150ce54720f2a80ef68eaa51aeb43e39fe8f64",
+      "bytes": 4831
+    },
+    {
+      "path": "theme/tokens.css",
+      "sha256": "a5faa8c7b24bdc147d0c07e8d8db2c922b3a7fa80cb16f28530834a99835de20",
+      "bytes": 4748
+    }
+  ]
+}
