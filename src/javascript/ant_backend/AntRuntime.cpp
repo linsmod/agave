@@ -4912,6 +4912,11 @@ static char* moduleFetch(const char* urlText, unsigned long* outSize)
 
 static void antbLogSink(const char* line, void*);
 
+static void agbEngineTrace(const char* op, void* p)
+{
+    if (getenv("AGB_ENGINE_TRACE")) fprintf(stderr, "[engine] %s %p\n", op, p);
+}
+
 bool start()
 {
     startSampler();
@@ -4932,6 +4937,7 @@ bool start()
 
     if (!engine)
         return false;
+    agbEngineTrace("create-app", engine);
 
     activateState(createRuntimeState(engine));
     antb_set_context_activate(contextActivate);
@@ -4969,6 +4975,7 @@ void* createContext()
 
     if (!engine)
         return NULL;
+    agbEngineTrace("create-view", engine);
 
     if (!g_currentState || g_currentState == &g_emptyState) {
         /* First context in the process: the prelude and the bridge hooks are
@@ -5143,8 +5150,10 @@ void stop()
         forgetDocuments(state, true);
         destroyModuleCache(state);
 
-        if (state->engine)
+        if (state->engine) {
+            agbEngineTrace("destroy-all", state->engine);
             antb_engine_destroy(state->engine);
+        }
 
         delete state;
     }
@@ -6284,6 +6293,7 @@ static void teardownRealm(RuntimeState* state)
     forgetDocuments(state, true);
 
     if (state->engine) {
+        agbEngineTrace("destroy-ctx", state->engine);
         antb_engine_destroy(state->engine);
         state->engine = 0;
     }
@@ -6336,6 +6346,7 @@ void beginNewRealm(void)
          * thread - the same thread that creates the view. */
         volatile char stack_anchor = 0;
         state->engine = antb_engine_create((const void*)&stack_anchor);
+        if (state->engine) agbEngineTrace("create-realm", state->engine);
     }
 
     if (state->engine)
