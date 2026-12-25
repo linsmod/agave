@@ -424,7 +424,7 @@ Add-Case -Name 'history' -Url (File-Url (Join-Path $pages 'window_links.html')) 
         param($r)
         if ($r.Code -ne 0) { return "exit=$($r.Code)" }
         if ($r.Text -notmatch '\[hist\] .*back=1') { return "no back=1: $($r.Text)" }
-        if ($r.Text -notmatch 'url=/E:/mybrowsers/agave/tools/pages/window_target\.html') { return $r.Text }
+        if ($r.Text -notmatch 'url=.*[/\\]tools[/\\]pages[/\\]window_target\.html') { return $r.Text }
         return $null
     }
 
