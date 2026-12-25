@@ -117,8 +117,14 @@
         await app.whenIdle();
         await wait(80);
         const gridCells = document.querySelectorAll('.ag-cell').length;
+        let gridScrollEvents = 0;
+        const onGridScroll = () => { gridScrollEvents++; };
+        viewport.addEventListener('scroll', onGridScroll);
         viewport.scrollTop = scrollMax();
+        const gridScrollSet = viewport.scrollTop;
         await wait(150);
+        const gridScrollAfter = viewport.scrollTop;
+        viewport.removeEventListener('scroll', onGridScroll);
         const gridAtBottom = document.querySelectorAll('.ag-cell');
         const gridLastId = gridAtBottom.length ? gridAtBottom[gridAtBottom.length - 1].dataset.id : '';
         const gridBottomCells = gridAtBottom.length;
@@ -132,6 +138,9 @@
           gridCells,
           gridBottomCells,
           gridLastId,
+          gridScrollSet,
+          gridScrollAfter,
+          gridScrollEvents,
           expectedLastId,
         };
       }

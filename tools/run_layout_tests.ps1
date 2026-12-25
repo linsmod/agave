@@ -65,7 +65,7 @@ try {
     # scrollbar changes the viewport width, which cannot be compared against
     # Chrome's fixed emulation. It is asserted by the dedicated check below.
     $pages = Get-ChildItem 'tools/pages/layout' -Filter '*.html' |
-             Where-Object { $_.Name -notin @('scrollbar_hidden.html', 'scroll_flex_preserve.html', 'scroll_flex_row_preserve.html') } |
+             Where-Object { $_.Name -notin @('scrollbar_hidden.html', 'scroll_flex_preserve.html', 'scroll_flex_row_preserve.html', 'grid_shrink.html', 'grid_autofill_scale.html') } |
              Sort-Object Name |
              ForEach-Object { 'tools/pages/layout/' + $_.Name }
     if (-not $pages) { throw 'no layout pages found' }
@@ -204,6 +204,16 @@ try {
     # scrollLeft when its content width changes.
     $url = & $pageUrl 'tools/pages/layout/scroll_flex_row_preserve.html'
     Start-EvalCase 'scroll_flex_row_preserve' $url (Join-Path $root 'tools/pages/layout/check_scroll_flex_row_preserve.js') 600 200
+
+    # Auto-height grid must shrink when children are removed; the old flow
+    # reused the previous height as a definite height and stretched rows.
+    $url = & $pageUrl 'tools/pages/layout/grid_shrink.html'
+    Start-EvalCase 'grid_shrink' $url (Join-Path $root 'tools/pages/layout/check_grid_shrink.js') 700 150
+
+    # auto-fill/minmax track sizes are CSS pixels and must follow effective
+    # zoom, otherwise 1x-sized tracks over-fill the layout box at 150% DPI.
+    $url = & $pageUrl 'tools/pages/layout/grid_autofill_scale.html'
+    Start-EvalCase 'grid_autofill_scale' $url (Join-Path $root 'tools/pages/layout/check_grid_autofill_scale.js') 600 150 @('--device-scale', '150')
 
     $resizeUrl = & $pageUrl 'tools/pages/resize/resize_probe.html'
     Start-EvalCase 'resize' $resizeUrl (Join-Path $root 'tools/pages/resize/check_resize.js') 1200 200 @('--resize', '500x400')
@@ -455,6 +465,12 @@ try {
     Needles 'row flex scroll position' $res['scroll_flex_row_preserve'] @(
         'grow:left=854,events=0', 'shrink:left=854,events=0',
         'clamp:left=354,max=354,events=1', 'mid:left=854,events=0')
+
+    Needles 'grid auto height shrink' $res['grid_shrink'] @(
+        'g1=720>384', 'g2=384>192', 'cols=2')
+
+    Needles 'grid auto-fill scale' $res['grid_autofill_scale'] @(
+        'dpr=1.5', 'cols=1', 'cellW=192')
 
     Needles 'resize' $res['resize'] @(
         'viewport inner=500x400', 'vwBox=500x200', 'calcBox=400x150',

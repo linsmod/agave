@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>grid auto height shrink</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  .grid { padding: 4px; gap: 8px; box-sizing: border-box; }
+  #g1 { width: 160px; grid-template-columns: 1fr; display: grid; }
+  #g2 { width: 200px; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); display: grid; }
+  .cell { height: 40px; background: #ddd; }
+</style>
+</head>
+<body>
+<div id="g1" class="grid"></div>
+<div id="g2" class="grid"></div>
+<script>
+(function () {
+  var g1 = document.getElementById('g1');
+  var g2 = document.getElementById('g2');
+  function fill(g, n) {
+    g.textContent = '';
+    for (var i = 0; i < n; i++) {
+      var c = document.createElement('div');
+      c.className = 'cell';
+      g.appendChild(c);
+    }
+  }
+  function height(g) { return Math.round(g.getBoundingClientRect().height); }
+  function firstRow(g) {
+    var top = g.firstElementChild.offsetTop;
+    var n = 0;
+    for (var i = 0; i < g.children.length; i++) {
+      if (g.children[i].offsetTop === top) n++;
+      else break;
+    }
+    return n;
+  }
+
+  fill(g1, 15);
+  fill(g2, 15);
+  var g1Before = height(g1);
+  var g2Before = height(g2);
+  var g2Cols = firstRow(g2);
+  while (g1.children.length > 8) g1.removeChild(g1.lastElementChild);
+  while (g2.children.length > 8) g2.removeChild(g2.lastElementChild);
+
+  setTimeout(function () {
+    var out = [];
+    out.push('g1=' + g1Before + '>' + height(g1));
+    out.push('g2=' + g2Before + '>' + height(g2));
+    out.push('cols=' + g2Cols);
+    window.__gridShrinkResult = out.join('\n');
+  }, 120);
+})();
+</script>
+</body>
+</html>

@@ -119,7 +119,14 @@ vector<string> splitTracks(const string& s)
     return out;
 }
 
-void parseTrackToken(const string& rawToken, vector<GridTrack>& out)
+static int scaleGridPx(int px, float zoom)
+{
+    if (px <= 0 || zoom <= 0.0f || zoom == 1.0f)
+        return px;
+    return (int)(px * zoom + 0.5f);
+}
+
+void parseTrackToken(const string& rawToken, vector<GridTrack>& out, float zoom)
 {
     string tok = lowerStr(trimStr(rawToken));
     if (tok.empty())
@@ -140,7 +147,7 @@ void parseTrackToken(const string& rawToken, vector<GridTrack>& out)
         vector<string> bodyTokens = splitTracks(body);
         vector<GridTrack> bodyTracks;
         for (size_t i = 0; i < bodyTokens.size(); ++i)
-            parseTrackToken(bodyTokens[i], bodyTracks);
+            parseTrackToken(bodyTokens[i], bodyTracks, zoom);
         if (bodyTracks.empty())
             return;
         int count = 0;
@@ -195,6 +202,7 @@ void parseTrackToken(const string& rawToken, vector<GridTrack>& out)
                 if (hiPx > t.px) t.px = hiPx;
             }
         }
+        t.px = scaleGridPx(t.px, zoom);
         out.push_back(t);
         return;
     }
@@ -216,10 +224,11 @@ void parseTrackToken(const string& rawToken, vector<GridTrack>& out)
         t.kind = 2;
     }
     if (t.px < 0) t.px = 0;
+    t.px = scaleGridPx(t.px, zoom);
     out.push_back(t);
 }
 
-ParsedGrid parseTrackList(const String& str)
+ParsedGrid parseTrackList(const String& str, float zoom)
 {
     ParsedGrid result;
     string s = lowerStr(trimStr(toStd(str)));
@@ -246,7 +255,7 @@ ParsedGrid parseTrackList(const String& str)
                     vector<string> bodyTokens = splitTracks(body);
                     vector<GridTrack> bodyTracks;
                     for (size_t k = 0; k < bodyTokens.size(); ++k)
-                        parseTrackToken(bodyTokens[k], bodyTracks);
+                        parseTrackToken(bodyTokens[k], bodyTracks, zoom);
                     if (!bodyTracks.empty()) {
                         result.autoFill = true;
                         result.autoFillTrack = bodyTracks[0];
@@ -255,7 +264,7 @@ ParsedGrid parseTrackList(const String& str)
                 }
             }
         }
-        parseTrackToken(tok, result.tracks);
+        parseTrackToken(tok, result.tracks, zoom);
     }
     return result;
 }
@@ -286,7 +295,7 @@ void RenderGrid::calcPrefWidths()
         if (style()->flexColumnGap().isFixed())
             gap = max(0, style()->flexColumnGap().value());
 
-        ParsedGrid parsed = parseTrackList(style()->gridTemplateColumns());
+        ParsedGrid parsed = parseTrackList(style()->gridTemplateColumns(), style()->effectiveZoom());
         vector<GridTrack> specs = parsed.tracks;
         if (parsed.autoFill) {
             specs.clear();
@@ -350,6 +359,8 @@ void RenderGrid::layoutBlock(bool relayoutChildren)
     int previousHeight = m_height;
 
     calcWidth();
+    if (style()->height().isAuto())
+        m_height = 0;
     calcHeight();
     m_overflowWidth = m_width;
 
@@ -448,7 +459,7 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
         return;
     }
 
-    ParsedGrid parsed = parseTrackList(style()->gridTemplateColumns());
+    ParsedGrid parsed = parseTrackList(style()->gridTemplateColumns(), style()->effectiveZoom());
     vector<GridTrack> specs = parsed.tracks;
     bool autoFill = parsed.autoFill;
     GridTrack autoFillTrack = parsed.autoFillTrack;
@@ -552,7 +563,7 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
     int rows = (itemCount + n - 1) / n;
 
     int autoRowPx = 0;
-    ParsedGrid autoRows = parseTrackList(style()->gridAutoRows());
+    ParsedGrid autoRows = parseTrackList(style()->gridAutoRows(), style()->effectiveZoom());
     if (!autoRows.tracks.empty() && autoRows.tracks[0].kind == 0 && autoRows.tracks[0].px > 0)
         autoRowPx = autoRows.tracks[0].px;
 
