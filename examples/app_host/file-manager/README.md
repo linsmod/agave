@@ -97,14 +97,14 @@ icacls build-zig-native\agave_app.exe
 
 `index.html` 的启动顺序：
 
-1. 检测 `window.hostFs`，有则 `HostFileModel.create(window.hostFs)`（异步 `host.init()`），初始页为 `root`；
+1. 检测 `window.hostFs`，有则先创建 `new HostFileModel(window.hostFs, { loading: true })` 空壳模型，**立即构造页面并画出窗口框架和“正在读取目录…”**；根目录内容在首帧之后（`requestAnimationFrame` + `setTimeout`）才调用 `model.init()` 异步直读，避免大根目录导致窗口长时间黑屏。`window.__WB_FM_READY` 可等待初始化完成。宿主侧 `view_bridge.js` 的无边框拖拽区扫描会先按样式表规则筛出声明 `-webkit-app-region` 的元素再读取计算样式，避免首帧对整页逐元素调用 `getComputedStyle`。
 2. 没有 `hostFs`，或 URL 带 `?virtual=1`，回退到原版 `FileModel` 种子数据（演示/回归模式）；
 3. `?selftest=1` 跑原版 28 项 UI 自检（虚拟模式）；
-4. `?hostselftest=1` 跑 `host-selftest.js`，把报告交给 `hostFs.report` 后关闭窗口。
+4. `?hostselftest=1` 等根目录初始化完成后跑 `host-selftest.js`，把报告交给 `hostFs.report` 后关闭窗口。
 
 ## 自检
 
-端到端（真实 `agave_app.exe` + 临时夹具根目录，覆盖异步直读、无缓存重读、懒加载树、增删改复制移动、文件夹子树、冲突/禁止操作、当前祖先删除回退、外部磁盘变更刷新、前进后退、沙箱拒绝、窗口按钮等 14 组检查）：
+端到端（真实 `agave_app.exe` + 临时夹具根目录，覆盖首屏 UI 先于根目录枚举、异步直读、无缓存重读、懒加载树、增删改复制移动、文件夹子树、冲突/禁止操作、当前祖先删除回退、外部磁盘变更刷新、前进后退、沙箱拒绝、窗口按钮等 15 组检查）：
 
 ```powershell
 pwsh -File tools\run_file_manager_example_test.ps1
@@ -123,7 +123,9 @@ build-zig-native\agave_shell.exe --probe "file:///E:/mybrowsers/agave/examples/a
 
 - 仅一个根目录，不支持多盘符切换；默认是用户主目录，可用 `AGAVE_FM_ROOT` 覆盖。
 - 符号链接/重解析点不显示、不复制、不跟随，避免逃出沙箱。
-- 目录列表读路径已异步化；写操作（`mkdir/createFile/rename/remove/copy/move` 的磁盘部分）仍是同步 `fs` 调用，超大目录复制/删除会阻塞 App Realm，后续可继续异步化或分片。
+- 目录列表读路径已异步化，且 `readdir` 后最多 32 路并发 `lstat`，避免大目录一次压满线程池；首屏 UI 不再等待根目录枚举完成。
+- 写操作（`mkdir/createFile/rename/remove/copy/move` 的磁盘部分）仍是同步 `fs` 调用，超大目录复制/删除会阻塞 App Realm；`copyPath` 递归复制目录时也仍是同步枚举子树，后续可继续异步化或分片。
+- 大目录目前仍是一次性读完再刷新列表，等待期间显示“正在读取目录…”，尚未做分块/流式增量渲染。
 - 树视图只保留当前展开分支；改名/移动后节点 id 随相对路径变化，选中项按新列表存活情况裁剪。
 - “移动到…”对话框的文件夹树只展示根目录和当前已读到的分支，不预扫整棵树；目标在未展开分支时，可先在主树展开或直接剪切后导航到目标再粘贴。
 - 搜索不做整树递归；文件打开（双击）仍只显示提示，尚未调用系统默认程序。

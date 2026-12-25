@@ -104,7 +104,7 @@ function compareItems(a, b, sortKey, dir) {
 }
 
 export class HostFileModel {
-  constructor(host, { rootName = '', entries = [] } = {}) {
+  constructor(host, { rootName = '', entries = [], loading = false } = {}) {
     this._host = host;
     this._rootName = rootName || '根目录';
     this._rootNode = {
@@ -119,7 +119,7 @@ export class HostFileModel {
     // 当前视图：只保存最近一次 openDir 的目录内容和加载状态。
     this._currentId = ROOT_ID;
     this._entries = normalizeEntries(entries, '');
-    this._loading = false;
+    this._loading = !!loading;
     this._error = '';
 
     // 树视图：只保存当前显示出来的已展开分支（folder 级），不是跨目录缓存。
@@ -133,14 +133,48 @@ export class HostFileModel {
   }
 
   static async create(host) {
-    const res = await host.init();
+    const model = new HostFileModel(host, { loading: true });
+    const res = await model.init();
     if (!res || !res.ok) {
       throw new Error((res && res.message) || '无法读取本地根目录');
     }
-    return new HostFileModel(host, {
-      rootName: res.rootName || '',
-      entries: res.entries || [],
-    });
+    return model;
+  }
+
+  /**
+   * 异步初始化根目录。调用方可以先创建页面（loading 态立即出 UI），
+   * 等首帧之后再调用 init()，避免大根目录导致窗口迟迟没有界面。
+   */
+  async init() {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const seq = ++this._reqSeq;
+    this._loading = true;
+    this._error = '';
+    const res = await this._call('init', []);
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    if (seq !== this._reqSeq) {
+      // 初始化期间用户已经发起了导航/刷新，由后者主导视图；这里只同步根名称。
+      if (res && res.ok && res.rootName) {
+        this._rootName = res.rootName;
+        this._rootNode.name = this._rootName;
+      }
+      return { ok: true, stale: true };
+    }
+    this._loading = false;
+    if (!res || !res.ok) {
+      this._error = (res && res.message) || '无法读取本地根目录';
+      this._notify({ type: 'init-error' });
+      return res || fail('IO_ERROR', this._error);
+    }
+    this._rootName = res.rootName || '根目录';
+    this._rootNode.name = this._rootName;
+    if (this._currentId === ROOT_ID) {
+      this._entries = normalizeEntries(res.entries || [], '');
+      this._treeFolders.set(ROOT_ID, foldersOf(this._entries));
+    }
+    this._error = '';
+    this._notify({ type: 'init' });
+    return { ok: true, rootName: this._rootName, entries: this._entries.slice() };
   }
 
   /* ── 元信息与基础读接口（同步，只读当前快照/树视图） ───────── */

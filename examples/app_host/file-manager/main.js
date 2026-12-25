@@ -178,34 +178,45 @@ function relOf(parentNorm, name) {
 
 async function listEntries(normDir, absDir) {
   var list = await fs.promises.readdir(absDir, { withFileTypes: true });
-  var jobs = [];
-  for (var i = 0; i < list.length; i++) {
-    (function (d) {
+  var results = new Array(list.length);
+  var next = 0;
+  // 大目录限制并发 lstat 数量，避免一次压满线程池/堆内存；readdir 本身已异步。
+  var CONCURRENCY = 32;
+  async function worker() {
+    while (true) {
+      var idx = next++;
+      if (idx >= list.length) return;
+      var d = list[idx];
       var name = d && d.name != null ? String(d.name) : '';
-      if (!name) return;
-      if (d && typeof d.isSymbolicLink === 'function' && d.isSymbolicLink()) return;
+      if (!name) continue;
+      if (d && typeof d.isSymbolicLink === 'function' && d.isSymbolicLink()) continue;
       var childAbs = path.join(absDir, name);
-      jobs.push(fs.promises.lstat(childAbs).then(function (st) {
-        if (!st || (st.isSymbolicLink && st.isSymbolicLink())) return null;
-        var isDir = st.isDirectory();
-        var isFile = st.isFile();
-        if (!isDir && !isFile) return null;
-        return {
-          name: name,
-          rel: relOf(normDir, name),
-          kind: isDir ? 'folder' : 'file',
-          size: isDir ? 0 : Math.max(0, Number(st.size) || 0),
-          mtime: mtimeOf(st),
-        };
-      }, function () {
-        return null;
-      }));
-    })(list[i]);
+      var st;
+      try {
+        st = await fs.promises.lstat(childAbs);
+      } catch (err) {
+        continue;
+      }
+      if (!st || (st.isSymbolicLink && st.isSymbolicLink())) continue;
+      var isDir = st.isDirectory();
+      var isFile = st.isFile();
+      if (!isDir && !isFile) continue;
+      results[idx] = {
+        name: name,
+        rel: relOf(normDir, name),
+        kind: isDir ? 'folder' : 'file',
+        size: isDir ? 0 : Math.max(0, Number(st.size) || 0),
+        mtime: mtimeOf(st),
+      };
+    }
   }
-  var resolved = await Promise.all(jobs);
+  var workers = [];
+  var count = Math.min(CONCURRENCY, list.length);
+  for (var w = 0; w < count; w++) workers.push(worker());
+  await Promise.all(workers);
   var out = [];
-  for (var j = 0; j < resolved.length; j++) {
-    if (resolved[j]) out.push(resolved[j]);
+  for (var j = 0; j < results.length; j++) {
+    if (results[j]) out.push(results[j]);
   }
   return out;
 }
@@ -478,7 +489,8 @@ try {
     var pagePath = __dirname + '/web/apps/file-manager/index.html';
     var bootQuery = '';
     if (process.env.AGAVE_FM_SELFTEST === '1') bootQuery = '?hostselftest=1&fast=1';
-    if (bootQuery) {
+    else if (process.env.AGAVE_FM_BOOTPROBE === '1') bootQuery = '?bootprobe=1&fast=1';
+        if (bootQuery) {
       var fileUrl = 'file:///' + String(pagePath).replace(/\\/g, '/');
       mainWindow.loadURL(encodeURI(fileUrl).replace(/#/g, '%23').replace(/\?/g, '%3F') + bootQuery);
     } else {

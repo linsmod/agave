@@ -41,14 +41,12 @@
     const wantVirtual = params.get('virtual') === '1' || !window.hostFs;
     let model = null;
     if (!wantVirtual) {
-      try {
-        model = await HostFileModel.create(window.hostFs);
-      } catch (err) {
-        reportDiag(`[page] host model init failed: ${err && err.stack ? err.stack : err}`);
-        model = null;
-      }
+      // 先建空壳模型并立即构造页面：首帧就能画出窗口框架和“正在读取目录…”，
+      // 根目录内容在首帧之后异步直读，避免大根目录把 UI 拖到黑屏结束才出现。
+      model = new HostFileModel(window.hostFs, { loading: true });
     }
 
+    const bootScriptAt = Date.now();
     const app = new FileManagerApp({
       parent: document.body,
       title: '文件管理器',
@@ -60,13 +58,72 @@
     });
     window.__WB_FM = app;
     window.__WB_FM_HOST_MODE = !!model;
+    window.__WB_FM_BOOT = { scriptStartAt: bootScriptAt, uiBuiltAt: Date.now(), rafAt: 0, initStartAt: 0, initDoneAt: 0 };
 
-    if (params.get('selftest') === '1') {
+    let ready = Promise.resolve({ ok: true });
+    if (model) {
+      ready = new Promise((resolve) => {
+        const start = () => {
+          window.__WB_FM_BOOT.initStartAt = Date.now();
+          model.init().then((res) => {
+            window.__WB_FM_BOOT.initDoneAt = Date.now();
+            if (!res || !res.ok) {
+              reportDiag(`[page] host model init failed: ${res && res.message ? res.message : 'unknown'}`);
+            }
+            resolve(res);
+          }, (err) => {
+            window.__WB_FM_BOOT.initDoneAt = Date.now();
+            reportDiag(`[page] host model init failed: ${err && err.stack ? err.stack : err}`);
+            resolve({ ok: false, message: String(err) });
+          });
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            window.__WB_FM_BOOT.rafAt = Date.now();
+            setTimeout(start, 0);
+          });
+        } else {
+          window.__WB_FM_BOOT.rafAt = Date.now();
+          setTimeout(start, 0);
+        }
+      });
+      window.__WB_FM_READY = ready;
+    }
+
+    if (model && params.get('selftest') === '1') {
       app.whenIdle().then(() => app.runSelfTest());
+    }
+
+    if (model && params.get('bootprobe') === '1') {
+      const res = await ready;
+      await app.whenIdle();
+      const report = {
+        ok: !!(res && res.ok),
+        boot: window.__WB_FM_BOOT || {},
+        entries: model.currentEntries().length,
+        rootName: model.rootName,
+        view: {
+          title: app._titleEl ? app._titleEl.textContent : '',
+          stats: app._statsEl ? app._statsEl.textContent : '',
+          listRows: document.querySelectorAll('.lv-row').length,
+        },
+      };
+      try {
+        if (window.hostFs && typeof window.hostFs.report === 'function') {
+          await window.hostFs.report(report);
+        }
+      } catch (err) {
+        reportDiag(`[page] bootprobe report failed: ${err && err.stack ? err.stack : err}`);
+      }
+      if (window.hostWindow && typeof window.hostWindow.close === 'function') {
+        setTimeout(() => { try { window.hostWindow.close(); } catch (err) {} }, 50);
+      }
+      return;
     }
 
     if (model && params.get('hostselftest') === '1') {
       const mod = await import('./host-selftest.js');
+      await ready;
       await app.whenIdle();
       const report = await mod.runHostSelfTest(app, window.hostFs);
       try {

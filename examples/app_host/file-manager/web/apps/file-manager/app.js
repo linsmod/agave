@@ -241,7 +241,7 @@ export class FileManagerApp {
     this._buildOverlays();
     this._bind();
 
-    this._modelSub = this._model.subscribe(() => {
+        this._modelSub = this._model.subscribe(() => {
       if (this._disposed) return;
       if (this._isHost()) {
         if (this._model.currentId && this._model.currentId !== this._currentId) {
@@ -1099,17 +1099,6 @@ export class FileManagerApp {
           ? `${this._listItems.length} 个结果`
           : `${stats.folders} 个文件夹 · ${stats.files} 个文件 · ${formatBytes(stats.bytes)}`;
 
-    this.listView.set({ items: this._listItems });
-    this.gridView.set({
-      items: this._listItems.map((it) => ({
-        id: it.id,
-        label: it.label,
-        icon: iconForNode(it),
-        badge: (it.kind === 'folder') ? '—' : formatBytes(it.size),
-        sig: it.sig,
-      })),
-    });
-
     const has = this._listItems.length > 0;
     const grid = this._view === 'grid';
     this.listView.el.hidden = !has || grid;
@@ -1117,6 +1106,7 @@ export class FileManagerApp {
     this.emptyFolder.el.hidden = has || searching || loading || !!err;
     this.emptySearch.el.hidden = !(searching && !has);
     this._paintCols();
+    this._renderHostView(grid);
 
     const segs = this._isHost()
       ? [{ id: 'root', name: m.rootName || '根目录' }, ...path]
@@ -1137,6 +1127,23 @@ export class FileManagerApp {
     this._syncChrome();
     this._syncStatus();
     return this;
+  }
+
+  /* 只渲染当前可见的列表/网格，隐藏视图等切换时再建，避免大目录翻倍构建。 */
+  _renderHostView(grid) {
+    if (grid) {
+      this.gridView.set({
+        items: this._listItems.map((it) => ({
+          id: it.id,
+          label: it.label,
+          icon: iconForNode(it),
+          badge: (it.kind === 'folder') ? '—' : formatBytes(it.size),
+          sig: it.sig,
+        })),
+      });
+    } else {
+      this.listView.set({ items: this._listItems });
+    }
   }
 
   _paintCols() {

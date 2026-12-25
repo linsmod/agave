@@ -81,6 +81,23 @@ export async function runHostSelfTest(app, host) {
     overview.rootCount = entries.length;
   });
 
+  await run('boot UI is built before root listing; pending model exposes loading', async () => {
+    const boot = window.__WB_FM_BOOT || {};
+    assert(boot.uiBuiltAt > 0, '缺少 boot UI 计时');
+    assert(boot.initStartAt >= boot.uiBuiltAt, `根目录读取应晚于 UI 构建：ui=${boot.uiBuiltAt} init=${boot.initStartAt}`);
+    assert(boot.initDoneAt >= boot.initStartAt, '缺少根目录读取完成计时');
+    const mod = await import('./host-model.js');
+    const pending = new mod.HostFileModel(host, { loading: true });
+    assert(pending.loading === true, 'pending HostFileModel 应处于 loading 态');
+    assert(pending.currentEntries().length === 0, 'pending HostFileModel 不应预先有目录项');
+    const res = await pending.init();
+    assert(res && res.ok, `pending HostFileModel.init() 失败：${res && res.message}`);
+    assert(pending.loading === false, 'init 完成后 loading 应为 false');
+    assert(pending.currentEntries().length > 0, 'init 完成后应填好根目录快照');
+    pending.dispose();
+    overview.boot = boot;
+  });
+
   await run('root UI & window controls', async () => {
     const names = rowNames(app);
     for (const want of ['docs', 'media', 'notes.txt', 'zeta.txt']) {

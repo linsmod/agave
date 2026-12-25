@@ -23,6 +23,77 @@
   var dragScanTimer = 0;
   var lastDragPayload = '';
 
+  function addDragRuleSelectors(rules, out, depth) {
+    if (!rules || depth > 6)
+      return;
+
+    for (var i = 0; i < rules.length; ++i) {
+      var rule = rules[i];
+
+      if (!rule)
+        continue;
+
+      if (rule.selectorText && rule.style) {
+        var value = '';
+
+        try {
+          value = String(rule.style.getPropertyValue('-webkit-app-region') ||
+                          rule.style.webkitAppRegion || rule.style.appRegion || '');
+        } catch (err) {}
+
+        if (value !== '')
+          out.push(rule.selectorText);
+      }
+
+      if (rule.cssRules)
+        addDragRuleSelectors(rule.cssRules, out, depth + 1);
+    }
+  }
+
+  /* Style recalc through getComputedStyle() is expensive for a whole page.
+   * Narrow the scan to selectors that actually declare app-region, plus inline
+   * styles, instead of asking for computed style on every element. */
+  function collectDragCandidates(doc) {
+    var selectors = ['[style*="app-region"]'];
+    var sheets = doc.styleSheets || [];
+
+    for (var i = 0; i < sheets.length; ++i) {
+      try {
+        addDragRuleSelectors(sheets[i].cssRules, selectors, 0);
+      } catch (err) {
+        /* An inaccessible sheet must not disable drag regions entirely. */
+        return doc.getElementsByTagName('*');
+      }
+    }
+
+    if (selectors.length === 1)
+      return [];
+
+    var seen = [];
+    var out = [];
+
+    for (var s = 0; s < selectors.length; ++s) {
+      var found;
+
+      try {
+        found = doc.querySelectorAll(selectors[s]);
+      } catch (err2) {
+        continue;
+      }
+
+      for (var j = 0; j < found.length; ++j) {
+        var node = found[j];
+
+        if (seen.indexOf(node) === -1) {
+          seen.push(node);
+          out.push(node);
+        }
+      }
+    }
+
+    return out;
+  }
+
   function scanDragRegions() {
     var doc = W.document;
 
@@ -30,7 +101,7 @@
         typeof W.getComputedStyle !== 'function')
       return;
 
-    var els = doc.getElementsByTagName('*');
+    var els = collectDragCandidates(doc);
     var drag = [];
     var noDrag = [];
 
