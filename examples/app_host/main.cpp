@@ -1896,9 +1896,50 @@ static void agbHeapTrimProbe(void)
            before.WorkingSetSize / (1024.0 * 1024.0), after.WorkingSetSize / (1024.0 * 1024.0));
 }
 
+static void agbMemStatsProbe(void)
+{
+    static DWORD last = 0;
+    DWORD now;
+
+    if (!getenv("AGB_MEM_STATS"))
+        return;
+    now = GetTickCount();
+    if (last && now - last < 15000)
+        return;
+    last = now;
+
+    {
+        PROCESS_MEMORY_COUNTERS_EX pmc;
+        memset(&pmc, 0, sizeof(pmc));
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc));
+        appLog("[memstats] private %.1f MB ws %.1f MB",
+               pmc.PrivateUsage / (1024.0 * 1024.0), pmc.WorkingSetSize / (1024.0 * 1024.0));
+    }
+
+    if (g.appEngine) {
+        const char* statsScript =
+            "console.log('[ASTATS] ' + JSON.stringify(Ant.stats()));";
+        char* err = NULL;
+        AntbValue* r = antb_eval_script(g.appEngine,
+            statsScript, (int)strlen(statsScript), &err);
+        if (r) antb_value_release(r);
+        if (err) antb_free(err);
+    }
+
+    for (size_t i = 0; i < g.windows.size(); ++i) {
+        AppWindow* w = g.windows[i];
+        if (!w || !w->view)
+            continue;
+        agave_webview_eval(w->view,
+            "console.log('[VSTATS] ' + JSON.stringify(Ant.stats()));");
+        break;
+    }
+}
+
 static void pumpApp(void)
 {
     agbHeapTrimProbe();
+    agbMemStatsProbe();
     if (!g.appEngine) {
         if (!g.quitPosted && GetTickCount() - g.lastWindowClosedTick > 2000) {
             g.quitPosted = true;
