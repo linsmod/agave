@@ -4917,12 +4917,13 @@ static void agbEngineTrace(const char* op, void* p)
     if (getenv("AGB_ENGINE_TRACE")) fprintf(stderr, "[engine] %s %p\n", op, p);
 }
 
+static bool g_runtimeStarted = false;
+
 bool start()
 {
     startSampler();
-    AntbEngine* engine;
 
-    if (g_engine)
+    if (g_runtimeStarted)
         return true;
 
     initCookieStorage();
@@ -4931,15 +4932,11 @@ bool start()
      * none and asks the host through this hook. Must be registered before the
      * first engine, because TextDecoder resolves labels at construction. */
     Agb::installTextCodecProvider();
-    /* Ant needs the address of a stack variable from the calling thread. */
-    volatile char stack_anchor = 0;
-    engine = antb_engine_create((const void*)&stack_anchor);
 
-    if (!engine)
-        return false;
-    agbEngineTrace("create-app", engine);
-
-    activateState(createRuntimeState(engine));
+    /* Process-wide hooks only. Do not create an Ant engine here: pages run in
+     * the per-view engine from createContext(), and the app host creates its
+     * own engine for main.js. A start-time engine stayed alive for the whole
+     * process without ever owning a page, wasting its arenas. */
     antb_set_context_activate(contextActivate);
     antb_set_context_leave(contextLeave);
     antb_set_module_fetcher(moduleFetch);
@@ -4948,10 +4945,7 @@ bool start()
      * wide like the fetcher; both are idempotent. */
     antb_set_import_map_resolver(importMapResolve);
 
-    /* Unhandled promise rejections must be logged, not fatal: one bad page
-     * promise used to call process_exit_with(EXIT_FAILURE) and close the browser. */
-    antb_set_uncaught_nonfatal(g_engine, 1);
-
+    g_runtimeStarted = true;
     return true;
 }
 
@@ -4976,6 +4970,9 @@ void* createContext()
     if (!engine)
         return NULL;
     agbEngineTrace("create-view", engine);
+    /* Unhandled promise rejections must be logged, not fatal: one bad page
+     * promise used to call process_exit_with(EXIT_FAILURE) and close the browser. */
+    antb_set_uncaught_nonfatal(engine, 1);
 
     if (!g_currentState || g_currentState == &g_emptyState) {
         /* First context in the process: the prelude and the bridge hooks are
@@ -5160,6 +5157,7 @@ void stop()
 
     states.clear();
     activateState(&g_emptyState);
+    g_runtimeStarted = false;
 }
 
 bool isRunning()
