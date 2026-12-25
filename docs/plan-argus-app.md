@@ -68,6 +68,9 @@ agave_app.exe <appDir>
 - `border-radius:50%` 不生效；自定义 `::-webkit-scrollbar` 宽度未生效（仍是 16px 系统滚动条）；
   `transition`/`keyframes`/`backdrop-filter` 未实现；`Segoe Fluent Icons` 字形依赖字体回退。
 
+内存基线（PRIV/WS/memmap/heap/cage/JIT 分桶与诊断开关）独立记录在
+[arch-memory-baseline.md](arch-memory-baseline.md)；本计划只保留功能/运行时缺口。
+
 ## 3. 第一批：运行时框架（现在做）
 
 范围只限宿主/运行时，不动 WebCore。验收标准是 app 能按应用模型起来、事件和服务链路打通；

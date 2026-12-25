@@ -18,6 +18,7 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <tlhelp32.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shlobj.h>
@@ -825,6 +826,8 @@ struct DwmMargins {
 
 static void prepareDwmFrame(HWND hwnd)
 {
+    if (getenv("AGB_NO_DWM"))
+        return;
     typedef HRESULT(WINAPI* DwmExtendFrameIntoClientAreaFn)(HWND, const DwmMargins*);
     typedef HRESULT(WINAPI* DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
@@ -1932,7 +1935,7 @@ static void agbMemMapProbe(void)
     BigReserve big[8];
     int bigCount = 0;
     size_t imageBytes = 0, mappedBytes = 0, privateOutside = 0;
-    size_t privateInCage = 0, privateInBig = 0;
+    size_t privateInCage = 0, privateInBig = 0, privateHeap = 0, privateStack = 0, privateOther = 0;
     uintptr_t cageBase = 0;
     size_t cageSize = 0;
     int haveCage = antb_cage_bounds(&cageBase, &cageSize);
@@ -1941,10 +1944,80 @@ static void agbMemMapProbe(void)
     int topCount = 0;
     struct { uintptr_t base; size_t size; DWORD type; DWORD protect; } smallTop[24];
     int smallTopCount = 0;
+    struct { uintptr_t base; size_t size; } mapTop[16];
+    int mapTopCount = 0;
+    size_t mappedPrivateLike = 0;
     size_t histCount[5] = {0,0,0,0,0};
     size_t histBytes[5] = {0,0,0,0,0};
     uintptr_t addr;
     MEMORY_BASIC_INFORMATION mbi;
+    static uintptr_t heapRegions[8192]; static size_t heapRegionSizes[8192];
+    int heapRegionCount = 0;
+    {
+        HANDLE hs[64];
+        DWORD hc = GetProcessHeaps(64, hs);
+        for (DWORD hi = 0; hi < hc && hi < 64; hi++) {
+            if (!HeapLock(hs[hi])) continue;
+            PROCESS_HEAP_ENTRY he;
+            memset(&he, 0, sizeof(he));
+            size_t guard = 0;
+            while (HeapWalk(hs[hi], &he) && guard++ < 4000000) {
+                MEMORY_BASIC_INFORMATION bm;
+                if (!VirtualQuery(he.lpData, &bm, sizeof(bm))) continue;
+                uintptr_t hb = (uintptr_t)bm.BaseAddress;
+                int found = 0;
+                for (int k = 0; k < heapRegionCount; k++)
+                    if (heapRegions[k] == hb) { found = 1; break; }
+                if (!found && heapRegionCount < 8192) { heapRegions[heapRegionCount] = hb; heapRegionSizes[heapRegionCount] = bm.RegionSize; heapRegionCount++; }
+            }
+            HeapUnlock(hs[hi]);
+        }
+    }
+
+    static uintptr_t stackLo[128], stackHi[128];
+    int stackCount = 0;
+    size_t stackCommitted = 0;
+    {
+        typedef LONG (NTAPI *PNtQueryInformationThreadFn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+        HMODULE nt = GetModuleHandleA("ntdll.dll");
+        PNtQueryInformationThreadFn pNtQ = nt ? (PNtQueryInformationThreadFn)(void*)GetProcAddress(nt, "NtQueryInformationThread") : NULL;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            THREADENTRY32 te;
+            memset(&te, 0, sizeof(te));
+            te.dwSize = sizeof(te);
+            DWORD pid = GetCurrentProcessId();
+            if (Thread32First(snap, &te)) {
+                do {
+                    if (te.th32OwnerProcessID != pid) continue;
+                    HANDLE th = OpenThread(THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+                    if (!th) continue;
+                    struct { LONG ExitStatus; PVOID Teb; struct { PVOID UniqueProcess; PVOID UniqueThread; } Cid; ULONG_PTR Affinity; LONG Priority; LONG BasePriority; } tbi;
+                    memset(&tbi, 0, sizeof(tbi));
+                    ULONG retlen = 0;
+                    if (pNtQ && pNtQ(th, 0, &tbi, sizeof(tbi), &retlen) == 0 && tbi.Teb) {
+                        uintptr_t* teb = (uintptr_t*)tbi.Teb;
+                        uintptr_t sb = teb[1], sl = teb[2];
+                        if (sb > sl && stackCount < 128) {
+                            stackLo[stackCount] = sl;
+                            stackHi[stackCount] = sb;
+                            stackCount++;
+                            for (uintptr_t a = sl; a < sb; ) {
+                                MEMORY_BASIC_INFORMATION sm;
+                                if (!VirtualQuery((LPCVOID)a, &sm, sizeof(sm))) break;
+                                uintptr_t e2 = (uintptr_t)sm.BaseAddress + sm.RegionSize;
+                                if (sm.State == MEM_COMMIT) stackCommitted += sm.RegionSize;
+                                if (e2 <= a) break;
+                                a = e2;
+                            }
+                        }
+                    }
+                    CloseHandle(th);
+                } while (Thread32Next(snap, &te));
+            }
+            CloseHandle(snap);
+        }
+    }
 
     /* Pass 1: locate huge reservations (the 32GB Ant cage, the 4GB JIT heap).
      * A reservation that has committed pages is split into many VirtualQuery
@@ -1995,7 +2068,25 @@ static void agbMemMapProbe(void)
             freeBytes += mbi.RegionSize;
         } else if (mbi.State == MEM_COMMIT) {
             if (mbi.Type == MEM_IMAGE) imageBytes += mbi.RegionSize;
-            else if (mbi.Type == MEM_MAPPED) mappedBytes += mbi.RegionSize;
+            else if (mbi.Type == MEM_MAPPED) {
+                mappedBytes += mbi.RegionSize;
+                if (mbi.Protect == PAGE_READWRITE) {
+                    mappedPrivateLike += mbi.RegionSize;
+                    if (mapTopCount < 16) {
+                        mapTop[mapTopCount].base = base;
+                        mapTop[mapTopCount].size = mbi.RegionSize;
+                        mapTopCount++;
+                    } else {
+                        int min = 0;
+                        for (int i = 1; i < mapTopCount; i++)
+                            if (mapTop[i].size < mapTop[min].size) min = i;
+                        if (mbi.RegionSize > mapTop[min].size) {
+                            mapTop[min].base = base;
+                            mapTop[min].size = mbi.RegionSize;
+                        }
+                    }
+                }
+            }
             else {
                 int inCage = haveCage && base >= cageBase && end <= cageBase + cageSize;
                 if (inCage) {
@@ -2008,6 +2099,17 @@ static void agbMemMapProbe(void)
                         privateInBig += mbi.RegionSize;
                     } else {
                         privateOutside += mbi.RegionSize;
+                        int isHeapRegion = 0, isStackRegion = 0;
+                        {
+                            for (int hi2 = 0; hi2 < heapRegionCount; hi2++)
+                                if (base >= heapRegions[hi2] && end <= heapRegions[hi2] + heapRegionSizes[hi2]) { isHeapRegion = 1; break; }
+                            for (int si2 = 0; si2 < stackCount; si2++)
+                                if (base >= stackLo[si2] && end <= stackHi[si2]) { isStackRegion = 1; break; }
+                            if (isHeapRegion) privateHeap += mbi.RegionSize;
+                            else if (isStackRegion) privateStack += mbi.RegionSize;
+                            else privateOther += mbi.RegionSize;
+                        }
+                        if (!isHeapRegion && !isStackRegion) {
                         if (mbi.RegionSize >= 4u << 20) { histCount[0]++; histBytes[0] += mbi.RegionSize; }
                         else if (mbi.RegionSize >= 1u << 20) { histCount[1]++; histBytes[1] += mbi.RegionSize; }
                         else if (mbi.RegionSize >= 256u << 10) { histCount[2]++; histBytes[2] += mbi.RegionSize; }
@@ -2050,6 +2152,7 @@ static void agbMemMapProbe(void)
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -2059,11 +2162,11 @@ static void agbMemMapProbe(void)
         addr = end;
     }
 
-    appLog("[memmap +%lums] image=%.1f mapped=%.1f privateOutside=%.1f privateInCage=%.1f privateInBig=%.1f cage=0x%llx/%.1fMB reserve=%.1fMB bigReserves=%d",
+    appLog("[memmap +%lums] image=%.1f mapped=%.1f privateOutside=%.1f (heap=%.1f stack=%.1f other=%.1f) threads=%d stackCommit=%.1f privateInCage=%.1f privateInBig=%.1f cage=0x%llx/%.1fMB reserve=%.1fMB bigReserves=%d",
            (unsigned long)(now - firstTick),
            imageBytes / 1048576.0, mappedBytes / 1048576.0,
-           privateOutside / 1048576.0, privateInCage / 1048576.0,
-           privateInBig / 1048576.0,
+           privateOutside / 1048576.0, privateHeap / 1048576.0, privateStack / 1048576.0, privateOther / 1048576.0, stackCount, stackCommitted / 1048576.0,
+           privateInCage / 1048576.0, privateInBig / 1048576.0,
            (unsigned long long)cageBase, cageSize / 1048576.0,
            reserveBytes / 1048576.0, bigCount);
     for (int i = 0; i < bigCount; i++)
@@ -2071,16 +2174,52 @@ static void agbMemMapProbe(void)
                i, (unsigned long long)big[i].base,
                (unsigned long long)big[i].tailBase,
                (big[i].end - big[i].base) / 1048576.0);
-    for (int i = 0; i < topCount; i++)
-        appLog("[memmap] outside[%d] base=0x%llx size=%.2fMB protect=0x%lx",
+    for (int i = 0; i < topCount; i++) {
+        unsigned long long h0 = 0, h1 = 0;
+        if (!(top[i].protect & 0x101) && top[i].size >= 16)
+            memcpy(&h0, (const void*)top[i].base, 8),
+            memcpy(&h1, (const void*)(top[i].base + 8), 8);
+        appLog("[memmap] outside[%d] base=0x%llx size=%.2fMB (%zuKB) protect=0x%lx head=%016llx %016llx",
                i, (unsigned long long)top[i].base, top[i].size / 1048576.0,
-               (unsigned long)top[i].protect);
+               top[i].size / 1024, (unsigned long)top[i].protect, h0, h1);
+    }
     appLog("[memmap] hist >=4MB:%zu(%.1fMB) 1-4MB:%zu(%.1fMB) 256K-1M:%zu(%.1fMB) 64-256K:%zu(%.1fMB) <64K:%zu(%.1fMB)",
            histCount[0], histBytes[0] / 1048576.0,
            histCount[1], histBytes[1] / 1048576.0,
            histCount[2], histBytes[2] / 1048576.0,
            histCount[3], histBytes[3] / 1048576.0,
            histCount[4], histBytes[4] / 1048576.0);
+    appLog("[memmap] mapped total=%.1fMB rw=%.1fMB image=%.1fMB privateSum=%.1fMB", mappedBytes / 1048576.0,
+           mappedPrivateLike / 1048576.0, imageBytes / 1048576.0,
+           (privateOutside + privateInCage + privateInBig) / 1048576.0);
+    for (int i = 0; i < mapTopCount; i++) {
+        unsigned long long h0 = 0;
+        char mname[192] = {0};
+        typedef DWORD (WINAPI *PfnGetMappedName)(HANDLE, LPVOID, LPSTR, DWORD);
+        static PfnGetMappedName pfnGetMappedName = NULL;
+        DWORD nameErr = 0;
+        if (!pfnGetMappedName) {
+            pfnGetMappedName = (PfnGetMappedName)(void*)GetProcAddress(
+                GetModuleHandleA("kernel32.dll"), "K32GetMappedFileNameA");
+            if (!pfnGetMappedName) {
+                HMODULE psapi = LoadLibraryA("psapi.dll");
+                if (psapi)
+                    pfnGetMappedName = (PfnGetMappedName)(void*)GetProcAddress(
+                        psapi, "GetMappedFileNameA");
+            }
+        }
+        if (pfnGetMappedName) {
+            DWORD n = pfnGetMappedName(GetCurrentProcess(), (LPVOID)mapTop[i].base,
+                                       mname, (DWORD)sizeof(mname));
+            if (!n) nameErr = GetLastError();
+        } else {
+            nameErr = 1;
+        }
+        memcpy(&h0, (const void*)mapTop[i].base, 8);
+        appLog("[memmap] mapped[%d] base=0x%llx size=%.2fMB (%zuKB) head=%016llx name=%s err=%lu",
+               i, (unsigned long long)mapTop[i].base, mapTop[i].size / 1048576.0,
+               mapTop[i].size / 1024, h0, mname[0] ? mname : "?", (unsigned long)nameErr);
+    }
     for (int i = 0; i < smallTopCount; i++) {
         unsigned long long h0 = 0, h1 = 0;
         DWORD prot = smallTop[i].protect;
@@ -2093,9 +2232,479 @@ static void agbMemMapProbe(void)
     }
 }
 
+/* Diagnostics: AGB_MALLOC_TRACE=1 hooks malloc/free/calloc/realloc in the
+ * module IATs (agave_app/libagave/antjsb/agaveengine) so each live native-heap
+ * block can be credited to its allocating code site. This answers "who owns
+ * the ~58k small Windows-heap blocks" without changing allocator layout. */
+static CRITICAL_SECTION gTraceLock;
+static bool gTraceInit = false;
+static volatile LONG gTraceOn = 0;
+static void* (__cdecl *gRealMalloc)(size_t) = NULL;
+static void  (__cdecl *gRealFree)(void*) = NULL;
+static LPVOID (WINAPI *gRealHeapAlloc)(HANDLE, DWORD, SIZE_T) = NULL;
+static LPVOID (WINAPI *gRealHeapReAlloc)(HANDLE, DWORD, LPVOID, SIZE_T) = NULL;
+static BOOL   (WINAPI *gRealHeapFree)(HANDLE, DWORD, LPVOID) = NULL;
+static void* (__cdecl *gRealCalloc)(size_t, size_t) = NULL;
+static void* (__cdecl *gRealRealloc)(void*, size_t) = NULL;
+static void* (__cdecl *gRealAlignedMalloc)(size_t, size_t) = NULL;
+static void  (__cdecl *gRealAlignedFree)(void*) = NULL;
+
+struct TracePtrRec { void* ptr; uint32_t size; uint32_t site; };
+static TracePtrRec* gTracePtrs = NULL;
+static size_t gTracePtrCap = 0, gTracePtrLive = 0;
+struct TraceSiteRec {
+    uintptr_t site;
+    size_t liveBytes, liveCount, totalBytes, totalCount;
+};
+static TraceSiteRec* gTraceSites = NULL;
+static size_t gTraceSiteCap = 0;
+static size_t gTraceSiteUsed = 0;
+static volatile LONG gTraceFreeCalls = 0, gTraceFreeHits = 0, gTraceAllocCalls = 0;
+
+static size_t traceHash(uintptr_t v, size_t cap)
+{
+    v ^= v >> 33;
+    v *= 0xff51afd7ed558ccdULL;
+    v ^= v >> 33;
+    return (size_t)v & (cap - 1);
+}
+
+static int traceSiteFor(uintptr_t site)
+{
+    if (!gTraceSites || !gTraceSiteCap) return -1;
+    size_t mask = gTraceSiteCap - 1;
+    size_t i = traceHash(site, gTraceSiteCap);
+    for (size_t n = 0; n < gTraceSiteCap; n++) {
+        TraceSiteRec* r = &gTraceSites[i];
+        if (r->site == site) return (int)i;
+        if (r->site == 0) {
+            if (gTraceSiteUsed >= gTraceSiteCap - 1) return -1;
+            r->site = site;
+            gTraceSiteUsed++;
+            return (int)i;
+        }
+        i = (i + 1) & mask;
+    }
+    return -1;
+}
+
+static void traceRecordAlloc(void* p, size_t n, uintptr_t site)
+{
+    if (!p || !gTraceInit) return;
+    EnterCriticalSection(&gTraceLock);
+    if (gTracePtrs && gTracePtrCap) {
+        size_t mask = gTracePtrCap - 1;
+        size_t i = traceHash((uintptr_t)p, gTracePtrCap);
+        size_t ins = (size_t)-1;
+        TracePtrRec* dst = NULL;
+        for (size_t k = 0; k < gTracePtrCap; k++) {
+            TracePtrRec* r = &gTracePtrs[i];
+            if (r->ptr == p) {
+                /* Pointer recycled without a tracked free: replace the stale record. */
+                if (r->site < gTraceSiteCap) {
+                    gTraceSites[r->site].liveBytes -= r->size;
+                    if (gTraceSites[r->site].liveCount > 0) gTraceSites[r->site].liveCount--;
+                }
+                dst = r;
+                break;
+            }
+            if (r->ptr == NULL) {
+                if (ins == (size_t)-1) ins = i;
+                break;
+            }
+            if (r->ptr == (void*)1 && ins == (size_t)-1) ins = i;
+            i = (i + 1) & mask;
+        }
+        if (!dst && ins != (size_t)-1) dst = &gTracePtrs[ins];
+        if (dst) {
+            int si = traceSiteFor(site);
+            dst->ptr = p;
+            dst->size = (uint32_t)(n > 0xffffffffu ? 0xffffffffu : n);
+            dst->site = (uint32_t)si;
+            gTracePtrLive++;
+            if (si >= 0) {
+                gTraceSites[si].liveBytes += n;
+                gTraceSites[si].liveCount++;
+                gTraceSites[si].totalBytes += n;
+                gTraceSites[si].totalCount++;
+            }
+        }
+    }
+    LeaveCriticalSection(&gTraceLock);
+}
+
+static void traceRecordFree(void* p)
+{
+    if (!p || !gTraceInit) return;
+    EnterCriticalSection(&gTraceLock);
+    if (gTracePtrs && gTracePtrCap) {
+        size_t mask = gTracePtrCap - 1;
+        size_t i = traceHash((uintptr_t)p, gTracePtrCap);
+        bool foundAny = false;
+        for (size_t k = 0; k < gTracePtrCap; k++) {
+            TracePtrRec* r = &gTracePtrs[i];
+            if (r->ptr == NULL) break;
+            if (r->ptr == p) {
+                foundAny = true;
+                if (r->site < gTraceSiteCap) {
+                    gTraceSites[r->site].liveBytes -= r->size;
+                    if (gTraceSites[r->site].liveCount > 0)
+                        gTraceSites[r->site].liveCount--;
+                }
+                r->ptr = (void*)1;
+                r->size = 0;
+                r->site = 0;
+                if (gTracePtrLive > 0) gTracePtrLive--;
+            }
+            i = (i + 1) & mask;
+        }
+        if (foundAny) InterlockedIncrement(&gTraceFreeHits);
+    }
+    LeaveCriticalSection(&gTraceLock);
+}
+
+static uintptr_t gTraceAgaveBase = 0;
+static uintptr_t traceRealAllocSite(uintptr_t ra0)
+{
+    if (gTraceAgaveBase && ra0 > gTraceAgaveBase) {
+        uintptr_t off = ra0 - gTraceAgaveBase;
+        if (off == 0x7efae8 || off == 0x715c44 || off == 0x7160a2 || off == 0x71633c) {
+            void* fr[4];
+            USHORT n = RtlCaptureStackBackTrace(2, 4, fr, NULL);
+            if (n >= 2) return (uintptr_t)fr[1];
+        }
+    }
+    return ra0;
+}
+
+static void* __cdecl traceMallocHook(size_t n)
+{
+    void* p = gRealMalloc ? gRealMalloc(n) : malloc(n);
+    if (gTraceOn) { InterlockedIncrement(&gTraceAllocCalls); traceRecordAlloc(p, n, traceRealAllocSite((uintptr_t)__builtin_return_address(0))); }
+    return p;
+}
+
+static void* __cdecl traceCallocHook(size_t n, size_t s)
+{
+    void* p = gRealCalloc ? gRealCalloc(n, s) : calloc(n, s);
+    if (gTraceOn) traceRecordAlloc(p, n * s, traceRealAllocSite((uintptr_t)__builtin_return_address(0)));
+    return p;
+}
+
+static void* __cdecl traceReallocHook(void* oldp, size_t n)
+{
+    uintptr_t site = traceRealAllocSite((uintptr_t)__builtin_return_address(0));
+    if (gTraceOn) traceRecordFree(oldp);
+    void* p = gRealRealloc ? gRealRealloc(oldp, n) : realloc(oldp, n);
+    if (gTraceOn) traceRecordAlloc(p, n, site);
+    return p;
+}
+
+static void __cdecl traceFreeHook(void* p)
+{
+    if (gTraceOn) { InterlockedIncrement(&gTraceFreeCalls); traceRecordFree(p); }
+    if (gRealFree) gRealFree(p); else free(p);
+}
+
+static void* __cdecl traceAlignedMallocHook(size_t n, size_t a)
+{
+    void* p = gRealAlignedMalloc ? gRealAlignedMalloc(n, a) : NULL;
+    if (gTraceOn && p) traceRecordAlloc(p, n, traceRealAllocSite((uintptr_t)__builtin_return_address(0)));
+    return p;
+}
+
+static void __cdecl traceAlignedFreeHook(void* p)
+{
+    if (gTraceOn) traceRecordFree(p);
+    if (gRealAlignedFree) gRealAlignedFree(p);
+}
+
+static LPVOID WINAPI traceHeapAllocHook(HANDLE hHeap, DWORD flags, SIZE_T n)
+{
+    LPVOID p = gRealHeapAlloc ? gRealHeapAlloc(hHeap, flags, n) : HeapAlloc(hHeap, flags, n);
+    if (gTraceOn && p) traceRecordAlloc(p, n, traceRealAllocSite((uintptr_t)__builtin_return_address(0)));
+    return p;
+}
+
+static LPVOID WINAPI traceHeapReAllocHook(HANDLE hHeap, DWORD flags, LPVOID oldp, SIZE_T n)
+{
+    uintptr_t site = traceRealAllocSite((uintptr_t)__builtin_return_address(0));
+    if (gTraceOn && oldp) traceRecordFree(oldp);
+    LPVOID p = gRealHeapReAlloc ? gRealHeapReAlloc(hHeap, flags, oldp, n)
+                                : HeapReAlloc(hHeap, flags, oldp, n);
+    if (gTraceOn && p) traceRecordAlloc(p, n, site);
+    return p;
+}
+
+static BOOL WINAPI traceHeapFreeHook(HANDLE hHeap, DWORD flags, LPVOID p)
+{
+    if (gTraceOn && p) traceRecordFree(p);
+    return gRealHeapFree ? gRealHeapFree(hHeap, flags, p) : HeapFree(hHeap, flags, p);
+}
+
+static void tracePatchModuleIat(HMODULE mod)
+{
+    if (!mod) return;
+    BYTE* base = (BYTE*)mod;
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return;
+    IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || !dir.Size) return;
+    IMAGE_IMPORT_DESCRIPTOR* imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress);
+    for (; imp->Name; imp++) {
+        if (!imp->FirstThunk || !imp->OriginalFirstThunk) continue;
+        IMAGE_THUNK_DATA64* lookup = (IMAGE_THUNK_DATA64*)(base + imp->OriginalFirstThunk);
+        IMAGE_THUNK_DATA64* slots = (IMAGE_THUNK_DATA64*)(base + imp->FirstThunk);
+        for (size_t ti = 0; lookup[ti].u1.Function; ti++) {
+            if (lookup[ti].u1.Ordinal & IMAGE_ORDINAL_FLAG64) continue;
+            IMAGE_IMPORT_BY_NAME* ibn = (IMAGE_IMPORT_BY_NAME*)(base + (lookup[ti].u1.AddressOfData & 0x7fffffffULL));
+            const char* name = (const char*)ibn->Name;
+            FARPROC repl = NULL;
+            if (!strcmp(name, "malloc")) repl = (FARPROC)traceMallocHook;
+            else if (!strcmp(name, "calloc")) repl = (FARPROC)traceCallocHook;
+            else if (!strcmp(name, "realloc")) repl = (FARPROC)traceReallocHook;
+            else if (!strcmp(name, "free")) repl = (FARPROC)traceFreeHook;
+            else if (!strcmp(name, "_aligned_malloc")) repl = (FARPROC)traceAlignedMallocHook;
+            else if (!strcmp(name, "_aligned_free")) repl = (FARPROC)traceAlignedFreeHook;
+            else if (!strcmp(name, "HeapAlloc")) repl = (FARPROC)traceHeapAllocHook;
+            else if (!strcmp(name, "HeapReAlloc")) repl = (FARPROC)traceHeapReAllocHook;
+            else if (!strcmp(name, "HeapFree")) repl = (FARPROC)traceHeapFreeHook;
+            if (!repl) continue;
+            DWORD oldProt = 0;
+            FARPROC* slot = (FARPROC*)&slots[ti].u1.Function;
+            if (VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &oldProt)) {
+                *slot = repl;
+                VirtualProtect(slot, sizeof(*slot), oldProt, &oldProt);
+            }
+        }
+    }
+}
+
+struct TraceSymInfo {
+    DWORD SizeOfStruct;
+    DWORD TypeIndex;
+    ULONG64 Reserved[2];
+    DWORD Index;
+    DWORD Size;
+    ULONG64 ModBase;
+    DWORD Flags;
+    ULONG64 Value;
+    ULONG64 Address;
+    DWORD Register;
+    DWORD Scope;
+    DWORD Tag;
+    DWORD NameLen;
+    DWORD MaxNameLen;
+    CHAR Name[512];
+};
+
+static HMODULE gTracePatchedMods[64];
+static int gTracePatchedCount = 0;
+
+static void tracePatchModuleOnce(HMODULE mod)
+{
+    if (!mod) return;
+    for (int i = 0; i < gTracePatchedCount; i++)
+        if (gTracePatchedMods[i] == mod) return;
+    if (gTracePatchedCount < 64) gTracePatchedMods[gTracePatchedCount++] = mod;
+    tracePatchModuleIat(mod);
+}
+
+static void tracePatchNewAppModules(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return;
+    MODULEENTRY32 me;
+    memset(&me, 0, sizeof(me));
+    me.dwSize = sizeof(me);
+    if (Module32First(snap, &me)) {
+        do {
+            const wchar_t* path = me.szExePath;
+            bool ours = wcsstr(path, L"mybrowsers\\agave") != NULL ||
+                        wcsstr(path, L"antjsb.dll") != NULL ||
+                        wcsstr(path, L"argus.node") != NULL ||
+                        wcsstr(path, L"agaveengine.dll") != NULL ||
+                        wcsstr(path, L"libagave.dll") != NULL;
+            if (ours) tracePatchModuleOnce(me.hModule);
+        } while (Module32Next(snap, &me));
+    }
+    CloseHandle(snap);
+}
+
+static DWORD WINAPI tracePatchPoller(LPVOID)
+{
+    for (;;) {
+        tracePatchNewAppModules();
+        Sleep(2);
+    }
+    return 0;
+}
+
+static void agbMallocTraceInstall(void)
+{
+    if (!getenv("AGB_MALLOC_TRACE") || gTraceInit) return;
+    HMODULE crt = GetModuleHandleA("ucrtbase.dll");
+    if (!crt) crt = GetModuleHandleA("msvcrt.dll");
+    if (crt) {
+        gRealMalloc = (void* (__cdecl *)(size_t))(void*)GetProcAddress(crt, "malloc");
+        gRealFree = (void (__cdecl *)(void*))(void*)GetProcAddress(crt, "free");
+        gRealCalloc = (void* (__cdecl *)(size_t, size_t))(void*)GetProcAddress(crt, "calloc");
+        gRealRealloc = (void* (__cdecl *)(void*, size_t))(void*)GetProcAddress(crt, "realloc");
+        gRealAlignedMalloc = (void* (__cdecl *)(size_t, size_t))(void*)GetProcAddress(crt, "_aligned_malloc");
+        gRealAlignedFree = (void (__cdecl *)(void*))(void*)GetProcAddress(crt, "_aligned_free");
+    }
+    if (!gRealMalloc || !gRealFree) return;
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (k32) {
+        gRealHeapAlloc = (LPVOID (WINAPI *)(HANDLE, DWORD, SIZE_T))(void*)GetProcAddress(k32, "HeapAlloc");
+        gRealHeapReAlloc = (LPVOID (WINAPI *)(HANDLE, DWORD, LPVOID, SIZE_T))(void*)GetProcAddress(k32, "HeapReAlloc");
+        gRealHeapFree = (BOOL (WINAPI *)(HANDLE, DWORD, LPVOID))(void*)GetProcAddress(k32, "HeapFree");
+    }
+    gTraceAgaveBase = (uintptr_t)GetModuleHandleA("libagave.dll");
+    InitializeCriticalSection(&gTraceLock);
+    gTracePtrCap = 1u << 20;
+    gTracePtrs = (TracePtrRec*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                         gTracePtrCap * sizeof(TracePtrRec));
+    gTraceSiteCap = 8192;
+    gTraceSites = (TraceSiteRec*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                           gTraceSiteCap * sizeof(TraceSiteRec));
+    if (!gTracePtrs || !gTraceSites) return;
+    HMODULE mods[8];
+    int nm = 0;
+    mods[nm++] = GetModuleHandleA(NULL);
+    mods[nm++] = GetModuleHandleA("libagave.dll");
+    mods[nm++] = GetModuleHandleA("antjsb.dll");
+    mods[nm++] = GetModuleHandleA("agaveengine.dll");
+    for (int i = 0; i < nm; i++)
+        if (mods[i]) tracePatchModuleOnce(mods[i]);
+    gTraceInit = true;
+    InterlockedExchange(&gTraceOn, 1);
+    /* Patch modules like argus.node as soon as the page's JS loads them, even if
+     * the UI thread is busy inside a script tick. */
+    CreateThread(NULL, 0, tracePatchPoller, NULL, 0, NULL);
+    fprintf(stderr, "[mtrace] installed modules=%d\n", nm);
+}
+
+static void agbMallocTraceProbe(void)
+{
+    static DWORD startTick = 0, lastTick = 0;
+    if (!gTraceInit || !getenv("AGB_MALLOC_TRACE")) return;
+    DWORD now = GetTickCount();
+    if (!startTick) startTick = now ? now : 1;
+    static DWORD lastPatchTick = 0;
+    if (now - lastPatchTick >= 50) { lastPatchTick = now; tracePatchNewAppModules(); }
+    DWORD interval = 3000;
+    const char* iv = getenv("AGB_MALLOC_TRACE_INTERVAL_MS");
+    if (iv && atoi(iv) > 0) interval = (DWORD)atoi(iv);
+    if (lastTick && now - lastTick < interval) return;
+    if (!lastTick && now - startTick < 2000) return;
+    lastTick = now;
+    tracePatchNewAppModules();
+
+    typedef BOOL (WINAPI *PSymInitialize)(HANDLE, PCSTR, BOOL);
+    typedef BOOL (WINAPI *PSymFromAddr)(HANDLE, DWORD64, PDWORD64, struct TraceSymInfo*);
+    typedef BOOL (WINAPI *PSymSetOptions)(DWORD);
+    typedef BOOL (WINAPI *PSymRefreshModuleList)(HANDLE);
+    static PSymInitialize pSymInit = NULL;
+    static PSymFromAddr pSymFrom = NULL;
+    static bool symTried = false;
+    bool nosym = getenv("AGB_MALLOC_TRACE_NOSYM") != NULL;
+    if (!symTried && !nosym) {
+        symTried = true;
+        HMODULE dbg = LoadLibraryA("dbghelp.dll");
+        if (dbg) {
+            pSymInit = (PSymInitialize)(void*)GetProcAddress(dbg, "SymInitialize");
+            pSymFrom = (PSymFromAddr)(void*)GetProcAddress(dbg, "SymFromAddr");
+            PSymSetOptions pOpt = (PSymSetOptions)(void*)GetProcAddress(dbg, "SymSetOptions");
+            PSymRefreshModuleList pRefr = (PSymRefreshModuleList)(void*)GetProcAddress(dbg, "SymRefreshModuleList");
+            if (pOpt) pOpt(0x00000002 | 0x00000010); /* UNDNAME|DEFERRED_LOADS (avoid LOAD_LINES: huge PDB memory) */
+            if (pSymInit) {
+                BOOL ok = pSymInit(GetCurrentProcess(), NULL, TRUE);
+                fprintf(stderr, "[mtrace] SymInitialize ok=%d err=%lu\n", (int)ok, (unsigned long)GetLastError());
+            }
+            if (pRefr) pRefr(GetCurrentProcess());
+        }
+    }
+
+    TraceSiteRec* snap = (TraceSiteRec*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                                  gTraceSiteCap * sizeof(TraceSiteRec));
+    if (!snap) return;
+    size_t used = 0, liveBytesTotal = 0, liveCountTotal = 0;
+    EnterCriticalSection(&gTraceLock);
+    memcpy(snap, gTraceSites, gTraceSiteCap * sizeof(TraceSiteRec));
+    used = gTraceSiteUsed;
+    for (size_t i = 0; i < gTraceSiteCap; i++) {
+        liveBytesTotal += gTraceSites[i].liveBytes;
+        liveCountTotal += gTraceSites[i].liveCount;
+    }
+    LeaveCriticalSection(&gTraceLock);
+
+    fprintf(stderr, "[mtrace +%lums] live=%.2fMB blocks=%zu sites=%zu alloc=%ld free=%ld hits=%ld\n",
+            (unsigned long)(now - startTick), liveBytesTotal / 1048576.0,
+            liveCountTotal, used, gTraceAllocCalls, gTraceFreeCalls, gTraceFreeHits);
+    for (int pass = 0; pass < (nosym ? 0 : 80); pass++) {
+        size_t best = (size_t)-1;
+        for (size_t i = 0; i < gTraceSiteCap; i++)
+            if (snap[i].site && snap[i].liveBytes &&
+                (best == (size_t)-1 || snap[i].liveBytes > snap[best].liveBytes))
+                best = i;
+        if (best == (size_t)-1) break;
+        TraceSiteRec r = snap[best];
+        snap[best].liveBytes = 0;
+        HMODULE mod = NULL;
+        uintptr_t off = r.site;
+        char modname[128] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)r.site, &mod) && mod) {
+            off = r.site - (uintptr_t)mod;
+            char full[MAX_PATH] = {0};
+            GetModuleFileNameA(mod, full, MAX_PATH);
+            const char* sl = strrchr(full, '\\');
+            snprintf(modname, sizeof(modname), "%s", sl ? sl + 1 : full);
+        }
+        char symName[512] = {0};
+        if (pSymFrom) {
+            TraceSymInfo si;
+            memset(&si, 0, sizeof(si));
+            si.SizeOfStruct = 88;
+            si.MaxNameLen = (DWORD)sizeof(si.Name);
+            DWORD64 disp = 0;
+            if (pSymFrom(GetCurrentProcess(), (DWORD64)r.site, &disp, &si) && si.Name[0]) {
+                if (disp) snprintf(symName, sizeof(symName), "%s+0x%llx", si.Name, (unsigned long long)disp);
+                else snprintf(symName, sizeof(symName), "%s", si.Name);
+            }
+        }
+        fprintf(stderr, "[mtrace] live=%8.1fKB blocks=%6zu total=%.1fMB/%zu %s+0x%llx %s\n",
+                r.liveBytes / 1024.0, r.liveCount, r.totalBytes / 1048576.0,
+                r.totalCount, modname, (unsigned long long)off, symName);
+    }
+    HeapFree(GetProcessHeap(), 0, snap);
+}
+
 /* Diagnostics: AGB_MEM_HEAPS=1 once (after 3s) walks every Windows heap and
  * reports busy bytes per heap, separating native C/C++ heap usage (agave DOM /
  * layout / ant non-cage allocations) from untracked VirtualAlloc regions. */
+static int tracePtrIsTracked(void* p)
+{
+    if (!gTraceInit || !gTracePtrs || !gTracePtrCap) return 0;
+    int found = 0;
+    EnterCriticalSection(&gTraceLock);
+    size_t mask = gTracePtrCap - 1;
+    size_t i = traceHash((uintptr_t)p, gTracePtrCap);
+    for (size_t k = 0; k < gTracePtrCap; k++) {
+        TracePtrRec* r = &gTracePtrs[i];
+        if (r->ptr == NULL) break;
+        if (r->ptr == p) { found = 1; break; }
+        i = (i + 1) & mask;
+    }
+    LeaveCriticalSection(&gTraceLock);
+    return found;
+}
+
 static void agbMemHeapProbe(void)
 {
     static int done = 0;
@@ -2126,10 +2735,23 @@ static void agbMemHeapProbe(void)
     HANDLE heaps[64];
     DWORD count = GetProcessHeaps(64, heaps);
     size_t totalBusy = 0, totalBlocks = 0;
+    int utrack = getenv("AGB_MEM_HEAPS_UNTRACKED") && gTraceInit;
+    size_t utBytes = 0, utBlocks = 0;
+    struct { size_t size; void* ptr; DWORD heap; } utop[24];
+    int utopCount = 0;
+    memset(utop, 0, sizeof(utop));
     size_t bucketBytes[6] = {0,0,0,0,0,0};
     size_t bucketCount[6] = {0,0,0,0,0,0};
+    size_t typeBytes[8] = {0};
+    size_t typeBlocks[8] = {0};
     struct { size_t size; void* ptr; DWORD heap; } top[16];
     int topCount = 0;
+    struct { HMODULE mod; uintptr_t off; size_t bytes; size_t blocks; } vt[24];
+    int vtCount = 0;
+    memset(vt, 0, sizeof(vt));
+    struct { size_t size; size_t count; size_t bytes; void* sample; } sh[32];
+    int shCount = 0;
+    memset(sh, 0, sizeof(sh));
     for (DWORD i = 0; i < count && i < 64; i++) {
         size_t busy = 0, blocks = 0, largest = 0, freeBytes = 0;
         MEMORY_BASIC_INFORMATION mbi;
@@ -2145,6 +2767,90 @@ static void agbMemHeapProbe(void)
                     busy += e.cbData;
                     blocks++;
                     if (e.cbData > largest) largest = e.cbData;
+                    if (utrack && e.lpData != (void*)gTracePtrs && e.lpData != (void*)gTraceSites &&
+                        !tracePtrIsTracked(e.lpData)) {
+                        utBytes += e.cbData;
+                        utBlocks++;
+                        if (utopCount < 24 || e.cbData > utop[utopCount - 1].size) {
+                            int pos = utopCount < 24 ? utopCount++ : 23;
+                            while (pos > 0 && utop[pos - 1].size < e.cbData) {
+                                if (pos < 24) utop[pos] = utop[pos - 1];
+                                pos--;
+                            }
+                            utop[pos].size = e.cbData;
+                            utop[pos].ptr = e.lpData;
+                            utop[pos].heap = i;
+                        }
+                    }
+                    {
+                        MEMORY_BASIC_INFORMATION bmbi;
+                        int ti = 0;
+                        if (VirtualQuery(e.lpData, &bmbi, sizeof(bmbi))) {
+                            if (bmbi.Type == MEM_IMAGE) ti = 1;
+                            else if (bmbi.Type == MEM_MAPPED) ti = 2;
+                            else if (bmbi.Type == MEM_PRIVATE) ti = 3;
+                        }
+                        typeBytes[ti] += e.cbData;
+                        typeBlocks[ti]++;
+                    }
+                    {
+                        int si = -1;
+                        for (int k = 0; k < shCount; k++)
+                            if (sh[k].size == e.cbData) { si = k; break; }
+                        if (si < 0) {
+                            if (shCount < 32) si = shCount++;
+                            else {
+                                int min = 0;
+                                for (int k = 1; k < 32; k++)
+                                    if (sh[k].count < sh[min].count) min = k;
+                                if (sh[min].count < 8) {
+                                    sh[min].size = e.cbData;
+                                    sh[min].count = 0;
+                                    sh[min].bytes = 0;
+                                    sh[min].sample = e.lpData;
+                                    si = min;
+                                }
+                            }
+                        }
+                        if (si >= 0) {
+                            sh[si].count++;
+                            sh[si].bytes += e.cbData;
+                            if (!sh[si].sample) sh[si].sample = e.lpData;
+                        }
+                    }
+                    if (e.cbData >= 8 && e.lpData) {
+                        uintptr_t q = 0;
+                        memcpy(&q, e.lpData, sizeof(q));
+                        HMODULE vmod = NULL;
+                        if (q && GetModuleHandleExA(
+                                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCSTR)q, &vmod) && vmod) {
+                            uintptr_t voff = q - (uintptr_t)vmod;
+                            int vi = -1;
+                            for (int k = 0; k < vtCount; k++)
+                                if (vt[k].mod == vmod && vt[k].off == voff) { vi = k; break; }
+                            if (vi < 0) {
+                                if (vtCount < 24) vi = vtCount++;
+                                else {
+                                    int min = 0;
+                                    for (int k = 1; k < 24; k++)
+                                        if (vt[k].bytes < vt[min].bytes) min = k;
+                                    if (vt[min].bytes < e.cbData) {
+                                        vt[min].mod = vmod;
+                                        vt[min].off = voff;
+                                        vt[min].bytes = 0;
+                                        vt[min].blocks = 0;
+                                        vi = min;
+                                    }
+                                }
+                            }
+                            if (vi >= 0) {
+                                vt[vi].bytes += e.cbData;
+                                vt[vi].blocks++;
+                            }
+                        }
+                    }
                     int b = e.cbData >= (1u << 20) ? 0 :
                             e.cbData >= (256u << 10) ? 1 :
                             e.cbData >= (64u << 10) ? 2 :
@@ -2183,6 +2889,40 @@ static void agbMemHeapProbe(void)
            bucketCount[3], bucketBytes[3] / 1048576.0,
            bucketCount[4], bucketBytes[4] / 1048576.0,
            bucketCount[5], bucketBytes[5] / 1048576.0);
+    appLog("[memheap +%lums] type image=%zu(%.2fMB) mapped=%zu(%.2fMB) private=%zu(%.2fMB) unknown=%zu(%.2fMB)",
+           (unsigned long)(now - startTick),
+           typeBlocks[1], typeBytes[1] / 1048576.0,
+           typeBlocks[2], typeBytes[2] / 1048576.0,
+           typeBlocks[3], typeBytes[3] / 1048576.0,
+           typeBlocks[0], typeBytes[0] / 1048576.0);
+    for (int pass = 0; pass < 16; pass++) {
+        int best = -1;
+        for (int k = 0; k < vtCount; k++)
+            if (vt[k].bytes > 0 && (best < 0 || vt[k].bytes > vt[best].bytes)) best = k;
+        if (best < 0) break;
+        char modpath[MAX_PATH] = {0};
+        GetModuleFileNameA(vt[best].mod, modpath, MAX_PATH);
+        const char* slash = strrchr(modpath, '\\');
+        const char* base = slash ? slash + 1 : modpath;
+        appLog("[memheap] vtable[%d] %.2fMB blocks=%zu %s+0x%llx",
+               pass, vt[best].bytes / 1048576.0, vt[best].blocks,
+               base, (unsigned long long)vt[best].off);
+        vt[best].bytes = 0;
+    }
+    for (int pass = 0; pass < 16; pass++) {
+        int best = -1;
+        for (int k = 0; k < shCount; k++)
+            if (sh[k].count > 0 && (best < 0 || sh[k].bytes > sh[best].bytes)) best = k;
+        if (best < 0) break;
+        unsigned char smp[32] = {0};
+        if (sh[best].sample) memcpy(smp, sh[best].sample, sizeof(smp));
+        char asc[33];
+        for (int c = 0; c < 32; c++) asc[c] = (smp[c] >= 32 && smp[c] < 127) ? (char)smp[c] : '.';
+        asc[32] = 0;
+        appLog("[memheap] sz[%d] size=%zu count=%zu bytes=%.2fMB sample=\"%s\"",
+               pass, sh[best].size, sh[best].count, sh[best].bytes / 1048576.0, asc);
+        sh[best].count = 0;
+    }
     for (int i = 0; i < topCount; i++) {
         unsigned char head[16] = {0};
         if (top[i].ptr)
@@ -2191,6 +2931,36 @@ static void agbMemHeapProbe(void)
                i, (unsigned long)top[i].heap, top[i].size / 1048576.0,
                head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7],
                head[8], head[9], head[10], head[11], head[12], head[13], head[14], head[15]);
+    }
+    if (utrack) {
+        appLog("[memheap] untracked busy=%.2fMB blocks=%zu", utBytes / 1048576.0, utBlocks);
+        for (int i = 0; i < utopCount; i++) {
+            unsigned char head[16] = {0};
+            if (utop[i].ptr) memcpy(head, utop[i].ptr, sizeof(head));
+            char asc[17];
+            for (int c = 0; c < 16; c++) asc[c] = (head[c] >= 32 && head[c] < 127) ? (char)head[c] : '.';
+            asc[16] = 0;
+            appLog("[memheap] utop[%d] size=%zu head=%02x%02x%02x%02x %02x%02x%02x%02x \"%s\"",
+                   i, utop[i].size, head[0], head[1], head[2], head[3],
+                   head[4], head[5], head[6], head[7], asc);
+            if (i < 4 && utop[i].ptr) {
+                uint64_t qs[16] = {0};
+                memcpy(qs, utop[i].ptr, sizeof(qs));
+                appLog("[memheap] utop[%d] q0=%llx q1=%llx q2=%llx q3=%llx q4=%llx q5=%llx q6=%llx q7=%llx",
+                       i, (unsigned long long)qs[0], (unsigned long long)qs[1],
+                       (unsigned long long)qs[2], (unsigned long long)qs[3],
+                       (unsigned long long)qs[4], (unsigned long long)qs[5],
+                       (unsigned long long)qs[6], (unsigned long long)qs[7]);
+                HMODULE qm = NULL;
+                if (qs[1] && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)qs[1], &qm) && qm) {
+                    char mp[MAX_PATH] = {0};
+                    GetModuleFileNameA(qm, mp, MAX_PATH);
+                    const char* sl = strrchr(mp, '\\');
+                    appLog("[memheap] utop[%d] q1 module=%s base=%p", i, sl ? sl + 1 : mp, (void*)qm);
+                }
+            }
+        }
     }
 }
 
@@ -2248,6 +3018,7 @@ static void agbMemStatsProbe(void)
         agave_webview_eval(w->view,
             "(function(){var s;"
             "try{ s=(typeof __agbAntStats==='function')?__agbAntStats():JSON.stringify(Ant.stats()); }catch(e){ s='ERR:'+e; }"
+            "try{ s+=' DOMNODES='+document.querySelectorAll('*').length+' DIVS='+document.getElementsByTagName('div').length; }catch(e){ s+=' DOMERR'; }"
             "if(typeof agavePostMessage==='function')agavePostMessage('[VSTATS] '+s); else if(typeof alert==='function')alert('[VSTATS] '+s);"
             "})()");
         break;
@@ -2258,6 +3029,7 @@ static void pumpApp(void)
 {
     agbMemMapProbe();
     agbMemHeapProbe();
+    agbMallocTraceProbe();
     agbHeapTrimProbe();
     agbMemStatsProbe();
     if (!g.appEngine) {
@@ -2481,6 +3253,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     g.exeDir = getExeDir();
     g.runtimeDir = joinPath(g.exeDir, "app_runtime");
     g.systemDpi = 96;
+
+    agbMallocTraceInstall();
 
     {
         wchar_t tempDir[MAX_PATH];

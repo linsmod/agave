@@ -339,6 +339,7 @@ console.log('realm=' + i.realm.toString(16) + ' doc=' + i.document.toString(16) 
 | 性能 | 页面内 rAF 计时 | 探针里跑 `debug/fps_paint.js` 那种脚本（每帧改一个内联样式 + 数 rAF）能量出"每帧 JS+样式+布局+绘制"的真实帧率；只数 rAF 不改样式会把布局/绘制全跳过，数字虚高 |
 | 性能 | `AGB_PUMP_BREAKDOWN=1` | 每帧 `pumpAsyncRequests()` 分段计时（`[pumpbd] xhr=/module=/arrived=/vm=`，单帧 >2ms 才打）：`vm=` 大 = `antb_pump` 里的页面脚本/React 调度器；`xhr=` 大 = XHR 回调；用于区分"网络慢"和"JS 执行慢" |
 | 页面脚本 | `AGB_PAGE_EVAL=eval` | 页面脚本回到 direct-eval 语义（**默认 classic script**，顶层 `var`/`function` 进 `window`，R66）；A/B 与 `run_script_mode_tests.ps1` 用 |
+| 内存 | `AGB_MEM_MAP=1` / `AGB_MEM_HEAPS=1` / `AGB_MALLOC_TRACE=1`（配 `AGB_MALLOC_TRACE_NOSYM=1`）/ `ANT_CODE_UNITS_TRACE=1` / `ANT_JIT_TRACE=1` | PRIV/memmap、heap busy、malloc/HeapAlloc 站点、Ant code unit 与 JIT heap 明细；**`AGB_MEM_STATS` 高频轮询会新增 code unit**，mtrace 会加载符号/16MB 表 | 分桶、诊断开关与当前基线见 [arch-memory-baseline.md](arch-memory-baseline.md) |
 | GC | `AGB_GC_OFF=1` | 关掉引擎 GC；"关掉就好"是"对象被提前回收"的决定性判据（R60/R63/R67） |
 | Realm | `AGB_PER_FRAME_REALM=0` | 关掉"每 frame 一个 realm"（[design-per-frame-realm.md](design-per-frame-realm.md) S1/S2，**默认开启**）：回到一 view 一 realm + per-frame window 代理的旧模型，用于 A/B。`run_realm_tests.ps1` 覆盖两条路径 |
 | Realm 绑定 | `AGB_REALM_CHECK=1` | 写入类 API（`document.title`/`document.write`/`location`/`history.pushState` 等）的 self 文档与当前 binding 不一致时打一行 `[evt] realm-mismatch <api> self=<url> current=<url>`（每个 api 一次）。正常应为 0；`run_realm_tests.ps1` 已强制开启并把它当作失败 |
