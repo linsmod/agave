@@ -377,6 +377,7 @@ void RenderFlexibleBox::layoutBlock(bool relayoutChildren)
         RenderObject* child;
         IntRect bounds;
         IntRect outline;
+        bool needsLayout;
     };
     Vector<SavedChildBounds> savedChildBounds;
     for (RenderObject* c = firstChild(); c; c = c->nextSibling()) {
@@ -386,6 +387,7 @@ void RenderFlexibleBox::layoutBlock(bool relayoutChildren)
         s.child = c;
         s.bounds = c->absoluteClippedOverflowRect();
         s.outline = c->absoluteOutlineBox();
+        s.needsLayout = c->needsLayout() || c->normalChildNeedsLayout();
         savedChildBounds.append(s);
         c->setFlexSuppressRepaint(true);
     }
@@ -399,7 +401,7 @@ void RenderFlexibleBox::layoutBlock(bool relayoutChildren)
         RenderObject* c = savedChildBounds[i].child;
         c->setFlexSuppressRepaint(false);
         if (c->checkForRepaintDuringLayout())
-            c->repaintAfterLayoutIfNeeded(savedChildBounds[i].bounds, savedChildBounds[i].outline);
+            c->repaintAfterLayoutIfNeeded(savedChildBounds[i].bounds, savedChildBounds[i].outline, savedChildBounds[i].needsLayout);
     }
 
     int oldHeight = m_height;
@@ -868,6 +870,47 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
         int baseGap = columnGap;
         int xPos = contentLeft;
         int free = innerWidth - sumOuter - columnGap * (count > 0 ? count - 1 : 0);
+
+        /* Auto margins absorb positive free space before justify-content
+         * (CSS Flexbox §8.1). Without this `.title-actions { margin-left:auto }`
+         * stayed next to the brand instead of right-aligning the window
+         * controls. */
+        if (free > 0 && count > 0) {
+            int autoCount = 0;
+            for (unsigned i = 0; i < items.size(); ++i) {
+                if (items[i].line != l)
+                    continue;
+                RenderStyle* s = items[i].child->style();
+                if (s->marginLeft().isAuto())
+                    ++autoCount;
+                if (s->marginRight().isAuto())
+                    ++autoCount;
+            }
+            if (autoCount > 0) {
+                int remainingFree = free;
+                int slots = autoCount;
+                for (unsigned i = 0; i < items.size(); ++i) {
+                    if (items[i].line != l)
+                        continue;
+                    RenderStyle* s = items[i].child->style();
+                    if (s->marginLeft().isAuto()) {
+                        int add = remainingFree / slots;
+                        --slots;
+                        remainingFree -= add;
+                        items[i].marginLeft += add;
+                        items[i].outerWidth += add;
+                    }
+                    if (s->marginRight().isAuto()) {
+                        int add = remainingFree / slots;
+                        --slots;
+                        remainingFree -= add;
+                        items[i].marginRight += add;
+                        items[i].outerWidth += add;
+                    }
+                }
+                free = remainingFree;
+            }
+        }
 
         switch (style()->boxPack()) {
         case BCENTER:

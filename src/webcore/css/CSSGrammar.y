@@ -138,7 +138,8 @@ int getPropertyID(const char* tagStr, int len)
             { "gap", CSS_PROP_GAP },
             { "row-gap", CSS_PROP_ROW_GAP },
             { "column-gap", CSS_PROP_COLUMN_GAP },
-            { "aspect-ratio", CSS_PROP_ASPECT_RATIO }
+            { "aspect-ratio", CSS_PROP_ASPECT_RATIO },
+            { "-webkit-app-region", CSS_PROP__WEBKIT_APP_REGION }
         };
 
         for (size_t i = 0; i < sizeof(extraProps) / sizeof(extraProps[0]); ++i) {

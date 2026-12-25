@@ -207,6 +207,7 @@ zoom
 -webkit-transform-origin
 -webkit-transform-origin-x
 -webkit-transform-origin-y
+-webkit-app-region
 -webkit-user-drag
 -webkit-user-modify
 -webkit-user-select

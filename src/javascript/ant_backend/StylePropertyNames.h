@@ -4,6 +4,7 @@
 #define STYLE_PROPERTY_NAMES_H
 
 static const char* const kStylePropertyNames[] = {
+    "WebkitAppRegion",
     "WebkitAppearance",
     "WebkitBackgroundClip",
     "WebkitBackgroundComposite",

@@ -1164,6 +1164,7 @@ static const char * const propertyList[] = {
 "grid-template-rows",
 "grid-auto-rows",
 "grid-auto-columns",
+"-webkit-app-region",
     0
 };
 const char* getPropertyName(CSSPropertyID id)

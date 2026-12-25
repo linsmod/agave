@@ -221,7 +221,8 @@ int getPropertyID(const char* tagStr, int len)
             { "grid-template-columns", CSS_PROP_GRID_TEMPLATE_COLUMNS },
             { "grid-template-rows", CSS_PROP_GRID_TEMPLATE_ROWS },
             { "grid-auto-rows", CSS_PROP_GRID_AUTO_ROWS },
-            { "grid-auto-columns", CSS_PROP_GRID_AUTO_COLUMNS }
+            { "grid-auto-columns", CSS_PROP_GRID_AUTO_COLUMNS },
+            { "-webkit-app-region", CSS_PROP__WEBKIT_APP_REGION }
         };
 
         for (size_t i = 0; i < sizeof(extraProps) / sizeof(extraProps[0]); ++i) {

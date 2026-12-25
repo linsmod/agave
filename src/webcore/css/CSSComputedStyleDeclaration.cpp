@@ -171,6 +171,7 @@ static const int computedProperties[] = {
     CSS_PROP__WEBKIT_TEXT_SECURITY,
     CSS_PROP__WEBKIT_TEXT_STROKE_COLOR,
     CSS_PROP__WEBKIT_TEXT_STROKE_WIDTH,
+    CSS_PROP__WEBKIT_APP_REGION,
     CSS_PROP__WEBKIT_USER_DRAG,
     CSS_PROP__WEBKIT_USER_MODIFY,
     CSS_PROP__WEBKIT_USER_SELECT,
@@ -1911,6 +1912,16 @@ PassRefPtr<CSSValue> CSSComputedStyleDeclaration::getPropertyCSSValue(int proper
             if (style->visuallyOrdered())
                 return new CSSPrimitiveValue(CSS_VAL_VISUAL);
             return new CSSPrimitiveValue(CSS_VAL_LOGICAL);
+        case CSS_PROP__WEBKIT_APP_REGION:
+            switch (style->appRegion()) {
+                case APP_REGION_DRAG:
+                    return new CSSPrimitiveValue(String("drag"), CSSPrimitiveValue::CSS_IDENT_TEXT);
+                case APP_REGION_NO_DRAG:
+                    return new CSSPrimitiveValue(String("no-drag"), CSSPrimitiveValue::CSS_IDENT_TEXT);
+                case APP_REGION_NONE:
+                default:
+                    return new CSSPrimitiveValue(String("none"), CSSPrimitiveValue::CSS_IDENT_TEXT);
+            }
         case CSS_PROP__WEBKIT_USER_DRAG:
             switch (style->userDrag()) {
                 case DRAG_AUTO:

@@ -3902,6 +3902,10 @@ static int modernKeywordID(int propId, const Value* value)
         if (word == "wrap") return CSS_VAL_MULTIPLE;
         if (word == "nowrap") return CSS_VAL_SINGLE;
         break;
+    case CSS_PROP__WEBKIT_APP_REGION:
+        if (word == "drag") return CSS_VAL_ELEMENT;
+        if (word == "no-drag") return CSS_VAL_NONE;
+        break;
     }
 
     return 0;
@@ -5004,6 +5008,10 @@ bool CSSParser::parseValue(int propId, bool important)
             valid_primitive = true;
         else
             valid_primitive = validUnit(value, FTime|FInteger|FNonNeg, strict);
+        break;
+    case CSS_PROP__WEBKIT_APP_REGION: // drag | no-drag (mapped onto ELEMENT | NONE)
+        if (id == CSS_VAL_ELEMENT || id == CSS_VAL_NONE)
+            valid_primitive = true;
         break;
     case CSS_PROP__WEBKIT_USER_DRAG: // auto | none | element
         if (id == CSS_VAL_AUTO || id == CSS_VAL_NONE || id == CSS_VAL_ELEMENT)

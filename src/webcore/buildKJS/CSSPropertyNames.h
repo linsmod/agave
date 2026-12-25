@@ -262,9 +262,10 @@ enum CSSPropertyID {
     CSS_PROP_GRID_TEMPLATE_ROWS = 255,
     CSS_PROP_GRID_AUTO_ROWS = 256,
     CSS_PROP_GRID_AUTO_COLUMNS = 257,
+    CSS_PROP__WEBKIT_APP_REGION = 258,
 };
 
-const int numCSSProperties = 258;
+const int numCSSProperties = 259;
 const size_t maxCSSPropertyNameLength = 43;
 
 const char* getPropertyName(CSSPropertyID);

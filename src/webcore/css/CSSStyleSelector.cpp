@@ -4797,6 +4797,22 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
         }
         return;
     }
+    case CSS_PROP__WEBKIT_APP_REGION: {
+        HANDLE_INHERIT_AND_INITIAL(appRegion, AppRegion)
+        if (!primitiveValue || !primitiveValue->getIdent())
+            return;
+        switch (primitiveValue->getIdent()) {
+            case CSS_VAL_ELEMENT:
+                style->setAppRegion(APP_REGION_DRAG);
+                break;
+            case CSS_VAL_NONE:
+                style->setAppRegion(APP_REGION_NO_DRAG);
+                break;
+            default:
+                break;
+        }
+        return;
+    }
     case CSS_PROP__WEBKIT_USER_DRAG: {
         HANDLE_INHERIT_AND_INITIAL(userDrag, UserDrag)      
         if (!primitiveValue || !primitiveValue->getIdent())

@@ -1944,7 +1944,7 @@ void RenderObject::repaintRectangle(const IntRect& r, bool immediate)
     if (getenv("AGB_REPAINT_LOG")) { WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class"); CString c8 = cls.utf8(); fprintf(stderr, "[rectrep] %s class=%s %dx%d@%d,%d\n", renderName(), c8.data() ? c8.data() : "", absRect.width(), absRect.height(), absRect.x(), absRect.y()); } setDirtyOrigin(this, __LINE__); view->repaintViewRectangle(absRect, immediate);
 }
 
-bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const IntRect& oldOutlineBox)
+bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const IntRect& oldOutlineBox, bool forceFullRepaint)
 {
     if (m_flexSuppressRepaint)
         return false;
@@ -1964,7 +1964,11 @@ bool RenderObject::repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const In
         fflush(stderr);
     }
 
-    bool fullRepaint = selfNeedsLayout();
+    // A layout pass can replace the box's content in place (textContent on a
+    // flex item is the common case).  In that case the area shared by
+    // oldBounds and newBounds was repainted from stale pixels, and the
+    // incremental move/resize diff below would only invalidate the rim.
+    bool fullRepaint = forceFullRepaint || selfNeedsLayout();
     // Presumably a background or a border exists if border-fit:lines was specified.
     if (!fullRepaint && style()->borderFit() == BorderFitLines)
         fullRepaint = true;

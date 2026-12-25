@@ -713,6 +713,13 @@ static bool shellOpenExternal(const std::string& url)
 /* host state                                                                */
 /* ------------------------------------------------------------------------- */
 
+struct DragRect {
+    int l = 0;
+    int t = 0;
+    int r = 0;
+    int b = 0;
+};
+
 struct AppWindow {
     int id = 0;
     HWND hwnd = NULL;
@@ -728,6 +735,8 @@ struct AppWindow {
     std::string iconPath;
     HICON hIcon = NULL;
     std::string preloadBundle;
+    std::vector<DragRect> dragRects;
+    std::vector<DragRect> noDragRects;
 };
 
 struct AppEvent {
@@ -964,6 +973,70 @@ static void onViewDownload(AgaveWebView* view, const MC_DOWNLOAD_INFO* info, voi
     (void)user;
 }
 
+/* Parse the compact drag-region line produced by view_bridge.js:
+ *   __agb_drag_rects:drag=l,t,r,b;l,t,r,b|nodrag=l,t,r,b
+ * Coordinates are CSS pixels relative to the page viewport. */
+static void parseDragRectList(const char* start, const char* end, std::vector<DragRect>* out)
+{
+    out->clear();
+    const char* p = start;
+
+    while (p && p < end) {
+        DragRect rc;
+        int used = 0;
+
+        if (sscanf(p, "%d,%d,%d,%d%n", &rc.l, &rc.t, &rc.r, &rc.b, &used) != 4 || used <= 0)
+            break;
+        if (rc.r > rc.l && rc.b > rc.t)
+            out->push_back(rc);
+        p += used;
+        if (p < end && *p == ';')
+            ++p;
+        else
+            break;
+    }
+}
+
+static void applyDragRegionMessage(AppWindow* w, const char* message)
+{
+    static const char prefix[] = "__agb_drag_rects:";
+    const char* payload = message + sizeof(prefix) - 1;
+    const char* dragStart = NULL;
+    const char* dragEnd = NULL;
+    const char* noDragStart = NULL;
+
+    if (strncmp(payload, "drag=", 5) == 0) {
+        dragStart = payload + 5;
+        dragEnd = strchr(dragStart, '|');
+        if (!dragEnd)
+            dragEnd = dragStart + strlen(dragStart);
+    }
+    const char* noDrag = strstr(payload, "nodrag=");
+    if (noDrag)
+        noDragStart = noDrag + 7;
+
+    if (dragStart)
+        parseDragRectList(dragStart, dragEnd, &w->dragRects);
+    else
+        w->dragRects.clear();
+
+    if (noDragStart)
+        parseDragRectList(noDragStart, noDragStart + strlen(noDragStart), &w->noDragRects);
+    else
+        w->noDragRects.clear();
+
+    appLog("[drag] regions drag=%u nodrag=%u",
+           (unsigned)w->dragRects.size(), (unsigned)w->noDragRects.size());
+    if (getenv("AGB_DRAG_DEBUG")) {
+        for (size_t i = 0; i < w->dragRects.size(); ++i)
+            appLog("[drag] D%d=%d,%d,%d,%d", (int)i, w->dragRects[i].l, w->dragRects[i].t,
+                   w->dragRects[i].r, w->dragRects[i].b);
+        for (size_t i = 0; i < w->noDragRects.size(); ++i)
+            appLog("[drag] N%d=%d,%d,%d,%d", (int)i, w->noDragRects[i].l, w->noDragRects[i].t,
+                   w->noDragRects[i].r, w->noDragRects[i].b);
+    }
+}
+
 static void onViewMessage(AgaveWebView* view, const char* message, void* user)
 {
     AppWindow* w = (AppWindow*)user;
@@ -971,6 +1044,14 @@ static void onViewMessage(AgaveWebView* view, const char* message, void* user)
 
     if (!w || !message)
         return;
+
+    if (getenv("AGB_DRAG_DEBUG"))
+        appLog("[drag] msg: %s", message);
+
+    if (strncmp(message, "__agb_drag_rects:", 17) == 0) {
+        applyDragRegionMessage(w, message);
+        return;
+    }
 
     /* Engine-internal notifications (e.g. __agb_dcl__) share this channel. */
     if (strncmp(message, "__agb_", 6) == 0)
@@ -1137,17 +1218,47 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             if (top) return HTTOP;
             if (bottom) return HTBOTTOM;
 
-            /* Frameless window: the top 40 DIP strip is the drag area, except
-             * the centered search box and the right-hand window buttons. Until
-             * -webkit-app-region is parsed by the engine this keeps the app's
-             * titlebar draggable without swallowing its controls. */
-            if (y < MulDiv(40, dpi, 96) && w && w->shown) {
-                int inSearch = x >= MulDiv(width, 1, 2) - MulDiv(235, dpi, 96) &&
-                               x <= MulDiv(width, 1, 2) + MulDiv(235, dpi, 96);
-                int inButtons = x >= width - MulDiv(190, dpi, 96);
+            /* Frameless drag regions come from the page's CSS
+             * (-webkit-app-region). When the preload scan has not reported
+             * any rects yet, fall back to the fixed titlebar strip. */
+            if (w && w->shown) {
+                if (!w->dragRects.empty()) {
+                    int cx = MulDiv(x, 96, dpi);
+                    int cy = MulDiv(y, 96, dpi);
+                    bool inDrag = false;
+                    bool inNoDrag = false;
 
-                if (!inSearch && !inButtons)
-                    return HTCAPTION;
+                    for (size_t i = 0; i < w->dragRects.size(); ++i) {
+                        const DragRect& rc = w->dragRects[i];
+                        if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
+                            inDrag = true;
+                            break;
+                        }
+                    }
+                    if (inDrag) {
+                        for (size_t i = 0; i < w->noDragRects.size(); ++i) {
+                            const DragRect& rc = w->noDragRects[i];
+                            if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
+                                inNoDrag = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (getenv("AGB_DRAG_DEBUG"))
+                        appLog("[drag] hit x=%d y=%d cx=%d cy=%d dpi=%d drag=%u nodrag=%u in=%d/%d",
+                               x, y, cx, cy, dpi,
+                               (unsigned)w->dragRects.size(), (unsigned)w->noDragRects.size(),
+                               inDrag, inNoDrag);
+                    if (inDrag && !inNoDrag)
+                        return HTCAPTION;
+                } else if (y < MulDiv(40, dpi, 96)) {
+                    int inSearch = x >= MulDiv(width, 1, 2) - MulDiv(235, dpi, 96) &&
+                                   x <= MulDiv(width, 1, 2) + MulDiv(235, dpi, 96);
+                    int inButtons = x >= width - MulDiv(190, dpi, 96);
+
+                    if (!inSearch && !inButtons)
+                        return HTCAPTION;
+                }
             }
         }
 

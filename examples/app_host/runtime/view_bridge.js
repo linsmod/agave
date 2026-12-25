@@ -16,6 +16,107 @@
     return;
   W.__agaveHostBridgeInstalled = true;
 
+  /* Collect -webkit-app-region drag/no-drag rectangles and report them to the
+   * host window so WM_NCHITTEST can use the page's actual CSS regions instead
+   * of a hard-coded titlebar strip. Sent as a plain marker string; the host
+   * consumes it in onViewMessage without forwarding it to the app realm. */
+  var dragScanTimer = 0;
+  var lastDragPayload = '';
+
+  function scanDragRegions() {
+    var doc = W.document;
+
+    if (!doc || typeof doc.getElementsByTagName !== 'function' ||
+        typeof W.getComputedStyle !== 'function')
+      return;
+
+    var els = doc.getElementsByTagName('*');
+    var drag = [];
+    var noDrag = [];
+
+    for (var i = 0; i < els.length; ++i) {
+      var el = els[i];
+
+      if (!el || typeof el.getBoundingClientRect !== 'function')
+        continue;
+
+      var region = '';
+
+      try {
+        var cs = W.getComputedStyle(el);
+        region = cs ? String(cs.webkitAppRegion || '') : '';
+        if (!region && cs && typeof cs.getPropertyValue === 'function')
+          region = String(cs.getPropertyValue('-webkit-app-region') || '');
+      } catch (err) {
+        continue;
+      }
+
+      if (region !== 'drag' && region !== 'no-drag')
+        continue;
+
+      var r;
+
+      try {
+        r = el.getBoundingClientRect();
+      } catch (err2) {
+        continue;
+      }
+
+      if (!r || !(r.width > 0) || !(r.height > 0))
+        continue;
+
+      var rect = Math.round(r.left) + ',' + Math.round(r.top) + ',' +
+                 Math.round(r.right) + ',' + Math.round(r.bottom);
+
+      if (region === 'drag')
+        drag.push(rect);
+      else
+        noDrag.push(rect);
+    }
+
+    var payload = 'drag=' + drag.join(';') + '|nodrag=' + noDrag.join(';');
+
+    if (payload === lastDragPayload)
+      return;
+
+    lastDragPayload = payload;
+
+    if (typeof W.agavePostMessage === 'function') {
+      try {
+        W.agavePostMessage('__agb_drag_rects:' + payload);
+      } catch (err3) {
+        /* host does not implement drag-region reporting; keep the fallback */
+      }
+    }
+  }
+
+  function scheduleDragScan(delay) {
+    if (dragScanTimer)
+      return;
+
+    dragScanTimer = setTimeout(function () {
+      dragScanTimer = 0;
+      scanDragRegions();
+    }, delay || 0);
+  }
+
+  if (W.document) {
+    if (W.document.readyState === 'loading') {
+      W.document.addEventListener('DOMContentLoaded', function () {
+        scheduleDragScan(0);
+        scheduleDragScan(350);
+      });
+    } else {
+      scheduleDragScan(0);
+      scheduleDragScan(350);
+    }
+  }
+
+  if (typeof W.addEventListener === 'function') {
+    W.addEventListener('load', function () { scheduleDragScan(0); });
+    W.addEventListener('resize', function () { scheduleDragScan(120); });
+  }
+
   var seq = 0;
   var pending = Object.create(null);
   var listeners = Object.create(null);

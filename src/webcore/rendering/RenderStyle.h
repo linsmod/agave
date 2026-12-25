@@ -836,6 +836,12 @@ enum EUserDrag {
     DRAG_AUTO, DRAG_NONE, DRAG_ELEMENT
 };
 
+/* Electron/Chromium frameless-window dragging regions
+ * (-webkit-app-region: drag | no-drag). */
+enum EAppRegion {
+    APP_REGION_NONE, APP_REGION_DRAG, APP_REGION_NO_DRAG
+};
+
 // CSS3 User Select Values
 
 enum EUserSelect {
@@ -974,6 +980,7 @@ public:
     CounterDirectiveMap* m_counterDirectives;
 
     unsigned userDrag : 2; // EUserDrag
+    unsigned m_appRegion : 2; // EAppRegion
     bool textOverflow : 1; // Whether or not lines that spill out should be truncated with "..."
     unsigned marginTopCollapse : 2; // EMarginCollapse
     unsigned marginBottomCollapse : 2; // EMarginCollapse
@@ -1639,6 +1646,7 @@ public:
     EMarqueeDirection marqueeDirection() const { return static_cast<EMarqueeDirection>(rareNonInheritedData->marquee->direction); }
     EUserModify userModify() const { return static_cast<EUserModify>(rareInheritedData->userModify); }
     EUserDrag userDrag() const { return static_cast<EUserDrag>(rareNonInheritedData->userDrag); }
+    EAppRegion appRegion() const { return static_cast<EAppRegion>(rareNonInheritedData->m_appRegion); }
     EUserSelect userSelect() const { return static_cast<EUserSelect>(rareInheritedData->userSelect); }
     bool textOverflow() const { return rareNonInheritedData->textOverflow; }
     EMarginCollapse marginTopCollapse() const { return static_cast<EMarginCollapse>(rareNonInheritedData->marginTopCollapse); }
@@ -1901,6 +1909,7 @@ void setMinWidthIsAuto(bool v) { SET_VAR(box,minWidthAuto,v) }
     void setMarqueeLoopCount(int i) { SET_VAR(rareNonInheritedData.access()->marquee, loops, i); }
     void setUserModify(EUserModify u) { SET_VAR(rareInheritedData, userModify, u); }
     void setUserDrag(EUserDrag d) { SET_VAR(rareNonInheritedData, userDrag, d); }
+    void setAppRegion(EAppRegion r) { SET_VAR(rareNonInheritedData, m_appRegion, r); }
     void setUserSelect(EUserSelect s) { SET_VAR(rareInheritedData, userSelect, s); }
     void setTextOverflow(bool b) { SET_VAR(rareNonInheritedData, textOverflow, b); }
     void setMarginTopCollapse(EMarginCollapse c) { SET_VAR(rareNonInheritedData, marginTopCollapse, c); }
@@ -2101,6 +2110,7 @@ void setMinWidthIsAuto(bool v) { SET_VAR(box,minWidthAuto,v) }
     static EMarqueeDirection initialMarqueeDirection() { return MAUTO; }
     static EUserModify initialUserModify() { return READ_ONLY; }
     static EUserDrag initialUserDrag() { return DRAG_AUTO; }
+    static EAppRegion initialAppRegion() { return APP_REGION_NONE; }
     static EUserSelect initialUserSelect() { return SELECT_TEXT; }
     static bool initialTextOverflow() { return false; }
     static EMarginCollapse initialMarginTopCollapse() { return MCOLLAPSE; }

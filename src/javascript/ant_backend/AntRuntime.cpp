@@ -15372,6 +15372,20 @@ int nodeGetBoundingClientRect(AntbEngine* engine, AntbValue* self, AntbValue**, 
         }
 
         rect = n->renderer()->absoluteBoundingBoxRect();
+        /* absoluteBoundingBoxRect() is the layout box before CSS transforms;
+         * include the element's own transform so getBoundingClientRect()
+         * matches where it is painted (e.g. left:50%;transform:translateX(-50%)). */
+        if (n->renderer()->style()->hasTransform()) {
+            int rw = n->renderer()->width();
+            int rh = n->renderer()->height();
+
+            if (rw > 0 && rh > 0) {
+                WebCore::IntRect local = n->renderer()->style()->transformedRect(
+                    WebCore::IntRect(0, 0, rw, rh), rw, rh);
+                rect = WebCore::IntRect(rect.x() + local.x(), rect.y() + local.y(),
+                                        local.width(), local.height());
+            }
+        }
         /* absoluteBoundingBoxRect() is in document coordinates; the DOM API is
          * viewport-relative (Chrome: a scrolled document reports a negative
          * top). Without this, scrolling changed nothing for measured geometry. */

@@ -576,6 +576,7 @@ StyleRareNonInheritedData::StyleRareNonInheritedData()
     , m_content(0)
     , m_counterDirectives(0)
     , userDrag(RenderStyle::initialUserDrag())
+    , m_appRegion(RenderStyle::initialAppRegion())
     , textOverflow(RenderStyle::initialTextOverflow())
     , marginTopCollapse(MCOLLAPSE)
     , marginBottomCollapse(MCOLLAPSE)
@@ -600,6 +601,7 @@ StyleRareNonInheritedData::StyleRareNonInheritedData(const StyleRareNonInherited
     , m_content(0)
     , m_counterDirectives(0)
     , userDrag(o.userDrag)
+    , m_appRegion(o.m_appRegion)
     , textOverflow(o.textOverflow)
     , marginTopCollapse(o.marginTopCollapse)
     , marginBottomCollapse(o.marginBottomCollapse)
@@ -647,6 +649,7 @@ bool StyleRareNonInheritedData::operator==(const StyleRareNonInheritedData& o) c
         && m_content == o.m_content
         && m_counterDirectives == o.m_counterDirectives
         && userDrag == o.userDrag
+        && m_appRegion == o.m_appRegion
         && textOverflow == o.textOverflow
         && marginTopCollapse == o.marginTopCollapse
         && marginBottomCollapse == o.marginBottomCollapse
@@ -1266,6 +1269,7 @@ RenderStyle::Diff RenderStyle::diff(const RenderStyle* other) const
         rareInheritedData->userModify != other->rareInheritedData->userModify ||
         rareInheritedData->userSelect != other->rareInheritedData->userSelect ||
         rareNonInheritedData->userDrag != other->rareNonInheritedData->userDrag ||
+        rareNonInheritedData->m_appRegion != other->rareNonInheritedData->m_appRegion ||
         rareNonInheritedData->m_borderFit != other->rareNonInheritedData->m_borderFit ||
         rareInheritedData->textFillColor != other->rareInheritedData->textFillColor ||
         rareInheritedData->textStrokeColor != other->rareInheritedData->textStrokeColor)

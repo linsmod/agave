@@ -696,7 +696,7 @@ public:
     void repaintRectangle(const IntRect&, bool immediate = false);
 
     // Repaint only if our old bounds and new bounds are different.
-    bool repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const IntRect& oldOutlineBox);
+    bool repaintAfterLayoutIfNeeded(const IntRect& oldBounds, const IntRect& oldOutlineBox, bool forceFullRepaint = false);
     void setFlexSuppressRepaint(bool b) { m_flexSuppressRepaint = b; }
 
     // Repaint only if the object moved.
