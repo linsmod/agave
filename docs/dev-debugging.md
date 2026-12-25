@@ -42,6 +42,10 @@ build-zig-native\agave_shell.exe --probe <url> [--eval <js>] [--wait ms] [--sett
   = 点开 `<select>` 再点第二项）。这是唯一能复测"点开下拉/点中某一项/点空白关闭"的方式
   （`new MouseEvent()` 还是空壳，见 [arch-capability-gaps.md](arch-capability-gaps.md) §1）。
   回归：`tools/pages/form_select.html`（`run_layout_tests.ps1` 的 select 两组）。
+- `--move <x,y>`：按顺序把真实 `WM_MOUSEMOVE` 发到控件视口坐标（可多次，最多 8 个），
+  每次隔 200ms 再补一条 `WM_SETCURSOR`（`HTCLIENT`）驱动悬停样式与光标重应用；
+  配合 `AGB_CURSOR_DEBUG=1` 可看 engine 请求名与 `WM_SETCURSOR` 最终应用名。
+  回归：`tools/pages/interaction_regress.html`（`run_layout_tests.ps1` 的 hover cursor 组）。
 - `--resize WxH`：页面 settle 后把控件（连同隐藏的父窗口）改成新尺寸，等 400ms 再跑 eval ——
   复测"窗口变化时页面怎么反应"（重排、百分比、`innerWidth`、`vw/vh`、`@media` 断点、`resize` 事件）。
   这正是拖窗口走的 `WM_SIZE → AGW_CMD_RESIZE → macross_view_resize` 路径，只是窗口从不显示。
@@ -436,14 +440,18 @@ pwsh -File tools/measure_app_memory.ps1 -Help
 | 开关 | 输出 | 用途 |
 |---|---|---|
 | `AGB_DRAG_DEBUG=1` | stderr `[drag] msg ...` / `[drag] regions` / `[drag] D*/N*` / `[drag] hit screen=... -> HT...` | 检查 preload 上报的 `-webkit-app-region` rect 与 `WM_NCHITTEST` 命中 |
+| `AGB_CURSOR_DEBUG=1` | stderr `[cursor] engine req=<name> item=<n>` / `[cursor] setcursor hit=<hit> item=<n> last=<n> -> <name>` | 检查 `--move` 悬停的光标样式与 `WM_SETCURSOR` 应用结果 |
 | `AGB_FLEXDBG=1` | stderr `[flexdbg]` 行（class/w/h/relayout/self/child） | 看 flex 容器是否被重排、高度/宽度变化 |
 | `AGB_RECTS_LOG=1` | stderr `[dr] x,y WxH el=<class> reason=<__LINE__>` | 逐次脏矩形，记录 `whichEl` 与锚点行号 |
-| `AGB_DIRTY_LOG=1` | stderr `[bigdirty]`（>60000 面积）与每帧 `[dirty] n/sum/max/union/paint` | 脏区面积/合并/绘制耗时汇总；`[afterlayout]`/`[layer-new]` 同源 |
+| `AGB_DIRTY_LOG=1` | stderr `[bigdirty]`（>60000 面积）与每帧 `[dirty] n/sum/max/union/clips/clipsum/paint` | 脏区面积/合并/裁剪数/裁剪面积和/绘制耗时汇总；`[afterlayout]`/`[layer-new]` 同源 |
 | `AGB_REPAINT_LOG=1` | stderr `[rectrep]`（renderName/class/rect） | 每次 `repaintViewRectangle` 的矩形 |
 
 Argus 页面验收脚本（本地、`debug/` 已 gitignore）：`debug\capture_final.ps1` 启动后截
 `debug\final_argus_10s.png`；`debug\hit_test.ps1` 对当前窗口发 `WM_NCHITTEST` 验证
 标题栏拖动/按钮/内容区分别返回 `HTCAPTION`/`HTCLIENT`。均可按 `AGB_DRAG_DEBUG=1` 复跑。
+可持续复跑的宿主窗口检查：`pwsh -File tools/check_app_host_window.ps1`（最小 fixture
+`tools/pages/app_host_drag/`；真实 `WM_NCHITTEST` 的 `HTTRANSPARENT`/`HTCAPTION`/`HTCLIENT`
++ 鼠标拖拽位移，会显示窗口，不进离线 probe 套件）。
 
 ## 4. 定位手段
 

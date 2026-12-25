@@ -1035,6 +1035,19 @@ static void agwOnError(int err, const char* failedUrl)
 
 static MC_CURSOR g_lastCursor = POINTER_CURSOR;
 
+static const char* agwCursorName(MC_CURSOR cursor)
+{
+    switch (cursor) {
+    case POINTER_CURSOR: return "pointer";
+    case CROSS_CURSOR:   return "cross";
+    case HAND_CURSOR:    return "hand";
+    case MOVE_CURSOR:    return "move";
+    case IBEAM_CURSOR:   return "ibeam";
+    case WAIT_CURSOR:    return "wait";
+    default:             return "other";
+    }
+}
+
 static void agwApplyCursor(MC_CURSOR cursor)
 {
     LPCSTR name = IDC_ARROW;
@@ -1055,6 +1068,9 @@ static void agwApplyCursor(MC_CURSOR cursor)
 
 static void agwOnCursor(MC_CURSOR cursor)
 {
+    if (getenv("AGB_CURSOR_DEBUG"))
+        fprintf(stderr, "[cursor] engine req=%s item=%d setcursorthread=%lu\n",
+                agwCursorName(cursor), (int)cursor, (unsigned long)GetCurrentThreadId());
     agwApplyCursor(cursor);
 }
 
@@ -2322,6 +2338,9 @@ static void agwDispatchBackendEvent(AgaveWebView* item, const AgwViewEvent* ev)
         break;
 
     case AGW_VIEW_EVENT_CURSOR:
+        if (getenv("AGB_CURSOR_DEBUG"))
+            fprintf(stderr, "[cursor] engine req=%s item=%d last=%d\n",
+                    agwCursorName((MC_CURSOR)ev->a), (int)ev->a, (int)g_lastCursor);
         if (item)
             item->cursor = (MC_CURSOR)ev->a;
         agwApplyCursor((MC_CURSOR)ev->a);
@@ -3083,6 +3102,10 @@ static LRESULT CALLBACK agwProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         if (LOWORD(lParam) == HTCLIENT) {
             MC_CURSOR cur = (item && item->cursor != POINTER_CURSOR)
                                 ? item->cursor : g_lastCursor;
+
+            if (getenv("AGB_CURSOR_DEBUG"))
+                fprintf(stderr, "[cursor] setcursor hit=client item=%d last=%d -> %s\n",
+                        item ? (int)item->cursor : -1, (int)g_lastCursor, agwCursorName(cur));
             agwApplyCursor(cur);
             return TRUE;
         }

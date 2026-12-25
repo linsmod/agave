@@ -68,6 +68,9 @@ agave_app.exe [appDir]
 - `-webkit-app-region` 空值 → 完整实现并在宿主按 CSS rect 命中拖动区；缺 rect 时保留硬编码回退。
   `AGB_DRAG_DEBUG=1` 打印 `[drag] msg/regions/D*/N*/hit`。
 - flex 自动外边距不生效 → `.title-actions { margin-left:auto }` 正确右对齐。
+- Canvas 渐变 `stroke()` 仍画成黑线 → `GraphicsContextPS::strokePath(path, gradient)`
+  改走 `ps_set_stroke_gradient`（原先 `ps_set_source_gradient` 只设填充 brush）；
+  `run_layout_tests.ps1` 的 `canvas_gradient.html` 断言填充/描边渐变像素。
 - `getBoundingClientRect` 忽略自身 transform → `.search { transform: translateX(-50%) }` 命中/几何居中。
 - flex 项内 `textContent` 更新后残留旧字形（“0 个进程”盖住新值）→ 根因是 flex 布局收尾的
   `repaintAfterLayoutIfNeeded` 只按旧/新 bounds 差量重绘边缘；内容原地替换需整块重绘。
@@ -84,6 +87,19 @@ agave_app.exe [appDir]
 | U4 | 性能/内存回归 | 已验证 JIT 无冻结与 40 进程刷新；长期运行 RSS 与刷新 CPU 需在 U2 后复测 | 同环境同口径记录在 memory-baseline |
 | U5 | 文档收尾 | 本文件与 `dev-debugging.md` 的 app UI 调试开关已登记；组件/设置页占位不算缺口 | 收尾提交前复核 |
 
+### 回归探针发现的剩余 WebCore 缺口（未修）
+
+补 2026-12-24/25 回归时确认、按现状未纳入绿线的差异：
+
+- flex 自动外边距只对“内容撑宽”的项正确；若项显式 `width`/`flex-basis` 且有
+  `margin-left:auto`，auto margin 计算偏大（可能溢出或异常收缩）。回归页用与
+  `.title-actions` 一致的内部固定宽度子元素撑宽。
+- grid item 的 `margin` 被忽略（`gap`/fr/repeat/auto-fill/对齐均正常）。
+- HTMLParser 对 SVG 外来内容里的自闭合 `<path/>`/`<rect/>` 不会立即 pop，后续兄弟
+  节点会被错误嵌套。
+- `element.matches(':focus-within')` 返回 false，但 computed style 正确命中
+  `:focus-within`（交互回归只断言 computed style）。
+
 ## 5. 验收与调试入口
 
 - 构建：`pwsh -File tools/build_project.ps1`（Debug）或 `-BuildType Release`（Release）；
@@ -97,7 +113,8 @@ agave_app.exe [appDir]
   启动时缺少上述任一必需资源会显式报错退出，不会继续运行。托盘 qcmd 已注册 `agave` 项目下的
   编译 Debug / 编译 Release / 打包 dist / 拷贝 dist 到 Argus 四个独立命令。
 - 页面截图：`pwsh -File tools/screenshot.ps1 -Url file:///... -Out build-zig-native\xxx.png -Wait 1200`。
-- 调试开关：`AGB_DRAG_DEBUG=1`（拖动区）、`AGB_FLEXDBG=1`（flex 布局摘要）、
+- 调试开关：`AGB_DRAG_DEBUG=1`（拖动区）、`AGB_CURSOR_DEBUG=1`（`--move` 悬停时
+  engine 请求 / `WM_SETCURSOR` 应用的光标名）、`AGB_FLEXDBG=1`（flex 布局摘要）、
   `AGB_RECTS_LOG=1` / `AGB_DIRTY_LOG=1` / `AGB_REPAINT_LOG=1`（逐次脏矩形/面积汇总/重绘矩形，含 whichEl 与 `__LINE__`）、
   内存开关见 [dev-debugging.md](dev-debugging.md) 与 [arch-memory-baseline.md](arch-memory-baseline.md)。
 - 调试插桩按约定保留，除非用户明确要求移除。

@@ -881,7 +881,9 @@ void GraphicsContext::strokePath(const Path& path, const CanvasGradient* gradien
         return;
     }
     ps_set_path(m_data->context, path.platformPath());
-    ps_set_source_gradient(m_data->context, gradient->getGradient());
+    /* Strokes use the pen, not the fill brush: ps_set_source_gradient only
+     * sets state->brush, so the stroke kept the last solid pen colour. */
+    ps_set_stroke_gradient(m_data->context, gradient->getGradient());
     ps_stroke(m_data->context);
 }
 

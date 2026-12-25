@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>inline SVG inside transformed CSS layers (c7f73bb)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  .stage { position: relative; width: 400px; height: 80px; }
+  .outer { position: absolute; left: 30px; top: 0; width: 340px; height: 80px; }
+  .inner { position: absolute; left: 50%; top: 20px; width: 80px; height: 40px;
+           transform: translateX(-50%); }
+  .inner svg { display: block; width: 40px; height: 20px; }
+</style>
+</head>
+<body>
+<!-- .inner sits at 30 + (340-80)/2 = 160 before JS, then .outer gets
+     translate(10px,0) so the SVG root (its own RenderLayer) must paint at
+     170..210, y=20..40. Without ancestor-transform composition it stayed at
+     the left:50% origin (200..240) and left stale ink at 160..200. -->
+<div class="stage">
+  <div class="outer" id="outer">
+    <div class="inner" id="inner">
+      <svg width="40" height="20" viewBox="0 0 20 10"><rect x="0" y="0" width="20" height="10" fill="#ff0000"></rect></svg>
+    </div>
+  </div>
+</div>
+<div style="height:900px"></div>
+<script>
+  setTimeout(function () {
+    document.getElementById('outer').style.transform = 'translate(10px,0)';
+  }, 250);
+</script>
+</body>
+</html>

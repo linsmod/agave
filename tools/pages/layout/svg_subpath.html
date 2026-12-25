@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SVG path with multiple M subpaths (d9bb86a)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  svg { display: block; }
+</style>
+</head>
+<body>
+<!-- Two separate subpaths (an X). Merging them turns the move_to into a
+     line_to and draws a spurious horizontal stroke at y=40 between them. -->
+<svg width="80" height="60" viewBox="0 0 80 60">
+  <path d="M10 10 L40 40 M10 40 L40 10" fill="none" stroke="#ff0000" stroke-width="4"></path>
+</svg>
+<div style="height:900px"></div>
+</body>
+</html>

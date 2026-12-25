@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>realm navigation B</title>
+</head>
+<body>
+<script>
+  (function () {
+    var i = window.__agbInfo();
+    console.log('[b-info] realm=' + i.realm + ' engine=' + i.engine +
+                ' gen=' + i.realmGeneration + ' docgen=' + i.documentGeneration);
+    window.dispatchEvent(new Event('agb-old-listener'));
+    setTimeout(function () {
+      window.dispatchEvent(new Event('agb-old-listener'));
+    }, 250);
+  }());
+</script>
+</body>
+</html>

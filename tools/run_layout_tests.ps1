@@ -31,6 +31,13 @@
                   parser advances, and document.body is null (not undefined)
                   until <body> exists - the branch bilibili's log-reporter
                   takes when it decides whether to wait for DOMContentLoaded.
+    * regress  - 2026-12-24/25 WebCore fixes: flex/grid/inset geometry pages
+                  (auto-collected from tools/pages/layout), classList.toggle
+                  force + inline SVG + textContent/innerHTML reuse eval,
+                  transform hit-test + :focus-within report, hover cursor
+                  styles via real WM_MOUSEMOVE, SVG subpath/layer-transform
+                  and canvas gradient pixels, partial-repaint pixels and
+                  AGB_DIRTY_LOG clip accounting for a small DOM update.
 
   Everything runs in parallel: geometry (its own bounded probe pool + one
   Chrome) starts first, then all pixel/JS probes are launched together, each
@@ -204,6 +211,47 @@ try {
     $url = & $pageUrl 'tools/pages/cap_lifecycle.html'
     Start-EvalCase 'lifecycle' $url (Join-Path $root 'tools/pages/check_lifecycle.js') 500 200
 
+    # ---- 2026-12-24/25 WebCore regression probes --------------------------
+    $url = & $pageUrl 'tools/pages/webcore_regress.html'
+    Start-EvalCase 'webcore_regress' $url (Join-Path $root 'tools/pages/check_webcore_regress.js') 600 200
+
+    $url = & $pageUrl 'tools/pages/layout/svg_subpath.html'
+    Start-ShotCase 'svg_subpath' $url 700 100 @() 'svg_subpath.png'
+
+    $url = & $pageUrl 'tools/pages/layout/svg_layer_transform.html'
+    Start-ShotCase 'svg_layer_transform' $url 1000 150 @() 'svg_layer_transform.png'
+
+    $url = & $pageUrl 'tools/pages/layout/canvas_gradient.html'
+    Start-ShotCase 'canvas_gradient' $url 700 150 @() 'canvas_gradient.png'
+
+    $url = & $pageUrl 'tools/pages/layout/repaint_dirty.html'
+    Start-ShotCase 'repaint_dirty' $url 1000 200 @() 'repaint_dirty.png'
+
+    $url = & $pageUrl 'tools/pages/layout/flex_repaint.html'
+    Start-ShotCase 'flex_repaint' $url 1000 200 @() 'flex_repaint.png'
+
+    # Real clicks on the transformed box + the focus-within input; the eval
+    # file reports elementFromPoint, click targets and computed colors.
+    $url = & $pageUrl 'tools/pages/interaction_regress.html'
+    $interactionJs = Join-Path $root 'tools/pages/check_interaction.js'
+    $jobs['interaction'] = Start-TestProbe -Run $run -Name 'interaction' `
+        -RawArgs @('--probe', $url, '--click', '150,15', '--click', '60,120',
+                   '--eval-file', $interactionJs, '--wait', '700', '--settle', '300',
+                   '--timeout', "$probeTimeout")
+
+    # Hover cursor styles: --move posts real WM_MOUSEMOVE messages at each
+    # point (text over #search, hand over #hand, default over the body).
+    $jobs['cursor_styles'] = Start-TestProbe -Run $run -Name 'cursor_styles' `
+        -RawArgs @('--probe', $url, '--wait', '900', '--settle', '300',
+                   '--timeout', "$probeTimeout",
+                   '--move', '150,15', '--move', '30,60', '--move', '400,300') `
+        -Env @{ AGB_CURSOR_DEBUG = '1' }
+
+    # Dirty clip accounting for the partial-repaint page (no wall-clock bound).
+    $url = & $pageUrl 'tools/pages/layout/repaint_dirty.html'
+    $jobs['dirty_log'] = Start-TestProbe -Run $run -Name 'dirty_log' -Url $url `
+        -Wait 1200 -Settle 200 -Timeout $probeTimeout -Env @{ AGB_DIRTY_LOG = '1' }
+
     # ---- collect (each wait blocks on a probe that is already running) -----
     $res = @{}
     foreach ($name in @($jobs.Keys)) {
@@ -295,6 +343,38 @@ try {
 
     Pixel-Check 'fieldset legend' $shots['fieldset_legend'] @(
         '500,28,000000', '500,29,000000', '500,40,ffffff', '500,10,ffffff')
+
+    # 7aa887a/7aa887a-adjacent fixes: SVG subpaths appended to one path and
+    # nested transform layers must keep every segment after a partial repaint.
+    Pixel-Check 'svg subpath append' $shots['svg_subpath'] @(
+        '16,16,ff0000', '34,34,ff0000', '16,34,ff0000', '34,16,ff0000', '25,25,ff0000',
+        '25,40,ffffff', '25,48,ffffff', '5,25,ffffff')
+
+    Pixel-Check 'svg layer transform' $shots['svg_layer_transform'] @(
+        '172,22,ff0000', '180,30,ff0000', '205,30,ff0000',
+        '162,30,ffffff', '215,30,ffffff', '225,30,ffffff', '130,30,ffffff')
+
+    # 7d440ee: gradient fillStyle/strokeStyle on canvas (fillRect, radial,
+    # path fill, gradient stroke, explicit stop offsets).
+    Pixel-Check 'canvas gradient' $shots['canvas_gradient'] @(
+        '5,10,f1000d', '50,20,7f007f', '95,20,0c00f2',
+        '165,20,00fa04', '180,20,007c82', '132,5,0001fd',
+        '50,75,7f007f', '95,75,0c00f2',
+        '127,70,e70017', '160,70,7f007f', '190,70,1f00df', '160,62,ffffff', '160,78,ffffff',
+        '5,110,ba4400', '20,110,00fd01', '50,110,009e60', '95,110,0010ee')
+
+    # b6abc4e / 60c704e: overlap + overflow clip + transform partial repaint.
+    Pixel-Check 'partial repaint' $shots['repaint_dirty'] @(
+        '75,75,ff0000', '125,100,00ff00', '125,130,00ff00',
+        '75,125,ffffff', '260,40,ffffff', '30,130,ffffff', '240,130,ffffff',
+        '175,60,eeeeee', '160,40,eeeeee', '200,60,0000ff',
+        '83,130,ff00ff', '100,130,ff00ff')
+
+    # 16f274d / b6abc4e: a flex item shrinking after first paint clears its
+    # old red band instead of leaving stale pixels.
+    Pixel-Check 'flex shrink repaint' $shots['flex_repaint'] @(
+        '10,10,ff0000', '38,10,ff0000',
+        '50,10,ffffff', '100,10,ffffff', '150,10,ffffff', '250,10,ffffff')
 
     # The menu's paint and the two property routes depend on the engine having
     # laid the popup out before the next input; a loaded machine can miss that
@@ -439,6 +519,69 @@ try {
         'dcl:ready=interactive', 'dcl:body=BODY',
         'load:ready=complete', 'load:body=BODY',
         'appended=yes') 'branch=WRONG'
+
+    # 60c704e + b6abc4e: classList.toggle(force), inline SVG parsing, and
+    # textContent/innerHTML node reuse for per-tick updates.
+    Needles 'webcore regressions' $res['webcore_regress'] @(
+        'toggle=true,1,false,0,true,1,false,0,true,1,false,0,true,1,false,0,true,1,false,0',
+        'toggle-types=boolean,boolean', 'toggle-class=a b x',
+        'svg-ns=true', 'svg-viewBox=0 0 40 20', 'svg-par=xMidYMid meet',
+        'svg-children=3', 'svg-child-ns=true', 'grp-parent=true', 'grp-ns=true',
+        'grp-children=2:p1,r1', 'svg-nesting=true', 'svg-path-d=M0 0H10V10H0Z',
+        'svg-c1-ns=true', 'svg-grad=userSpaceOnUse,true,true',
+        'after=true,true,true', 'body-svg-children=1:1',
+        'tc-change=true,1,updated', 'tc-same=true,1,updated',
+        'tc-empty=0,[]', 'tc-fresh=1,fresh',
+        'ih-skip=true,2,<span>alpha</span><b>beta</b>', 'ih-change=true,2,gamma')
+
+    # 7aa887a: real clicks + focus-within computed-style checks.
+    Needles 'interaction regressions' $res['interaction'] @(
+        'search-rect=140,0,120x28', 'hit-left=true', 'hit-right=true', 'hit-out=true',
+        'clicks=search:150,15|inner:60,120', 'active=inner',
+        'fw-border=rgb(200, 30, 40)', 'fw-bg=rgb(241, 242, 243)',
+        'fw-inner=rgb(230, 240, 250)', 'fw-other=rgb(0, 0, 0)',
+        'blur-active=[]', 'blur-border=rgb(10, 20, 30)', 'blur-bg=rgb(250, 250, 250)',
+        'blur-inner=rgba(0, 0, 0, 0)', 'blur-other=rgb(0, 0, 0)',
+        'refocus-border=rgb(200, 30, 40)', 'refocus-bg=rgb(241, 242, 243)')
+
+    # 7aa887a: hover cursor styles through real WM_MOUSEMOVE + WM_SETCURSOR.
+    $cur = $res['cursor_styles']
+    $curText = if ($cur) { [string]$cur.Text } else { '' }
+    $scMatches = [regex]::Matches($curText, '\[cursor\] setcursor [^\r\n]*')
+    $lastSc = if ($scMatches.Count -gt 0) { $scMatches[$scMatches.Count - 1].Value.Trim() } else { '' }
+    $curOk = $cur -and (-not $cur.TimedOut) -and
+             ($curText -match '\[cursor\] engine req=ibeam\b') -and
+             ($curText -match '\[cursor\] setcursor[^\r\n]* -> ibeam') -and
+             ($curText -match '\[cursor\] engine req=hand\b') -and
+             ($curText -match '\[cursor\] setcursor[^\r\n]* -> hand') -and
+             ($curText -match '\[cursor\] engine req=pointer\b') -and
+             ($lastSc -match '-> pointer$')
+    $curDetail = if ($curOk) { '' } else { ($curText -split "`r?`n" | Where-Object { $_ -match '\[cursor\]' }) -join "`n" }
+    Check 'hover cursor styles' ([bool]$curOk) $curDetail
+
+    # b6abc4e: a small DOM change must only dirty/repaint local clips, not the
+    # full 1100x800 viewport (last [dirty] line; no wall-clock assertion).
+    $dl = $res['dirty_log']
+    $dlText = if ($dl) { [string]$dl.Text } else { '' }
+    $dirtyLines = @($dlText -split "`r?`n" | Where-Object { $_ -match '\[dirty\]' })
+    $lastDirty = if ($dirtyLines.Count -gt 0) { $dirtyLines[-1] } else { '' }
+    $dm = [regex]::Match($lastDirty, 'union=(\d+)x(\d+)@(-?\d+),(-?\d+).*?clips=(\d+) clipsum=(\d+)')
+    $dirtyOk = $false
+    $dirtyDetail = ''
+    if ($dl -and (-not $dl.TimedOut) -and $dm.Success) {
+        $uw = [int]$dm.Groups[1].Value
+        $uh = [int]$dm.Groups[2].Value
+        $clips = [int]$dm.Groups[5].Value
+        $clipsum = [int]$dm.Groups[6].Value
+        $unionArea = $uw * $uh
+        $viewArea = 1100 * 800
+        $dirtyOk = ($unionArea -gt 0) -and ($unionArea -le [int]($viewArea * 0.25)) -and
+                   ($clips -ge 1) -and ($clipsum -gt 0) -and ($clipsum -le 2 * $unionArea)
+        $dirtyDetail = "$lastDirty  (union $unionArea px of view $viewArea, clips $clips, clipsum $clipsum)"
+    } else {
+        $dirtyDetail = 'no parsable [dirty] line: ' + (($dlText -split "`r?`n" | Select-Object -Last 4) -join ' | ')
+    }
+    Check 'dirty clip accounting' $dirtyOk $dirtyDetail
 
     # ---- geometry result --------------------------------------------------
     $geom.WaitForExit()

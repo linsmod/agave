@@ -4503,6 +4503,13 @@ static int  g_probeClickIndex;    /* next --click to deliver                   *
 static int  g_probeDragList[PROBE_MAX_CLICKS][4];
 static int  g_probeDragCount;
 static int  g_probeDragIndex;
+/* --move x,y: hover only (no button). Each point is a real WM_MOUSEMOVE,
+ * followed on the next tick by the WM_SETCURSOR(HTCLIENT) Windows sends after
+ * a mouse move, so cursor persistence across WM_SETCURSOR is observable. */
+static int  g_probeMoveList[PROBE_MAX_CLICKS][2];
+static int  g_probeMoveCount;
+static int  g_probeMoveIndex;
+static int  g_probeMoveCursorPending;
 /* --shift-click x,y: one click with Shift held (extend the selection from the
  * caret). Delivered with SendMessage so the probe modifier can be set and
  * cleared around the single event, unlike --mod which holds for a whole run. */
@@ -5729,6 +5736,39 @@ static int probeRun(const char* url)
                     continue;
                 }
 
+                /* --move x,y: hover before --click/--eval. Posts WM_MOUSEMOVE
+                 * to the control window (same path as a real pointer move) and,
+                 * one tick later, WM_SETCURSOR(HTCLIENT) like Windows does
+                 * after the move; DefWindowProc used to reset the class arrow
+                 * cursor there, so the engine's stored cursor must win. */
+                if (g_probeMoveCursorPending) {
+                    HWND target = (HWND)agave_webview_hwnd(g_probeView);
+
+                    g_probeMoveCursorPending = 0;
+                    if (target) {
+                        agbLog(AGB_LOG_PROBE, "setcursor HTCLIENT");
+                        PostMessageA(target, WM_SETCURSOR, (WPARAM)target,
+                                     MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+                    }
+                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL,
+                             g_probeMoveIndex < g_probeMoveCount ? 150 : 300, NULL);
+                    continue;
+                }
+                if (g_probeMoveIndex < g_probeMoveCount) {
+                    HWND target = (HWND)agave_webview_hwnd(g_probeView);
+                    int mx = g_probeMoveList[g_probeMoveIndex][0];
+                    int my = g_probeMoveList[g_probeMoveIndex][1];
+
+                    ++g_probeMoveIndex;
+                    if (target) {
+                        agbLog(AGB_LOG_PROBE, "move %d,%d", mx, my);
+                        PostMessageA(target, WM_MOUSEMOVE, 0, MAKELPARAM(mx, my));
+                        g_probeMoveCursorPending = 1;
+                    }
+                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 200, NULL);
+                    continue;
+                }
+
                 /* --click x,y: one real click per tick before --keys/--eval.
                  * Posted to the control window so it takes the same WndProc ->
                  * engine command path as a user's click (that is what opens a
@@ -6252,7 +6292,9 @@ static void probeUsage(void)
             "  --click <x,y>  click at a CSS pixel of the viewport before --eval,\n"
             "            through the real WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP\n"
             "            path (what opens a <select> menu, focuses a field, ...)\n"
-            "  --drag <x1,y1,x2,y2>  press, move, release before --eval, through\n"
+            "  --move <x,y>  hover at a CSS pixel before --click/--eval (real\n"
+                 "                WM_MOUSEMOVE, then WM_SETCURSOR HTCLIENT); repeatable\n"
+                 "  --drag <x1,y1,x2,y2>  press, move, release before --eval, through\n"
             "            the same real mouse path (text selection, drag gestures)\n"
             "  --shift-click <x,y>  one click with Shift held (extend the selection)\n"
             "  --pre-eval <js>  short snippet run once before --keys (focus a\n"
@@ -7922,6 +7964,19 @@ static void parseShellArgv(void)
                 ++g_probeShiftCount;
             } else {
                 fprintf(stderr, "[shell] --shift-click wants x,y (e.g. 200,60), got %s\n", argv[i]);
+                g_argError = 1;
+                return;
+            }
+        } else if (!strcmp(argv[i], "--move") && i + 1 < argc) {
+            int mx = 0, my = 0;
+
+            if (sscanf(argv[++i], "%d,%d", &mx, &my) == 2 && mx >= 0 && my >= 0
+                    && g_probeMoveCount < PROBE_MAX_CLICKS) {
+                g_probeMoveList[g_probeMoveCount][0] = mx;
+                g_probeMoveList[g_probeMoveCount][1] = my;
+                ++g_probeMoveCount;
+            } else {
+                fprintf(stderr, "[shell] --move wants x,y (e.g. 150,20), got %s\n", argv[i]);
                 g_argError = 1;
                 return;
             }

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Canvas 2D gradient fill/stroke regressions (7d440ee)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="cv" width="240" height="130"></canvas>
+<script>
+(function () {
+  var ctx = document.getElementById('cv').getContext('2d');
+
+  /* linear gradient, fillRect */
+  var lg1 = ctx.createLinearGradient(0, 0, 100, 0);
+  lg1.addColorStop(0, '#ff0000');
+  lg1.addColorStop(1, '#0000ff');
+  ctx.fillStyle = lg1;
+  ctx.fillRect(0, 0, 100, 40);
+
+  /* radial gradient, fillRect */
+  var rg = ctx.createRadialGradient(165, 20, 0, 165, 20, 30);
+  rg.addColorStop(0, '#00ff00');
+  rg.addColorStop(1, '#0000ff');
+  ctx.fillStyle = rg;
+  ctx.fillRect(130, 0, 70, 40);
+
+  /* fill() of a path with a gradient fillStyle */
+  ctx.fillStyle = lg1;
+  ctx.beginPath();
+  ctx.rect(0, 60, 100, 30);
+  ctx.fill();
+
+  /* stroke() of a path with a gradient strokeStyle */
+  var lg2 = ctx.createLinearGradient(120, 0, 200, 0);
+  lg2.addColorStop(0, '#ff0000');
+  lg2.addColorStop(1, '#0000ff');
+  ctx.strokeStyle = lg2;
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(125, 70);
+  ctx.lineTo(195, 70);
+  ctx.stroke();
+
+  /* explicit color stop offsets (0, 0.2, 1) */
+  var lg3 = ctx.createLinearGradient(0, 0, 100, 0);
+  lg3.addColorStop(0, '#ff0000');
+  lg3.addColorStop(0.2, '#00ff00');
+  lg3.addColorStop(1, '#0000ff');
+  ctx.fillStyle = lg3;
+  ctx.fillRect(0, 100, 100, 20);
+}());
+</script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<!-- Canvas 2D tile16 field-mask edge cases (docs/ref-canvas-field.md).
+     ?mode=odd      canvas 650x430 (not a multiple of 16), full masked fill
+     ?mode=clip     masked full fill under a clip rect(50,50,300,300)
+     ?mode=subrect  masked fillRect(30,20,600,410): pattern stays canvas-anchored
+     ?mode=overlay  masked full fill followed by a small solid overlay in-frame
+     ?mode=alpha    masked full fill at globalAlpha=0.5 (blends only field pixels)
+     The #N hash is the number of masked frames to run before stopping. -->
+<head>
+<meta charset="utf-8">
+<title>canvas field tile16 edges</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  #cnv { position: absolute; left: 0; top: 0; width: 650px; height: 430px; }
+</style>
+</head>
+<body>
+<canvas id="cnv" width="650" height="430"></canvas>
+<script>
+  (function () {
+    var m = /[?&]mode=([a-z]+)/.exec(location.search);
+    var mode = m ? m[1] : 'odd';
+    var steps = parseInt((location.hash || '#1').slice(1), 10);
+    if (!(steps >= 1)) steps = 1;
+    var canvas = document.getElementById('cnv');
+    var ctx = canvas.getContext('2d');
+    var frame = 0;
+
+    function draw() {
+      if (frame === 0) {
+        ctx.fillStyle = '#ff0000';
+        ctx.fillRect(0, 0, 650, 430);
+      } else if (frame <= steps) {
+        if (mode === 'clip') {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(50, 50, 300, 300);
+          ctx.clip();
+          ctx.fillStyle = '#0000ff';
+          ctx.fillRect(0, 0, 650, 430);
+          ctx.restore();
+        } else if (mode === 'subrect') {
+          ctx.fillStyle = '#0000ff';
+          ctx.fillRect(30, 20, 600, 410);
+        } else if (mode === 'overlay') {
+          ctx.fillStyle = '#0000ff';
+          ctx.fillRect(0, 0, 650, 430);
+          ctx.fillStyle = '#00ff00';
+          ctx.fillRect(0, 0, 32, 32);
+        } else if (mode === 'alpha') {
+          ctx.globalAlpha = 0.5;
+          ctx.fillStyle = '#0000ff';
+          ctx.fillRect(0, 0, 650, 430);
+          ctx.globalAlpha = 1;
+        } else {
+          ctx.fillStyle = '#0000ff';
+          ctx.fillRect(0, 0, 650, 430);
+        }
+      } else {
+        return;
+      }
+      frame++;
+      requestAnimationFrame(draw);
+    }
+    requestAnimationFrame(draw);
+  }());
+</script>
+</body>
+</html>

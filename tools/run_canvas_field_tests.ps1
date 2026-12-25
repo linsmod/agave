@@ -13,6 +13,13 @@
 #   N=4: all 16 cells are blue (one complete cycle)
 #   off: without the env var the first blue fillRect is immediate (all blue)
 #
+# canvas_field_edges.html adds tile16 edge cases under the same env:
+#   ?mode=odd      non-multiple-of-16 canvas (650x430), pattern clamped
+#   ?mode=clip     masked fill under a clip rect
+#   ?mode=subrect  masked fillRect with a non-zero origin (canvas-anchored)
+#   ?mode=overlay  small solid fillRect drawn in the same frame after the mask
+#   ?mode=alpha    masked fill with globalAlpha=0.5
+#
 # Usage:
 #   pwsh -File tools/run_canvas_field_tests.ps1
 #   pwsh -File tools/run_canvas_field_tests.ps1 -BuildDir build-zig-native
@@ -42,9 +49,9 @@ $baseUrl = "file:///$($page -replace '\\','/')"
 $timeout = 30000
 
 function StartShot {
-    param([string]$Name, [int]$Frames, [hashtable]$Env)
+    param([string]$Name, [int]$Frames, [hashtable]$Env, [string]$Query = '')
 
-    $url = "$baseUrl#$Frames"
+    $url = "$baseUrl$Query#$Frames"
     $shot = Join-Path $shotDir "$Name.png"
     $job = Start-TestProbe -Run $run -Name $Name -Url $url -Wait 1200 -Settle 120 -Timeout $timeout `
         -Env $Env `
@@ -82,6 +89,15 @@ $c2 = StartShot -Name 'tile16_f2' -Frames 2 -Env $fieldEnv
 $c4 = StartShot -Name 'tile16_f4' -Frames 4 -Env $fieldEnv
 $off = StartShot -Name 'field_off' -Frames 1 -Env @{}
 
+$edgesPage = Join-Path $root 'tools/pages/canvas_field/canvas_field_edges.html'
+if (-not (Test-Path $edgesPage)) { throw "page not found: $edgesPage" }
+$baseUrl = "file:///$($edgesPage -replace '\\','/')"
+$edgeOdd = StartShot -Name 'edge_odd' -Frames 1 -Env $fieldEnv -Query '?mode=odd'
+$edgeClip = StartShot -Name 'edge_clip' -Frames 1 -Env $fieldEnv -Query '?mode=clip'
+$edgeSubrect = StartShot -Name 'edge_subrect' -Frames 1 -Env $fieldEnv -Query '?mode=subrect'
+$edgeOverlay = StartShot -Name 'edge_overlay' -Frames 1 -Env $fieldEnv -Query '?mode=overlay'
+$edgeAlpha = StartShot -Name 'edge_alpha' -Frames 1 -Env $fieldEnv -Query '?mode=alpha'
+
 # Cell positions in the unrotated (even parity) tile at (0,0):
 #   0 rank0 (2,2), 5 rank1 (5,5), 9 rank2 (5,9), C rank3 (1,13),
 #   F rank4 (13,13), 3 rank7 (13,1).
@@ -101,6 +117,32 @@ VerifyShot $c4 @(
 )
 VerifyShot $off @(
     '13,13,0000ff', '100,100,0000ff'
+)
+
+# Edge cases on 650x430 (not a multiple of 16):
+#   odd     - last partial row/column still receives the field mask;
+#   clip    - outside the clip stays red, inside follows the field;
+#   subrect - fillRect(30,20,600,410) keeps the canvas-anchored tile pattern;
+#   overlay - a same-frame solid overlay stays green over field-painted blue;
+#   alpha   - globalAlpha=0.5 blends blue over red only on field pixels (80007f).
+VerifyShot $edgeOdd @(
+    '640,417,0000ff', '644,420,0000ff', '644,424,0000ff', '100,100,0000ff',
+    '649,421,ff0000', '645,429,ff0000', '13,13,ff0000'
+)
+VerifyShot $edgeClip @(
+    '51,50,0000ff', '100,105,0000ff',
+    '2,2,ff0000', '17,13,ff0000', '2,33,ff0000', '352,32,ff0000'
+)
+VerifyShot $edgeSubrect @(
+    '48,44,0000ff', '100,100,0000ff', '48,429,0000ff',
+    '100,140,ff0000', '2,2,ff0000', '100,10,ff0000', '644,100,ff0000'
+)
+VerifyShot $edgeOverlay @(
+    '2,2,00ff00', '13,13,00ff00', '31,31,00ff00',
+    '32,2,0000ff', '100,100,0000ff', '13,33,ff0000'
+)
+VerifyShot $edgeAlpha @(
+    '2,2,80007f', '100,100,80007f', '13,13,ff0000', '9,1,ff0000'
 )
 
 Remove-TestRun -Run $run -Failures $failures

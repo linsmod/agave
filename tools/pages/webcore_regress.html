@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>webcore API regressions: classList.toggle(force) + inline SVG parsed from HTML</title>
+</head>
+<body>
+<!-- 60c704e: the HTML parser enters SVG foreign content (namespace, adjusted
+     camelCase attributes, nested children) until </svg>. -->
+<svg id="sv" width="40" height="20" viewbox="0 0 40 20" preserveaspectratio="xMidYMid meet">
+  <defs><lineargradient id="grad" gradientunits="userSpaceOnUse"><stop id="st" offset="0" stop-color="#f00"></stop></lineargradient></defs>
+  <g id="grp"><path id="p1" d="M0 0H10V10H0Z" fill="#000"></path><rect id="r1" x="12" y="2" width="8" height="8" fill="url(#grad)"></rect></g>
+  <circle id="c1" cx="30" cy="10" r="4" fill="#000"></circle>
+</svg>
+<div id="after">after</div>
+<div id="t" class="a b"></div>
+<!-- b6abc4e: single text child kept across textContent updates; identical
+     innerHTML is a no-op that preserves the existing subtree. -->
+<div id="tc">initial</div>
+<div id="tc2"></div>
+<div id="ih"><span>alpha</span><b>beta</b></div>
+</body>
+</html>

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>flex regressions: auto margins, abs-pos alignment, stretch height, flex button</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { font: 12px Arial; }
+  .row { display: flex; width: 400px; background: #eee; }
+  .brand { width: 60px; height: 20px; background: #333; }
+  /* Auto-margin items are sized by their content (like .title-actions). */
+  .auto-item { height: 20px; background: #666; }
+  .auto-item > div { height: 20px; background: #333; }
+  .actions { margin-left: auto; }
+  .actions > div { width: 100px; }
+  .center-auto { margin-left: auto; margin-right: auto; }
+  .center-auto > div { width: 100px; }
+
+  /* 16f274d: absolutely positioned child of a flex container aligns its static Y
+     against align-items (Argus .titlebar .search center / flex-end). */
+  .titlebar { position: relative; display: flex; align-items: center;
+              width: 400px; height: 44px; background: #ddd; }
+  .search { position: absolute; left: 50%; width: 120px; height: 28px;
+            background: #fff; transform: translateX(-50%); }
+  .titlebar-end { position: relative; display: flex; align-items: flex-end;
+                  width: 400px; height: 60px; background: #ddd; }
+  .badge { position: absolute; left: 10px; width: 40px; height: 20px; background: #f00; }
+
+  /* 4ba14f8: auto-height items stretch against the final content height
+     (min-height makes contentHeight larger than the pre-pass tallest). */
+  .stretch-row { display: flex; align-items: stretch; width: 400px;
+                 min-height: 200px; background: #eee; }
+  .stretch-a { width: 100px; background: #333; }
+  .stretch-a > div { height: 40px; }
+  .stretch-b { width: 100px; background: #666; }
+  .stretch-b > div { height: 80px; }
+
+  /* 612f55c: display:flex on <button> makes its child a direct flex item, so
+     justify-content/align-items center it instead of a full-width wrapper. */
+  .icon-btn { display: flex; justify-content: center; align-items: center;
+              width: 120px; height: 32px; margin: 0; padding: 0; border: 0;
+              background: #ccc; }
+  .icon-btn .dot { width: 12px; height: 12px; background: #222; }
+
+  /* 612f55c: an auto-height flex item stretched by its horizontal parent keeps
+     that used height when it is itself a flex container (Argus .tab button). */
+  .tabs { display: flex; align-items: stretch; width: 400px; height: 42px; background: #eee; }
+  .tab { display: flex; flex-direction: column; align-items: center; justify-content: center;
+         width: 80px; margin: 0; padding: 0; border: 0; background: #ccc; }
+  .tab .label { display: block; width: 30px; height: 12px; background: #222; }
+
+  .moved-wrap { position: relative; width: 200px; height: 60px; }
+  .moved { position: absolute; left: 0; top: 0; width: 100px; height: 30px;
+           transform: translate(20px, 10px); background: #999; }
+  .spacer { height: 900px; }
+</style>
+</head>
+<body>
+
+<!-- 16f274d: margin-left:auto absorbs free space (title actions right-align). -->
+<div class="row">
+  <div class="brand" data-case="am1-brand"></div>
+  <div class="auto-item actions" data-case="am1-actions"><div></div></div>
+</div>
+<div class="row">
+  <div class="brand" data-case="am2-brand"></div>
+  <div class="auto-item center-auto" data-case="am2-center"><div></div></div>
+</div>
+
+<!-- c7f73bb: absolute flex child static Y follows align-items; getBoundingClientRect
+     includes its own translateX(-50%). -->
+<div class="titlebar">
+  <div class="brand"></div>
+  <div class="search" data-case="abs-center"></div>
+</div>
+<div class="titlebar-end">
+  <div class="badge" data-case="abs-end"></div>
+</div>
+
+<!-- 4ba14f8: both auto-height children must stretch to the 200px min-height row. -->
+<div class="stretch-row">
+  <div class="stretch-a" data-case="stretch-a"><div></div></div>
+  <div class="stretch-b" data-case="stretch-b"><div></div></div>
+</div>
+
+<!-- 612f55c: button children centered by flex alignment. -->
+<button class="icon-btn" type="button"><span class="dot" data-case="btn-center"></span></button>
+
+<!-- 612f55c: stretched auto-height tab keeps its 42px height for inner centering. -->
+<div class="tabs">
+  <button class="tab" type="button" data-case="tab-btn"><span class="label" data-case="tab-label"></span></button>
+</div>
+
+<!-- 16f274d: own transform is part of getBoundingClientRect. -->
+<div class="moved-wrap">
+  <div class="moved" data-case="transform-rect"></div>
+</div>
+
+<div class="spacer"></div>
+</body>
+</html>

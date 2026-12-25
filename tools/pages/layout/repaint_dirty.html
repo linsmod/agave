@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>partial repaint correctness: overlap, overflow clip, transform (b6abc4e / 60c704e)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  #stage { position: relative; width: 320px; height: 200px; }
+  #red { position: absolute; left: 0; top: 0; width: 100px; height: 100px; background: #ff0000; }
+  #green { position: absolute; left: 50px; top: 50px; width: 100px; height: 100px; background: #00ff00; }
+  #blueclip { position: absolute; left: 150px; top: 0; width: 80px; height: 80px;
+              overflow: hidden; background: #eeeeee; }
+  #blue { position: absolute; left: -20px; top: -20px; width: 120px; height: 120px; background: #0000ff; }
+  #mover { position: absolute; left: 0; top: 120px; width: 40px; height: 30px;
+           background: #ff00ff; transform: translate(20px, 0); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="red"></div>
+  <div id="green"></div>
+  <div id="blueclip"><div id="blue"></div></div>
+  <div id="mover"></div>
+</div>
+<script>
+  /* One batch of partial repaints after the first paint:
+     - green moves right off red: the old 50..100 square must show red again;
+     - blue child slides right inside its overflow:hidden box: old visible
+       blue must be cleared to the clip box's background, and the overflow
+       past the wrapper must never paint;
+     - mover changes a transform: old visual position must be cleared. */
+  setTimeout(function () {
+    document.getElementById('green').style.left = '100px';
+    document.getElementById('blue').style.left = '40px';
+    document.getElementById('mover').style.transform = 'translate(80px, 0)';
+  }, 250);
+</script>
+</body>
+</html>

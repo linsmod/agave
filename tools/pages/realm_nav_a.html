@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>realm navigation A</title>
+</head>
+<body>
+<script>
+  /* Pages A -> B navigation regression for realm teardown/reuse.
+     A records its realm identity, registers a window listener and a repeating
+     timer; B dispatches the old event name and waits, so a leaked listener or
+     timer from A would print its marker after B has started. */
+  (function () {
+    var i = window.__agbInfo();
+    console.log('[a-info] realm=' + i.realm + ' engine=' + i.engine +
+                ' gen=' + i.realmGeneration + ' docgen=' + i.documentGeneration);
+    window.addEventListener('agb-old-listener', function () {
+      console.log('[a-listener] fired');
+    });
+    setInterval(function () {
+      console.log('[a-tick]');
+    }, 80);
+  }());
+</script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS inset shorthand regressions</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  .wrap { position: relative; width: 200px; height: 100px; background: #eee; margin-top: 4px; }
+  .wrap > div { position: absolute; background: #333; }
+  .boxed { position: relative; width: 180px; height: 80px; margin-top: 4px;
+           border: 5px solid #000; padding: 10px; background: #eee; }
+  .boxed > div { position: absolute; background: #333; }
+  .spacer { height: 900px; }
+</style>
+</head>
+<body>
+
+<!-- inset: top right bottom left -->
+<div class="wrap"><div data-case="i4" style="inset: 10px 20px 30px 40px;"></div></div>
+
+<!-- inset: vertical horizontal -->
+<div class="wrap"><div data-case="i2" style="inset: 12px 8px;"></div></div>
+
+<!-- inset: 1 value -->
+<div class="wrap"><div data-case="i1" style="inset: 10px;"></div></div>
+
+<!-- auto right/bottom with explicit size -->
+<div class="wrap"><div data-case="iauto" style="inset: 10px auto 20px 30px; width: 60px; height: 40px;"></div></div>
+
+<!-- over-constrained: left/top win over right/bottom with explicit size -->
+<div class="wrap"><div data-case="iover" style="inset: 10px; width: 60px; height: 30px;"></div></div>
+
+<!-- longhand left/top override the shorthand -->
+<div class="wrap"><div data-case="ioverride" style="inset: 10px 20px 30px 40px; left: 50px; top: 15px;"></div></div>
+
+<!-- inset:0 resolves the containing block (padding box inside the border) -->
+<div class="boxed"><div data-case="i0" style="inset: 0;"></div></div>
+
+<!-- percentage insets against the containing block -->
+<div class="wrap"><div data-case="ipct" style="inset: 10%;"></div></div>
+
+<!-- position: fixed against the viewport -->
+<div data-case="ifixed" style="position: fixed; inset: 10px 20px 30px 40px;"></div>
+
+<div class="spacer"></div>
+</body>
+</html>

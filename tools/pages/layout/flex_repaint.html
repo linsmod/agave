@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>flex item shrink repaint (16f274d / b6abc4e)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  #row { display: flex; width: 240px; height: 20px; }
+  #item { display: flex; }
+  #fill { width: 160px; height: 20px; background: #ff0000; }
+</style>
+</head>
+<body>
+<!-- The flex item's content shrinks 160px -> 40px after the first paint; the
+     old 40..160 band must be cleared instead of keeping stale red. -->
+<div id="row"><div id="item"><div id="fill"></div></div></div>
+<script>
+  setTimeout(function () {
+    document.getElementById('fill').style.width = '40px';
+  }, 250);
+</script>
+</body>
+</html>

@@ -10,6 +10,10 @@
 #      leaks into the parent, `top.Array !== Array`), while parent globals stay
 #      reachable from the child (parent.foo / parent.fn()) and the parent can
 #      still reach into f.contentWindow.
+#   3. tools/pages/realm_nav_a.html -> realm_nav_b.html (navigation):
+#      e2c09a3/735c7c0/6326899 realm reuse and teardown: A's realm and timers
+#      stop before B's script runs, B reuses the same engine context, realm and
+#      document generations increase monotonically, and no A listener fires in B.
 #
 # The default (flag off) path is checked too: it is the shipping behaviour until
 # S2/S3 of the design land, and it must keep working.
@@ -154,6 +158,18 @@ probeExit('api=' + (cw ? typeof cw.__agbHttpRequestEx : 'n/a') +
         -EvalFile $fetchJs -Wait 1200 -Settle 500 -Timeout 60000
 }
 
+# 6. Navigation realm teardown + engine-context reuse (realm_nav_a -> _b).
+$navPageA = Join-Path $root 'tools/pages/realm_nav_a.html'
+$navPageB = Join-Path $root 'tools/pages/realm_nav_b.html'
+if ((Test-Path $navPageA) -and (Test-Path $navPageB)) {
+    $navUrlA = 'file:///' + ($navPageA -replace '\\', '/')
+    $navUrlB = 'file:///' + ($navPageB -replace '\\', '/')
+    $jobs.navReuse = Start-TestProbe -Run $run -Name 'nav-reuse' -Url $navUrlA `
+        -Wait 1800 -Settle 300 -Timeout 60000 `
+        -Extra @('--nav-after', '700', '--nav-url', $navUrlB) `
+        -Env @{ AGB_EVT_DEBUG = '1'; AGB_ENGINE_TRACE = '1' }
+}
+
 $res = @{}
 foreach ($name in @($jobs.Keys)) { $res[$name] = Complete-TestProbe -Job $jobs[$name] }
 $pinProc.WaitForExit()
@@ -288,6 +304,87 @@ if ($res.ContainsKey('fetch')) {
         Write-Host ("FAIL  frame realm has the host API (exit {0})" -f $r.Code)
     } else {
         Write-Host "PASS  frame realm has the host API (fetch reachable)"
+    }
+}
+
+# ---- navigation: old realm torn down, engine context reused ----------------
+if ($res.ContainsKey('navReuse')) {
+    $r = $res.navReuse
+    $t = [string]$r.Text
+    $lines = @($t -split "`r?`n")
+    $ma = [regex]::Match($t, '\[a-info\] realm=(\d+) engine=(\d+) gen=(\d+) docgen=(\d+)')
+    $mb = [regex]::Match($t, '\[b-info\] realm=(\d+) engine=(\d+) gen=(\d+) docgen=(\d+)')
+
+    function Find-NavLine([string]$Pattern) {
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match $Pattern) { return $i }
+        }
+        return -1
+    }
+
+    $navChecks = @()
+    if ($ma.Success -and $mb.Success) {
+        $aRealm = $ma.Groups[1].Value
+        $aEngine = $ma.Groups[2].Value
+        $aGen = $ma.Groups[3].Value
+        $aDocGen = $ma.Groups[4].Value
+        $bRealm = $mb.Groups[1].Value
+        $bEngine = $mb.Groups[2].Value
+        $bGen = $mb.Groups[3].Value
+        $bDocGen = $mb.Groups[4].Value
+        $engHex = '{0:X16}' -f [long]$aEngine
+
+        $startA = Find-NavLine ('\[evt\] realm start gen=' + $aGen + ' engine=' + $engHex)
+        $stopA = Find-NavLine ('\[evt\] realm stop gen=' + $aGen + ' url=.*realm_nav_a\.html')
+        $stoppedA = Find-NavLine ('\[evt\] realm stopped \(generation=' + $aGen + '\)')
+        $startB = Find-NavLine ('\[evt\] realm start gen=' + $bGen + ' engine=' + $engHex)
+        $bInfo = Find-NavLine ('\[con-log\] \[b-info\] realm=' + $bRealm + ' engine=' + $bEngine + ' gen=' + $bGen + ' docgen=' + $bDocGen)
+
+        $reused = $false
+        if ($stopA -ge 0 -and $startB -gt $stopA) {
+            for ($i = $stopA; $i -lt $startB; $i++) {
+                if ($lines[$i] -match ('\[engine\] reuse-ctx ' + $engHex)) { $reused = $true; break }
+            }
+        }
+        $lateTick = $false
+        if ($stopA -ge 0) {
+            for ($i = $stopA + 1; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '\[con-log\] \[a-tick\]') { $lateTick = $true; break }
+            }
+        }
+
+        $navChecks = @(
+            @{ Name = 'A realm started on the shared engine'; Ok = ($startA -ge 0) },
+            @{ Name = 'B runs in a different realm'; Ok = ($aRealm -ne $bRealm) },
+            @{ Name = 'B reuses the same engine context'; Ok = ($aEngine -eq $bEngine) },
+            @{ Name = 'realm generation increases'; Ok = ([int]$bGen -gt [int]$aGen) },
+            @{ Name = 'document generation increases'; Ok = ([int]$bDocGen -gt [int]$aDocGen) },
+            @{ Name = 'A realm stop logged before teardown finishes'; Ok = ($stopA -ge 0 -and $stoppedA -gt $stopA) },
+            @{ Name = 'teardown finishes before B realm starts'; Ok = ($stoppedA -ge 0 -and $startB -gt $stoppedA) },
+            @{ Name = 'B realm starts before B script runs'; Ok = ($startB -ge 0 -and $bInfo -gt $startB) },
+            @{ Name = 'engine context reused between A and B'; Ok = $reused },
+            @{ Name = 'no A listener fires in B'; Ok = ($t -notmatch '\[con-log\] \[a-listener\]') },
+            @{ Name = 'no A interval ticks after A stops'; Ok = (-not $lateTick) }
+        )
+    } else {
+        $navChecks = @(
+            @{ Name = 'A and B realm info logged'; Ok = $false }
+        )
+    }
+
+    if ($r.TimedOut) {
+        $failures++
+        Write-Host "FAIL  realm navigation: probe timed out"
+    }
+    foreach ($c in $navChecks) {
+        if ($c.Ok) { Write-Host ("PASS  realm navigation: {0}" -f $c.Name) }
+        else {
+            $failures++
+            Write-Host ("FAIL  realm navigation: {0}" -f $c.Name)
+            if ($c.Name -eq 'A and B realm info logged') {
+                Write-Host ((($t -split "`r?`n" | Where-Object { $_ -match '\[a-info\]|\[b-info\]|realm (start|stop)|reuse-ctx' }) | Select-Object -Last 8) -join "`n")
+            }
+        }
     }
 }
 
