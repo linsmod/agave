@@ -6073,12 +6073,44 @@ int evaluateModule(const char* src, size_t len, const char* filename, char** out
     return 1;
 }
 
+/* Opens a bootstrap script next to the exe. Organized distributions put the
+ * app-mode assets under <exeDir>\agave\; build trees keep them directly next
+ * to the exe. When <exeDir>\agave exists it is authoritative so stale flat
+ * files cannot mask a broken deployment. */
+static FILE* openBootstrapScriptFile(const char* fileName)
+{
+#ifdef _WIN32
+    char path[AGB_PATH_CHARS];
+    DWORD len = GetModuleFileNameA(NULL, path, (DWORD)sizeof(path));
+
+    if (len > 0 && len < sizeof(path)) {
+        char* slash = strrchr(path, '\\');
+
+        if (slash) {
+            char dir[AGB_PATH_CHARS];
+            char filePath[AGB_PATH_CHARS * 2];
+            DWORD attr;
+
+            *(slash + 1) = 0;
+            snprintf(dir, sizeof(dir), "%sagave", path);
+            attr = GetFileAttributesA(dir);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                snprintf(filePath, sizeof(filePath), "%s\\%s", dir, fileName);
+                return fopen(filePath, "rb");
+            }
+            snprintf(filePath, sizeof(filePath), "%s%s", path, fileName);
+            return fopen(filePath, "rb");
+        }
+    }
+#endif
+    return NULL;
+}
+
 /* Evaluates a bootstrap script that lives next to the binary (or at $envName).
  * prelude.js and polyfills.js both ship that way so they can be edited without
  * relinking the engine. Returns false when the file is missing or fails. */
 static bool evalScriptFile(const char* envName, const char* fileName)
 {
-    char path[AGB_PATH_CHARS];
     char* buffer = NULL;
     FILE* file = NULL;
     long size = 0;
@@ -6088,18 +6120,8 @@ static bool evalScriptFile(const char* envName, const char* fileName)
     if (env && env[0])
         file = fopen(env, "rb");
 
-    if (!file) {
-        DWORD len = GetModuleFileNameA(NULL, path, (DWORD)sizeof(path));
-
-        if (len > 0 && len < sizeof(path)) {
-            char* slash = strrchr(path, '\\');
-
-            if (slash) {
-                strcpy(slash + 1, fileName);
-                file = fopen(path, "rb");
-            }
-        }
-    }
+    if (!file)
+        file = openBootstrapScriptFile(fileName);
 
     if (!file) {
         fprintf(stderr, "[agave] %s not found (set %s to load one)\n", fileName, envName);
@@ -6169,7 +6191,6 @@ static void loadPrelude(void)
  * the engine. */
 static void loadPolyfills(void)
 {
-    char path[AGB_PATH_CHARS];
     char* buffer = NULL;
     FILE* file = NULL;
     long size = 0;
@@ -6200,18 +6221,8 @@ static void loadPolyfills(void)
     if (env && env[0])
         file = fopen(env, "rb");
 
-    if (!file) {
-        DWORD len = GetModuleFileNameA(NULL, path, (DWORD)sizeof(path));
-
-        if (len > 0 && len < sizeof(path)) {
-            char* slash = strrchr(path, '\\');
-
-            if (slash) {
-                strcpy(slash + 1, "polyfills.js");
-                file = fopen(path, "rb");
-            }
-        }
-    }
+    if (!file)
+        file = openBootstrapScriptFile("polyfills.js");
 
     if (!file) {
         fprintf(stderr, "[agave] polyfills.js not found (set AGB_POLYFILLS to load one)\n");
