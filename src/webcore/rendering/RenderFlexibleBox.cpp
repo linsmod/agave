@@ -854,7 +854,19 @@ void RenderFlexibleBox::layoutFlexLines(bool wrap, bool relayoutChildren)
      * (flex-grow: 1) and sat in a 286px box instead of 62px. An auto-height
      * container is sized by its content (contentBottom below), so there is no
      * "free space" for align-content to distribute in the first place. */
-    bool definiteHeight = !style()->height().isAuto();
+    /* An auto-height flex item that its horizontal parent is currently
+     * stretching has a real used height from the parent's cross-size, even
+     * though its own CSS height is auto. m_preFlexHeight carries that resolved
+     * value (calcHeight ran before the flex pass); without treating it as
+     * definite, align-items:center / align-content:stretch inside the item see
+     * height()==0 during the flex pass and pack children at the top. Argus'
+     * .tab button (auto height, stretched to the 42px .tabs row) left its text
+     * at the top edge instead of centered. */
+    bool stretchedByFlexParent = parent() && parent()->isFlexibleBox()
+        && parent()->style()->boxOrient() == HORIZONTAL
+        && parent()->isStretchingChildren()
+        && style()->height().isAuto();
+    bool definiteHeight = !style()->height().isAuto() || stretchedByFlexParent;
     int containerHeight = style()->height().isFixed()
         ? style()->height().value()
         : (definiteHeight && m_preFlexHeight > 0

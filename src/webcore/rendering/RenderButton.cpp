@@ -42,6 +42,17 @@ RenderButton::RenderButton(Node* node)
 
 void RenderButton::addChild(RenderObject* newChild, RenderObject* beforeChild)
 {
+    /* A button explicitly made a flex container (display:flex) needs its
+     * children to be direct flex items. The legacy anonymous m_inner block is
+     * forced to flex-grow:1, so flex alignment applies to that full-width
+     * wrapper and never to the actual child: Argus' .win-btn { display:flex;
+     * justify-content:center } kept its 12px SVG at the wrapper's left edge.
+     * Plain buttons (display:inline-block) keep the legacy wrapper. */
+    if (style()->display() == BOX || style()->display() == INLINE_BOX) {
+        RenderFlexibleBox::addChild(newChild, beforeChild);
+        return;
+    }
+
     if (!m_inner) {
         // Create an anonymous block.
         ASSERT(!firstChild());
