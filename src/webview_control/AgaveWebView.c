@@ -278,13 +278,14 @@ struct AgaveWebView {
     HBITMAP            bitmap;
     HDC                memdc;
     HGDIOBJ            oldBitmap;
-    /* Complete-frame copy the UI thread blits from. The engine writes `bits`
-     * from its own thread; painting straight out of that buffer tore the image
-     * while scrolling, so each finished frame is copied here under the lock. */
+    /* Complete-frame view the UI thread blits from. The engine paints straight
+     * into `bits`/`memdc`; mirrorBits/mirrorDc are aliases of them, not a
+     * second DIB, because a 1500x875 surface costs 5.25MB per copy. The engine
+     * holds g_pixLock for the whole update and the UI only TryEnter()s it in
+     * paint, so the window sees a complete frame or skips this paint. */
     MC_BYTE*           mirrorBits;
-    HBITMAP            mirrorBitmap;
     HDC                mirrorDc;
-    HGDIOBJ            mirrorOldBitmap;
+    int                surfaceSerial;
     int                width;
     int                height;
     int                wantWidth;
@@ -415,6 +416,13 @@ static char             g_userAgent[256];
 
 static CRITICAL_SECTION g_lock;
 static int              g_lockReady;
+/* Guards the single framebuffer's pixels separately from g_lock. The engine
+ * holds it for a whole update (page JS can run inside update) while WM_PAINT
+ * only TryEnter()s and skips a mid-frame blit. Never take g_lock here: a page
+ * bridge that needs the UI thread to post a command must not wait behind a
+ * frame. */
+static CRITICAL_SECTION g_pixLock;
+static int              g_pixReady;
 static AgaveWebView*    g_views[AGW_MAX_VIEWS];
 static int              g_viewCount;
 static AgaveWebView*    g_lastActive;
@@ -442,6 +450,12 @@ static AgaveWebView*    g_reapHead;
 
 static void agwLock(void)   { if (g_lockReady) EnterCriticalSection(&g_lock); }
 static void agwUnlock(void) { if (g_lockReady) LeaveCriticalSection(&g_lock); }
+static void agwPixLock(void)   { if (g_pixReady) EnterCriticalSection(&g_pixLock); }
+static void agwPixUnlock(void) { if (g_pixReady) LeaveCriticalSection(&g_pixLock); }
+static int  agwPixTryLock(void) {
+    if (!g_pixReady) return 1;
+    return TryEnterCriticalSection(&g_pixLock) ? 1 : 0;
+}
 
 static void agwCopyString(char* to, size_t cch, const char* from)
 {
@@ -563,7 +577,9 @@ static void agwDestroyNow(AgaveWebView* item)
         item->backendView = NULL;
     }
 
+    agwPixLock();
     agwDestroySurface(item);
+    agwPixUnlock();
     agwRetireWindow(item);
 
     if (item->reapEvent) {
@@ -1145,22 +1161,13 @@ static void agwDestroySurface(AgaveWebView* item)
         SelectObject(item->memdc, item->oldBitmap);
         DeleteDC(item->memdc);
         item->memdc = NULL;
+        item->mirrorDc = NULL;
     }
     if (item->bitmap) {
         DeleteObject(item->bitmap);
         item->bitmap = NULL;
     }
     item->bits = NULL;
-
-    if (item->mirrorDc) {
-        SelectObject(item->mirrorDc, item->mirrorOldBitmap);
-        DeleteDC(item->mirrorDc);
-        item->mirrorDc = NULL;
-    }
-    if (item->mirrorBitmap) {
-        DeleteObject(item->mirrorBitmap);
-        item->mirrorBitmap = NULL;
-    }
     item->mirrorBits = NULL;
     item->mirrorValid = 0;
     item->mirrorW = 0;
@@ -1190,14 +1197,9 @@ static int agwCreateSurface(AgaveWebView* item, int width, int height)
         item->memdc = CreateCompatibleDC(hdc);
         item->oldBitmap = SelectObject(item->memdc, item->bitmap);
     }
-
-    /* Second buffer: the one the window paints from. */
-    item->mirrorBitmap = CreateDIBSection(hdc, &info, DIB_RGB_COLORS, (void**)&item->mirrorBits, NULL, 0);
-
-    if (item->mirrorBitmap) {
-        item->mirrorDc = CreateCompatibleDC(hdc);
-        item->mirrorOldBitmap = SelectObject(item->mirrorDc, item->mirrorBitmap);
-    }
+    /* One DIB: the window paints from the same pixels the engine draws into. */
+    item->mirrorBits = item->bits;
+    item->mirrorDc = item->memdc;
     ReleaseDC(item->hwnd, hdc);
 
     item->width = width;
@@ -1215,10 +1217,8 @@ static int agwCreateSurface(AgaveWebView* item, int width, int height)
      * as soon as it paints. */
     if (item->memdc)
         agwDrawRendererBackground(item, item->memdc, width, height, 1);
-    if (item->mirrorDc)
-        agwDrawRendererBackground(item, item->mirrorDc, width, height, 1);
 
-    return item->bits != NULL && item->mirrorBits != NULL;
+    return item->bits != NULL;
 }
 
 /* Brings the backend view up for a surface that already exists (the first
@@ -1266,13 +1266,15 @@ static void agwEnsureSurfaceEx(AgaveWebView* item, int width, int height, int na
         return;
     }
 
-    /* The UI thread blits the mirror DIB from agwPaint() under agwLock.
-     * Replacing the surface without the lock can free the mirror DC while
-     * BitBlt() is using it - and a window resize is exactly when the surface
-     * is replaced. */
+    /* The UI thread blits from agwPaint() under g_pixLock.
+     * Replacing the surface without the lock can free the DC while BitBlt()
+     * is using it - and a window resize is exactly when the surface is
+     * replaced. */
     agwLock();
+    agwPixLock();
     agwDestroySurface(item);
     created = agwCreateSurface(item, width, height);
+    agwPixUnlock();
     agwUnlock();
 
     if (!created)
@@ -2519,7 +2521,7 @@ static int agwCopyRemoteFrame(AgaveWebView* item)
     QueryPerformanceCounter(&copyStart);
     QueryPerformanceFrequency(&copyFreq);
 
-    agwLock();
+    agwPixLock();
     if (item->mirrorBits && item->width > 0 && item->height > 0 && w > 0 && h > 0) {
         int rows = item->height < h ? item->height : h;
         int rowBytes = item->width * 4;
@@ -2542,7 +2544,7 @@ static int agwCopyRemoteFrame(AgaveWebView* item)
         item->lastMirrorMs = GetTickCount();
         copied = 1;
     }
-    agwUnlock();
+    agwPixUnlock();
 
     if (getenv("AGB_IPC_STATS") && copied) {
         LARGE_INTEGER now;
@@ -2666,6 +2668,20 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                      * a hidden view). The page still lays out on demand: every
                      * geometry read in WebCore calls updateLayout(). */
                     if (item->visible || item->wantFrame) {
+                        int hadWantedFrame = item->wantFrame;
+                        int localPaint = item->backend->frame ? 0 : 1;
+                        int localCopied = 0;
+
+                        /* The local backend paints straight into the single
+                         * DIB (`bits`/`memdc`, aliased by mirrorBits/mirrorDc).
+                         * Hold only the pixel lock across the whole update so
+                         * the UI's WM_PAINT TryEnter fails cleanly instead of
+                         * blitting half a frame; g_lock stays free so a page
+                         * bridge that posts a host command from JS cannot
+                         * deadlock behind its own paint. */
+                        if (localPaint)
+                            agwPixLock();
+
                         if (item->forceFullPaint && item->width > 0 && item->height > 0) {
                             MC_RECT full;
 
@@ -2684,6 +2700,34 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                         }
 
                         item->painted++;
+
+                        if (localPaint) {
+                            if (item->bits && item->width > 0 && item->height > 0
+                                && (forcedFullPaint || hadWantedFrame
+                                    || invalidateBefore != item->presentedSeq
+                                    || !item->mirrorValid)) {
+                                item->lastMirrorMs = GetTickCount();
+                                item->mirrorValid = 1;
+                                item->mirrorW = item->width;
+                                item->mirrorH = item->height;
+                                item->presentedSeq = invalidateBefore;
+                                localCopied = 1;
+                            }
+                            agwPixUnlock();
+
+                            if (localCopied && item->hwnd && IsWindowVisible(item->hwnd))
+                                InvalidateRect(item->hwnd, NULL, FALSE);
+                        } else {
+                            /* A backend that keeps its canvas in shared memory
+                             * hands out the frame here; the local backend has
+                             * none and already painted into item->bits. */
+                            agwCopyRemoteFrame(item);
+                        }
+
+                        /* The greedy frame is delivered; a second one would undo
+                         * the "hidden views do not paint" saving. */
+                        if (hadWantedFrame && item->mirrorValid)
+                            item->wantFrame = 0;
                     } else {
                         item->backend->pump(item->backendView);
                         item->skippedPaints++;
@@ -2708,53 +2752,6 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                             fflush(stderr);
                         }
                     }
-                }
-
-                /* Copy the finished frame into the mirror buffer the window
-                 * paints from. Doing this under the lock keeps the UI thread
-                 * from blitting a half-written frame (that tore while
-                 * scrolling); the copy is ~1ms, the engine paints outside it.
-                 * The size check is inside the lock too: agwEnsureSurface()
-                 * replaces both buffers (and their dimensions) under it.
-                 * A hidden view normally paints nothing, so it has nothing to
-                 * copy - except the one frame a host explicitly asked for
-                 * (wantFrame, a cold tab switch). */
-                if (item->visible || item->wantFrame) {
-                    int hadWantedFrame = item->wantFrame;
-
-                    /* A backend that keeps its canvas in shared memory hands out
-                     * the frame here (one copy, straight into the mirror); the
-                     * local backend has none and painted into item->bits. */
-                    if (agwCopyRemoteFrame(item)) {
-                        /* copied + acked + invalidated inside */
-                    } else if (!item->backend->frame
-                               && (forcedFullPaint || hadWantedFrame
-                                   || invalidateBefore != item->presentedSeq
-                                   || !item->mirrorValid)) {
-                        int copied = 0;
-
-                        agwLock();
-                        if (item->mirrorBits && item->bits && item->width > 0 && item->height > 0) {
-                            size_t bytes = (size_t)item->width * (size_t)item->height * 4u;
-
-                            memcpy(item->mirrorBits, item->bits, bytes);
-                            item->lastMirrorMs = GetTickCount();
-                            item->mirrorValid = 1;
-                            item->mirrorW = item->width;
-                            item->mirrorH = item->height;
-                            item->presentedSeq = invalidateBefore;
-                            copied = 1;
-                        }
-                        agwUnlock();
-
-                        if (copied && item->hwnd && IsWindowVisible(item->hwnd))
-                            InvalidateRect(item->hwnd, NULL, FALSE);
-                    }
-
-                    /* The greedy frame is delivered; a second one would undo the
-                     * "hidden views do not paint" saving. */
-                    if (hadWantedFrame && item->mirrorValid)
-                        item->wantFrame = 0;
                 }
 
                 g_lastActive = item;
@@ -2931,7 +2928,8 @@ static void agwPaint(AgaveWebView* item, HDC hdc)
         ch = client.bottom;
     }
 
-    agwLock();
+    if (!agwPixTryLock())
+        return;                 /* engine is painting a frame; it invalidates after */
 
     /* The window must never show whatever pixels happened to be under it.
      * - a new tab paints before its DIB exists (mirrorW/H are 0);
@@ -2968,7 +2966,7 @@ static void agwPaint(AgaveWebView* item, HDC hdc)
         BitBlt(hdc, 0, 0, w, h, item->mirrorDc, 0, 0, SRCCOPY);
     }
 
-    agwUnlock();
+    agwPixUnlock();
 }
 
 int agave_webview_paint_to(AgaveWebView* item, void* hdc, int width, int height)
@@ -2976,7 +2974,8 @@ int agave_webview_paint_to(AgaveWebView* item, void* hdc, int width, int height)
     if (!item || !hdc)
         return 0;
 
-    agwLock();
+    if (!agwPixTryLock())
+        return 0;               /* engine is painting a frame; caller can retry */
     if (item->mirrorDc && item->mirrorBits && item->mirrorW > 0 && item->mirrorH > 0) {
         int w = width > 0 ? width : item->mirrorW;
         int h = height > 0 ? height : item->mirrorH;
@@ -2998,7 +2997,7 @@ int agave_webview_paint_to(AgaveWebView* item, void* hdc, int width, int height)
         /* No frame yet: the renderer background (black + backend name). */
         agwDrawRendererBackground(item, (HDC)hdc, width, height, 1);
     }
-    agwUnlock();
+    agwPixUnlock();
     return 1;
 }
 
@@ -3756,6 +3755,8 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
 
     if (!g_lockReady) {
         InitializeCriticalSection(&g_lock);
+        InitializeCriticalSection(&g_pixLock);
+        g_pixReady = 1;
         g_lockReady = 1;
         agwWatchdogStart();
     }
