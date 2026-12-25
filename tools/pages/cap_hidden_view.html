@@ -22,17 +22,25 @@ window.__shownSeen = 0;
 
 setInterval(function () { window.__ticks++; }, 5);
 
+function markHidden() {
+  window.__hiddenSeen++;
+  /* Repaint regression guard: the box changes colour while the view is
+   * hidden, so the first frame after it comes back must not be the stale
+   * pre-hide image (R150's full repaint). rgb(30,180,60) = 1eb43c. */
+  document.getElementById('box').style.background = 'rgb(30,180,60)';
+}
+
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) {
-    window.__hiddenSeen++;
-    /* Repaint regression guard: the box changes colour while the view is
-     * hidden, so the first frame after it comes back must not be the stale
-     * pre-hide image (R150's full repaint). rgb(30,180,60) = 1eb43c. */
-    document.getElementById('box').style.background = 'rgb(30,180,60)';
+    markHidden();
   } else {
     window.__shownSeen++;
   }
 });
+
+/* --hide-after can fire before the document binds; a page that starts in a
+ * hidden tab has no visibilitychange for the initial state, so apply it here. */
+if (document.hidden) markHidden();
 </script>
 </body>
 </html>
