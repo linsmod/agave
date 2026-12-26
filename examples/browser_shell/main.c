@@ -4400,6 +4400,10 @@ static void shellExitTrace(void)
 
     if (g_exitTraceSuppressed)
         return;
+    /* Normal exits stay quiet; set AGB_EXIT_TRACE=1 (cdb_stack.ps1 does)
+     * when the atexit module bases + stack are wanted for symbolization. */
+    if (!getenv("AGB_EXIT_TRACE"))
+        return;
 
     exe = (unsigned long long)GetModuleHandleA(NULL);
     av  = (unsigned long long)GetModuleHandleA("libagave.dll");

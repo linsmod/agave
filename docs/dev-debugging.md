@@ -786,7 +786,7 @@ ant 自身 CLI / 基础设施的开关（`ANT_MANIFEST_URL`、`ANT_SANDBOX_*`、
 | stderr 输出 | 是什么 |
 |---|---|
 | `[shell] window ready hwnd=...` / `[flag] set js=...` | 启动与引擎标志，正常（探针模式不会再打 window ready） |
-| `[shell] atexit fired, bases exe=... agave=... ant=...` + 一串 `#00 exe+0x...` | 退出时的模块基址 + 调用栈，**是给符号化用的基址**；`tools/cdb_stack.ps1 -Symbolize <log>` 可直接解出函数/源码行 |
+| `[shell] atexit fired, bases exe=... agave=... ant=...` + 一串 `#00 exe+0x...` | 仅调试符号化时开启：设置 `AGB_EXIT_TRACE=1` 才输出（`tools/cdb_stack.ps1` 会自动带上）；正常退出默认静音。内容是退出时的模块基址 + 调用栈，给 `tools/cdb_stack.ps1 -Symbolize <log>` 解出函数/源码行 |
 | `LEAK: N Node` | 文档结束时未释放的 DOM 包装（少量是预期的延迟一代释放） |
 | `[snippet] ...` | 可能是正常噪音（core-js 探测），也可能是真错误，看 §3 的判据 |
 | `Uncaught (in worker) ...` | worker 内未捕获异常（若页面没接 `onerror` 就是真的） |

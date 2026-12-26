@@ -220,7 +220,7 @@ function Invoke-Run {
     Write-Host "  exe : $ExePath"
     Write-Host "  sym : $symPath"
     Write-Host "  log : $Log"
-    $out = & $cdb -y $symPath -cf $cf $ExePath @CliArgs 2>&1 | ForEach-Object { "$_" }
+    $out = & { $env:AGB_EXIT_TRACE = '1'; try { & $cdb -y $symPath -cf $cf $ExePath @CliArgs 2>&1 | ForEach-Object { "$_" } } finally { Remove-Item Env:AGB_EXIT_TRACE -ErrorAction SilentlyContinue } }
     Remove-Item $cf -ErrorAction SilentlyContinue
     Save-Log $out $Log
 
