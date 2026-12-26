@@ -55,11 +55,16 @@ exe 旁的 `prelude.js` / `polyfills.js`（运行时 JS 资产，可热替换）
 | 脚本 | `agave_webview_eval` |
 | 状态 | `agave_webview_url` / `agave_webview_title` |
 | 显示 | `agave_webview_set_zoom` / `agave_webview_zoom` |
-| 其它 | `agave_webview_set_focus` / `set_user_agent` / `set_download_dir` / `set_log` |
+| 其它 | `agave_webview_set_focus` / `set_user_agent` / `set_download_dir` / `set_log` / `set_damage_callback` |
 
 回调：`on_title`、`on_url`、`on_progress`、`on_status`、`on_error`、`on_crashed`、`on_message`、
 `on_dialog`、`on_context_menu`、`on_close_window`、`on_unresponsive`、`on_command_dropped`、
 `on_download`、`on_new_window`（保留，引擎当前不触发）。
+
+**重绘通知**：`agave_webview_set_damage_callback(view, cb, user)` 注册可选的 `on_damage` 风格回调，
+在新帧拷进 mirror 后于宿主线程触发；`x,y,width,height` 是页面局部设备像素，`width/height <= 0`
+表示整页。宿主据此失效自己的页面层、在下一次 `WM_PAINT` 里调用 `agave_webview_paint_to()`；
+回调内不要同步绘制。未注册时不影响原有 `WM_PAINT` 窗口路径。
 
 **崩溃报告**（R160）：process 后端里渲染进程死掉时，`on_crashed(view, code, report, user)` 的
 `report` 是那个进程自己写的（`src/webview/AgbCrash.*`：环境 + 全线程栈 + PDB 符号，经共享段传回），

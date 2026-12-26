@@ -148,6 +148,16 @@ AGW_API AgaveWebView* agave_webview_create_popup(AgaveWebView* from, const char*
  * new tab's state. */
 AGW_API void agave_webview_set_user(AgaveWebView* view, void* user);
 
+/* Optional repaint notification: `x,y,width,height` is the changed region in
+ * page-local device pixels (width/height <= 0 means the whole view). Runs on
+ * the UI thread that owns the control. The host invalidates its page layer and
+ * pulls the next frame through agave_webview_paint_to() from WM_PAINT; the
+ * callback must not paint synchronously. Pass NULL to detach. */
+typedef void (*AgaveDamageCallback)(AgaveWebView* view, int x, int y,
+                                    int width, int height, void* user);
+AGW_API void agave_webview_set_damage_callback(AgaveWebView* view,
+                                               AgaveDamageCallback cb, void* user);
+
 /* Moves / resizes the control. */
 AGW_API void agave_webview_set_rect(AgaveWebView* view, int x, int y, int width, int height);
 

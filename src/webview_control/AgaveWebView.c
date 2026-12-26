@@ -67,6 +67,8 @@ static DWORD agwQueueWaitType(int* type);
 /* Destroy the control window on the thread that created it (see
  * agave_webview_destroy: the engine thread may be the caller for popups). */
 #define AGW_MSG_RETIRE (WM_APP + 0x56)
+/* A newly published frame is ready for the host's agave_webview_paint_to(). */
+#define AGW_MSG_DAMAGE (WM_APP + 0x58)
 
 /* Pending host callbacks, drained by the window proc (AGW_MSG_STATE). The engine
  * thread records title/url/status/progress and posts the message; the host
@@ -391,6 +393,19 @@ struct AgaveWebView {
 
     AgaveWebViewCallback callbacks;
     void*              user;
+    /* Repaint notification set through agave_webview_set_damage_callback().
+     * `damagePending` coalesces invalidations until the UI thread drains them
+     * in one AGW_MSG_DAMAGE after a frame is published; the pending rect is the
+     * union of the invalidations since the last delivery (damageFull = whole
+     * view, otherwise damageX/Y/W/H). */
+    AgaveDamageCallback damageCallback;
+    void*              damageUser;
+    volatile LONG      damagePending;
+    int                damageFull;
+    int                damageX;
+    int                damageY;
+    int                damageW;
+    int                damageH;
 
     /* High half of a surrogate pair, waiting for its low half (WM_CHAR and
      * WM_IME_CHAR deliver one UTF-16 code unit per message). */
@@ -761,16 +776,81 @@ static void agwQueueState(AgaveWebView* item, unsigned bits)
         PostMessageA(item->hwnd, AGW_MSG_STATE, 0, 0);
 }
 
+/* Accumulates the damaged page-local device rect until the UI thread delivers
+ * it. A full-view damage supersedes partial ones. */
+static void agwNoteDamage(AgaveWebView* item, int x, int y, int w, int h)
+{
+    if (!item)
+        return;
+
+    agwLock();
+    if (w <= 0 || h <= 0) {
+        item->damageFull = 1;
+        item->damageW = 0;
+        item->damageH = 0;
+    } else if (!item->damageFull) {
+        if (item->damageW <= 0 || item->damageH <= 0) {
+            item->damageX = x;
+            item->damageY = y;
+            item->damageW = w;
+            item->damageH = h;
+        } else {
+            int left = x < item->damageX ? x : item->damageX;
+            int top = y < item->damageY ? y : item->damageY;
+            int right = x + w > item->damageX + item->damageW
+                            ? x + w : item->damageX + item->damageW;
+            int bottom = y + h > item->damageY + item->damageH
+                             ? y + h : item->damageY + item->damageH;
+            item->damageX = left;
+            item->damageY = top;
+            item->damageW = right - left;
+            item->damageH = bottom - top;
+        }
+    }
+    agwUnlock();
+}
+
+/* Any thread: post the control's own-window repaint (used by hosts that show
+ * the child HWND directly, like agave_shell). The shell embeds an offscreen
+ * surface and relies on agwRequestDamage() after a frame is published. */
+static void agwRequestWindowPaint(AgaveWebView* item)
+{
+    if (item && item->hwnd)
+        PostMessageA(item->hwnd, AGW_MSG_REPAINT, 0, 0);
+}
+
+static int agwHasDamageLocked(AgaveWebView* item)
+{
+    return item->damageFull || (item->damageW > 0 && item->damageH > 0);
+}
+
+/* Any thread: the newly published frame is ready. Coalesce invalidations until
+ * the UI thread delivers the union of their rects to the host callback. */
+static void agwRequestDamage(AgaveWebView* item)
+{
+    if (!item || !item->hwnd)
+        return;
+
+    agwLock();
+    if (!agwHasDamageLocked(item))
+        item->damageFull = 1;   /* frame copied without a recorded invalidate */
+    agwUnlock();
+
+    if (InterlockedExchange(&item->damagePending, 1) == 0) {
+        if (!PostMessageA(item->hwnd, AGW_MSG_DAMAGE, 0, 0))
+            InterlockedExchange(&item->damagePending, 0);
+    }
+}
+
 static void agwOnInvalidate(MaCrossView* view, const MC_RECT* rect)
 {
     AgaveWebView* item = agwByView(view);
 
-    (void)rect;
-
     if (item) {
         item->invalidateSeq++;
-        if (item->hwnd)
-            PostMessageA(item->hwnd, AGW_MSG_REPAINT, 0, 0);
+        if (rect)
+            agwNoteDamage(item, rect->x, rect->y, rect->w, rect->h);
+        agwRequestWindowPaint(item);
     }
 }
 
@@ -916,8 +996,8 @@ static void agwOnUpdateNow(MaCrossView* view)
 
     if (item) {
         item->invalidateSeq++;
-        if (item->hwnd)
-            PostMessageA(item->hwnd, AGW_MSG_REPAINT, 0, 0);
+        agwNoteDamage(item, 0, 0, 0, 0);
+        agwRequestWindowPaint(item);
     }
 }
 
@@ -1305,8 +1385,10 @@ static void agwEnsureSurfaceEx(AgaveWebView* item, int width, int height, int na
     else
         agwCreateBackendView(item, width, height, navigateIfUrl);
 
-    if (item->hwnd)
-        InvalidateRect(item->hwnd, NULL, FALSE);
+    if (item->hwnd) {
+        agwNoteDamage(item, 0, 0, 0, 0);
+        agwRequestWindowPaint(item);
+    }
 }
 
 static void agwEnsureSurface(AgaveWebView* item, int width, int height)
@@ -2133,8 +2215,8 @@ static void agwDrainCommands(void)
         case AGW_CMD_ZOOM:
             item->zoom = command.a > 0 ? command.a : 100;
             agwSubmitSimple(item, AGW_VIEW_CMD_ZOOM, item->zoom, 0, 0, 0);
-            if (item->hwnd)
-                InvalidateRect(item->hwnd, NULL, FALSE);
+            agwNoteDamage(item, 0, 0, 0, 0);
+            agwRequestWindowPaint(item);
             break;
 
         case AGW_CMD_DEVICE_SCALE:
@@ -2147,8 +2229,8 @@ static void agwDrainCommands(void)
             item->deviceScale = command.a > 0 ? command.a : 100;
             agwSubmitSimple(item, AGW_VIEW_CMD_DEVICE_SCALE, item->deviceScale, 0, 0, 0);
             item->forceFullPaint = 1;
-            if (item->hwnd)
-                InvalidateRect(item->hwnd, NULL, FALSE);
+            agwNoteDamage(item, 0, 0, 0, 0);
+            agwRequestWindowPaint(item);
             break;
 
         case AGW_CMD_REQUEST_FRAME:
@@ -2587,8 +2669,8 @@ static int agwCopyRemoteFrame(AgaveWebView* item)
         ack.seq = seq;
         item->backend->frameAck(item->backendView, &ack);
 
-        if (item->hwnd && IsWindowVisible(item->hwnd))
-            InvalidateRect(item->hwnd, NULL, FALSE);
+        agwNoteDamage(item, 0, 0, 0, 0);
+        agwRequestDamage(item);
     }
 
     return copied;
@@ -2740,8 +2822,8 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                             }
                             agwPixUnlock();
 
-                            if (localCopied && item->hwnd && IsWindowVisible(item->hwnd))
-                                InvalidateRect(item->hwnd, NULL, FALSE);
+                            if (localCopied)
+                                agwRequestDamage(item);
                         } else {
                             /* A backend that keeps its canvas in shared memory
                              * hands out the frame here; the local backend has
@@ -3115,6 +3197,42 @@ static LRESULT CALLBACK agwProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
+    case AGW_MSG_DAMAGE: {
+        AgaveDamageCallback cb = NULL;
+        void* cbUser = NULL;
+        int have = 0;
+        int full = 1;
+        int dx = 0, dy = 0, dw = 0, dh = 0;
+
+        if (!item)
+            return 0;
+
+        InterlockedExchange(&item->damagePending, 0);
+        agwLock();
+        cb = item->damageCallback;
+        cbUser = item->damageUser;
+        if (item->damageFull) {
+            have = 1;
+            full = 1;
+        } else if (item->damageW > 0 && item->damageH > 0) {
+            have = 1;
+            full = 0;
+            dx = item->damageX;
+            dy = item->damageY;
+            dw = item->damageW;
+            dh = item->damageH;
+        }
+        item->damageFull = 0;
+        item->damageW = 0;
+        item->damageH = 0;
+        agwUnlock();
+
+        if (have && cb)
+            cb(item, full ? 0 : dx, full ? 0 : dy,
+               full ? 0 : dw, full ? 0 : dh, cbUser);
+        return 0;
+    }
+
     case AGW_MSG_STATE: {
         /* UI thread: deliver the host callbacks the engine thread queued. The
          * values are copied under the lock so a host callback cannot run with a
@@ -3159,10 +3277,22 @@ static LRESULT CALLBACK agwProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         DestroyWindow(hwnd);
         return 0;
 
-    case AGW_MSG_DOWNLOAD:
+    case AGW_MSG_DOWNLOAD: {
+        AgaveDamageCallback cb = NULL;
+        void* cbUser = NULL;
+
         agwDeliverDownloads(item);
         InvalidateRect(hwnd, NULL, FALSE);
+        if (item) {
+            agwLock();
+            cb = item->damageCallback;
+            cbUser = item->damageUser;
+            agwUnlock();
+        }
+        if (cb)
+            cb(item, 0, 0, 0, 0, cbUser);
         return 0;
+    }
 
     case AGW_MSG_CRASHED: {
         AgwCrashPayload* payload = (AgwCrashPayload*)(INT_PTR)lParam;
@@ -3949,6 +4079,18 @@ void agave_webview_set_user(AgaveWebView* item, void* user)
 
     agwLock();
     item->user = user;
+    agwUnlock();
+}
+
+void agave_webview_set_damage_callback(AgaveWebView* item, AgaveDamageCallback cb,
+                                      void* user)
+{
+    if (!item)
+        return;
+
+    agwLock();
+    item->damageCallback = cb;
+    item->damageUser = user;
     agwUnlock();
 }
 

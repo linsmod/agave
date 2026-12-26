@@ -70,13 +70,15 @@ typedef struct AgCallback {
                             const char* stack_path, void* user);
     void (*on_activate_view)(AgaveWebView* view, void* user);
     void (*on_command_dropped)(AgaveWebView* view, const char* kind, const char* reason, void* user);
+    void (*on_damage)(AgaveWebView* view, int x, int y, int width, int height, void* user);
 } AgCallback;
 
 /* Backend info (host ABI, see the host's agave_webview.h). Declared here for
  * the same reason as the table above: agave's own header cannot coexist with
  * the host's. */
-#define AGW_ABI_VERSION 3u
+#define AGW_ABI_VERSION 4u
 #define AGW_CAP_EVAL   0x0001u
+#define AGW_CAP_DAMAGE 0x0004u
 #define AGW_CAP_SEARCH 0x0020u
 #define AGW_CAP_ZOOM   0x0040u
 #define AGW_BACKEND_API __declspec(dllexport)
@@ -174,6 +176,8 @@ __declspec(dllimport) AgaveWebView* agave_webview_create(void* parent, int x, in
 __declspec(dllimport) void agave_webview_destroy(AgaveWebView* view);
 __declspec(dllimport) AgaveWebView* agave_webview_create_popup(AgaveWebView* from, const char* url);
 __declspec(dllimport) void agave_webview_set_user(AgaveWebView* view, void* user);
+typedef void (*AgDamageFn)(AgaveWebView* view, int x, int y, int width, int height, void* user);
+__declspec(dllimport) void agave_webview_set_damage_callback(AgaveWebView* view, AgDamageFn fn, void* user);
 __declspec(dllimport) void agave_webview_set_rect(AgaveWebView* view, int x, int y, int width, int height);
 __declspec(dllimport) void* agave_webview_hwnd(AgaveWebView* view);
 __declspec(dllimport) void agave_webview_navigate(AgaveWebView* view, const char* url);
@@ -380,6 +384,14 @@ static void ae_dropped(AgaveWebView* v, const char* kind, const char* reason, vo
     if (ae && ae->cb.on_command_dropped) ae->cb.on_command_dropped((AgaveWebView*)ae, kind, reason, ae->user);
 }
 
+static void ae_damage(AgaveWebView* v, int x, int y, int width, int height, void* user)
+{
+    AeView* ae = (AeView*)user;
+    (void)v;
+    if (ae && ae->cb.on_damage)
+        ae->cb.on_damage((AgaveWebView*)ae, x, y, width, height, ae->user);
+}
+
 static AgaveWebView* ae_create(void* parent, int x, int y, int width, int height,
                                const AgCallback* callbacks, void* user)
 {
@@ -419,6 +431,7 @@ static AgaveWebView* ae_create(void* parent, int x, int y, int width, int height
         return NULL;
     }
 
+    agave_webview_set_damage_callback(ae->inner, ae_damage, ae);
     return (AgaveWebView*)ae;
 }
 
@@ -969,7 +982,7 @@ static const AgaveBackendInfo kAgaveInfo = {
     "agaveengine",
     "Agave (libagave)",
     "1.0",
-    AGW_CAP_EVAL | AGW_CAP_SEARCH | AGW_CAP_ZOOM,
+    AGW_CAP_EVAL | AGW_CAP_SEARCH | AGW_CAP_ZOOM | AGW_CAP_DAMAGE,
     ae_check_deps
 };
 
