@@ -1070,8 +1070,13 @@ void RenderStyle::addPseudoStyle(RenderStyle* pseudo)
 
 bool RenderStyle::inheritedNotEqual(RenderStyle* other) const
 {
+    /* Custom properties inherit and any var() in a descendant (including
+     * calc()/color-mix() runtime templates) can change when the parent's map
+     * changes: flag the change as inherited so Element::recalcStyle descends
+     * into the subtree instead of stopping at NoInherit. */
     return inherited_flags != other->inherited_flags ||
            inherited != other->inherited ||
+           m_customProperties != other->m_customProperties ||
 #if ENABLE(SVG)
            m_svgStyle->inheritedNotEqual(other->m_svgStyle.get()) ||
 #endif

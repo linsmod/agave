@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>compat: fetch(URL), shadow :host cascade, runtime calc(var), dvh, color-mix, focus-visible</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  #stage { position: relative; width: 1000px; height: 600px; }
+  .hostbox { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+
+  #wrap { width: 1000px; --a: 200px; }
+  #width1 { width: calc(100% - var(--a)); height: 10px; }
+  #width2 { --x: 100px; width: calc(100% - var(--x)); height: 10px; }
+  #chain { --unit: 500px; --card: calc(var(--unit) - 100px); width: var(--card); height: 10px; }
+
+  #mixwrap { --c: rgb(200, 100, 0); }
+  #cm1 { background: color-mix(in srgb, rgb(255, 0, 0) 50%, rgb(0, 0, 255)); height: 10px; }
+  #cm2 { background: color-mix(in srgb, #252a32 62%, transparent); height: 10px; }
+  #cm3 { background: color-mix(in srgb, var(--c) 50%, white); height: 10px; }
+  #cm4 { box-shadow: 0 12px 30px color-mix(in srgb, var(--c) 62%, transparent); height: 10px; }
+
+  #vhbox { height: 100dvh; }
+  #svhbox { height: 50svh; }
+  #lvhcalc { height: calc(100dvh - 100px); }
+
+  #fvbtn { color: rgb(1, 2, 3); }
+  #fvbtn:focus-visible { color: rgb(9, 8, 7); }
+  #fvrule { background: rgb(1, 1, 1); }
+  #fvrule:hover, #fvrule:focus-visible { background: rgb(2, 3, 4); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="host" class="hostbox"></div>
+  <div id="wrap">
+    <div id="width1"></div>
+    <div id="width2"></div>
+    <div id="chain"></div>
+  </div>
+  <div id="mixwrap">
+    <div id="cm1"></div>
+    <div id="cm2"></div>
+    <div id="cm3"></div>
+    <div id="cm4"></div>
+  </div>
+  <div id="vhbox"></div>
+  <div id="svhbox"></div>
+  <div id="lvhcalc"></div>
+  <button id="fvbtn">x</button>
+  <button id="fvrule">r</button>
+</div>
+</body>
+</html>

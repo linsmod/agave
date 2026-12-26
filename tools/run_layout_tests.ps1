@@ -38,6 +38,10 @@
                   styles via real WM_MOUSEMOVE, SVG subpath/layer-transform
                   and canvas gradient pixels, partial-repaint pixels and
                   AGB_DIRTY_LOG clip accounting for a small DOM update.
+                  2026-12-26 Session Explorer compatibility suite
+                  (tools/pages/compat_css_fetch.html): fetch(URL), shadow
+                  :host cascade, runtime calc(var()), dvh/svh/lvh,
+                  color-mix(), :focus-visible, CSS.supports.
 
   Everything runs in parallel: geometry (its own bounded probe pool + one
   Chrome) starts first, then all pixel/JS probes are launched together, each
@@ -230,6 +234,12 @@ try {
 
     $url = & $pageUrl 'tools/pages/cap_lifecycle.html'
     Start-EvalCase 'lifecycle' $url (Join-Path $root 'tools/pages/check_lifecycle.js') 500 200
+
+    # R214: Session Explorer compatibility gaps - fetch(URL), shadow :host
+    # cascade, runtime calc(var()), dvh/svh/lvh, color-mix(), :focus-visible,
+    # CSS.supports accuracy.
+    $url = & $pageUrl 'tools/pages/compat_css_fetch.html'
+    Start-EvalCase 'compat_css_fetch' $url (Join-Path $root 'tools/pages/check_compat_css_fetch.js') 600 200
 
     # ---- 2026-12-24/25 WebCore regression probes --------------------------
     $url = & $pageUrl 'tools/pages/webcore_regress.html'
@@ -569,6 +579,21 @@ try {
         'tc-change=true,1,updated', 'tc-same=true,1,updated',
         'tc-empty=0,[]', 'tc-fresh=1,fresh',
         'ih-skip=true,2,<span>alpha</span><b>beta</b>', 'ih-change=true,2,gamma')
+
+    # R214: Session Explorer runtime gaps (fetch URL object, shadow :host
+    # cascade context order, runtime calc(var()), dvh/svh/lvh, color-mix(),
+    # :focus-visible, CSS.supports).
+    Needles 'compat css/fetch regressions' $res['compat_css_fetch'] @(
+        'host=absolute,1000x600',
+        'calcStatic=800px,800x10', 'calcRuntime=700px,700x10',
+        'calcOwnStatic=900px', 'calcOwnRuntime=750px',
+        'calcChainStatic=400px', 'calcChainRuntime=500px',
+        'dvh=true,true,true',
+        'cm1=ok', 'cm2=ok', 'cm3Static=ok', 'cm3Runtime=ok', 'cm4=ok',
+        'fvStatic=rgb(1, 2, 3),rgb(1, 1, 1)', 'fvBtnFocus=rgb(9, 8, 7)',
+        'fvBtnBlur=rgb(1, 2, 3)', 'fvRuleFocus=rgb(2, 3, 4)',
+        'supports=true,true,true,true,true,false',
+        'fetch=200:hi/200:req')
 
     # 7aa887a: real clicks + focus-within computed-style checks.
     Needles 'interaction regressions' $res['interaction'] @(

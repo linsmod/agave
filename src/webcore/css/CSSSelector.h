@@ -134,6 +134,7 @@ namespace WebCore {
             PseudoHover,
             PseudoDrag,
             PseudoFocus,
+            PseudoFocusVisible,
             PseudoFocusWithin,
             PseudoActive,
             PseudoChecked,

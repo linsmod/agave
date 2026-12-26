@@ -186,6 +186,7 @@ void CSSSelector::extractPseudoType() const
     static AtomicString firstLine("first-line");
     static AtomicString firstOfType("first-of-type");
     static AtomicString focus("focus");
+    static AtomicString focusVisible("focus-visible");
     static AtomicString focusWithin("focus-within");
     static AtomicString fullPageMedia("-webkit-full-page-media");
     static AtomicString hover("hover");
@@ -276,6 +277,8 @@ void CSSSelector::extractPseudoType() const
         m_pseudoType = PseudoFirstOfType;
     else if (m_value == focus)
         m_pseudoType = PseudoFocus;
+    else if (m_value == focusVisible)
+        m_pseudoType = PseudoFocusVisible;
     else if (m_value == focusWithin)
         m_pseudoType = PseudoFocusWithin;
     else if (m_value == fullPageMedia)

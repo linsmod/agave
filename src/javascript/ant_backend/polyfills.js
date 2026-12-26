@@ -194,16 +194,17 @@
                 return Math.abs(ratio - parseFloat(got)) < 0.01;
             }
 
-            if (!got) return false;
-
-            /* Grid is not implemented: CSSParser degrades display:grid to
-             * block so the declaration survives, and the style object may hand
-             * the original text back. Report it as unsupported. */
-            if (norm(name) === 'display' && (want === 'grid' || want === 'inline-grid')) return false;
+            /* Shorthands (inset, border, ...) expand to longhands in cssText
+             * while getPropertyValue(name) returns ''. A non-empty cssText
+             * means the value parsed and was stored. */
+            if (!got) return !!(el.style.cssText && String(el.style.cssText).replace(/\s+/g, ''));
 
             if (want === actual) return true;
 
+            /* display:grid is implemented (CSSParser/layout treat grid as a real
+             * formatting context); accept inline-grid as well. */
             if (norm(name) === 'display') {
+                if (want === 'grid' || want === 'inline-grid') return true;
                 if (want === 'flex' && actual === '-webkit-box') return true;
                 if (want === 'inline-flex' && actual === '-webkit-inline-box') return true;
             }

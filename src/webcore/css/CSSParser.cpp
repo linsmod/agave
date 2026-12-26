@@ -226,6 +226,9 @@ static String rewriteNthSelectors(const String& css, Document* doc);
 static String rewriteShadowScopedSelectors(const String& css, int shadowScope);static String rewriteWebkitScrollbarRules(const String& css);
 static String foldCalcConstants(const String& css, double emPx = 0, double remPx = 0);
 static String substituteCalcVariables(const String& css);
+/* color-mix(in srgb, ...) -> rgba(...), or a deferred template when a var()
+ * inside needs the element's custom properties. */
+static String rewriteColorMix(const String& css, bool valueOnly, Document* doc);
 
 /* ---------------------------------------------------------------------------
  * calc() constant folding
@@ -1118,17 +1121,56 @@ static bool textHasViewportUnit(const String& text)
     return false;
 }
 
+/* Viewport units at css[i] (the first letter after the number): vw/vh/vmin/
+ * vmax plus the dynamic/small/large variants (dvh, svh, lvh, dvw, ...). On
+ * desktop the dynamic/small/large viewport equals the visible viewport, so
+ * they share the same kind (0=vw 1=vh 2=vmin 3=vmax). Returns the unit length
+ * in characters, or 0. */
+static unsigned viewportUnitAt(const String& css, unsigned i, int& kind)
+{
+    unsigned len = css.length();
+    if (i >= len) return 0;
+
+    unsigned p = i;
+    UChar u0 = (UChar)toASCIILower(css[p]);
+    if ((u0 == 'd' || u0 == 's' || u0 == 'l') && p + 1 < len
+        && toASCIILower(css[p + 1]) == 'v')
+        ++p;
+    if (p >= len) return 0;
+
+    UChar v0 = (UChar)toASCIILower(css[p]);
+    UChar v1 = (p + 1 < len) ? (UChar)toASCIILower(css[p + 1]) : 0;
+    if (v0 != 'v') return 0;
+
+    if (v1 == 'w') { kind = 0; return (p - i) + 2; }
+    if (v1 == 'h') { kind = 1; return (p - i) + 2; }
+    if (v1 == 'm' && p + 3 < len) {
+        UChar m0 = (UChar)toASCIILower(css[p + 2]);
+        UChar m1 = (UChar)toASCIILower(css[p + 3]);
+        if ((m0 == 'i' || m0 == 'a') && m1 == 'n') {
+            kind = (m0 == 'i') ? 2 : 3;
+            return (p - i) + 4;
+        }
+    }
+    return 0;
+}
+
+/* Does the math-function call contain a var() reference? */
+static bool spanContainsVar(const String& span)
+{
+    for (unsigned i = 0; i + 4 <= span.length(); ++i) {
+        if (toASCIILower(span[i]) == 'v' && toASCIILower(span[i + 1]) == 'a'
+            && toASCIILower(span[i + 2]) == 'r' && span[i + 3] == '(')
+            return true;
+    }
+    return false;
+}
+
 static String rewriteViewportUnits(const String& css, Document* doc)
 {
     if (!doc)
         return css;
-    FrameView* view = doc->view();
-    if (!view)
-        return css;
-
-    int vw = view->width();
-    int vh = view->height();
-    if (vw <= 0 || vh <= 0)
+    if (!doc || !doc->view())
         return css;
 
     unsigned len = css.length();
@@ -1184,57 +1226,59 @@ static String rewriteViewportUnits(const String& css, Document* doc)
             continue;
         }
 
-        /* calc(...) containing viewport units. The 2008 grammar has no '+'
-         * production, so a calc() never reaches the grammar as text (R54 folds
-         * constants into one dimension token); a calc() with a var() in it
-         * cannot be folded and would be dropped. Hand the whole expression to
-         * the document instead: it keeps the text and substitutes the units for
-         * the current viewport, and the declaration only carries a var(). */
-        if ((c == 'c' || c == 'C') && i + 4 < len
-            && toASCIILower(css[i + 1]) == 'a' && toASCIILower(css[i + 2]) == 'l'
-            && toASCIILower(css[i + 3]) == 'c' && css[i + 4] == '(') {
-            unsigned end = i + 5;
-            int parens = 1;
+        /* calc()/min()/max()/clamp() containing viewport units or var().
+         * The 2008 grammar has no '+' production and cannot parse calc() as
+         * text, so a calc() with a var() cannot be folded statically at parse
+         * time: it must see the element's custom properties. Hand the whole
+         * expression to the document as a template variable; the declaration
+         * only carries var(--vwunit-calc-N), which expandVariables() resolves
+         * per element (so a runtime --x override re-evaluates the calc()). */
+        {
+            unsigned fnLen = mathFunctionNameAt(css.characters(), len, i);
+            if (fnLen) {
+                unsigned end = i + fnLen + 1;
+                int parens = 1;
 
-            while (end < len && parens) {
-                UChar d = css[end];
+                while (end < len && parens) {
+                    UChar d = css[end];
 
-                if (d == '"' || d == '\'') {
-                    UChar quote = d;
+                    if (d == '"' || d == '\'') {
+                        UChar quote = d;
 
-                    ++end;
-                    while (end < len) {
-                        if (css[end] == (UChar)92 && end + 1 < len)
-                            end += 2;
-                        else if (css[end++] == quote)
-                            break;
+                        ++end;
+                        while (end < len) {
+                            if (css[end] == (UChar)92 && end + 1 < len)
+                                end += 2;
+                            else if (css[end++] == quote)
+                                break;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if (d == '(') ++parens;
-                else if (d == ')') --parens;
-                ++end;
-            }
-
-            if (!parens) {
-                String span = css.substring(i, end - i);
-
-                if (textHasViewportUnit(span)) {
-                    String name = doc->addViewportCalc(span);
-                    String text = "var(";
-                    text += name;
-                    text += ")";
-
-                    for (unsigned k = 0; k < text.length(); ++k)
-                        out.push_back(text[k]);
-                    i = end;
-                    continue;
+                    if (d == '(') ++parens;
+                    else if (d == ')') --parens;
+                    ++end;
                 }
 
-                /* No viewport unit inside: leave the expression untouched. */
-                while (i < end)
-                    out.push_back(css[i++]);
-                continue;
+                if (!parens) {
+                    String span = css.substring(i, end - i);
+
+                    if (textHasViewportUnit(span) || spanContainsVar(span)) {
+                        String name = doc->addViewportCalc(span);
+                        String text = "var(";
+                        text += name;
+                        text += ")";
+
+                        for (unsigned k = 0; k < text.length(); ++k)
+                            out.push_back(text[k]);
+                        i = end;
+                        continue;
+                    }
+
+                    /* Constant expression: leave it for foldCalcConstants(). */
+                    while (i < end)
+                        out.push_back(css[i++]);
+                    continue;
+                }
             }
         }
 
@@ -1246,24 +1290,12 @@ static String rewriteViewportUnits(const String& css, Document* doc)
             String numText = css.substring(start, numEnd - start);
             double number = numText.deprecatedString().toDouble();
 
-            if (i + 1 < len) {
-                UChar u0 = (UChar)toASCIILower(css[i]);
-                UChar u1 = (UChar)toASCIILower(css[i + 1]);
+            if (i < len) {
                 int unitLen = 0;
                 int unitKind = -1;
+                unitLen = (int)viewportUnitAt(css, i, unitKind);
 
-                if (u0 == 'v' && u1 == 'w') {
-                    unitLen = 2; unitKind = 0;
-                } else if (u0 == 'v' && u1 == 'h') {
-                    unitLen = 2; unitKind = 1;
-                } else if (u0 == 'v' && u1 == 'm' && i + 3 < len
-                           && (toASCIILower(css[i + 2]) == 'i' || toASCIILower(css[i + 2]) == 'a')
-                           && toASCIILower(css[i + 3]) == 'n') {
-                    unitLen = 4;
-                    unitKind = (toASCIILower(css[i + 2]) == 'i') ? 2 : 3;
-                }
-
-                bool afterOk = (i + unitLen >= len) || !isUnitChar(css[i + unitLen]);
+                bool afterOk = (unitLen == 0) || (i + unitLen >= len) || !isUnitChar(css[i + unitLen]);
                 if (unitKind >= 0 && afterOk) {
                     /* Keep the unit symbolic instead of baking px: 100vw becomes
                      * var(--agb-vw-100), and Document supplies that variable
@@ -1429,7 +1461,9 @@ void CSSParser::parseSheet(CSSStyleSheet* sheet, const String& string)
 
     String s1 = hoistPageRules(string);
     AGA_CSS_TIME("hoistPageRules", s1);
-    String s2 = rewriteHexAlphaColors(s1, false);
+    String s1b = rewriteColorMix(s1, false, document());
+    AGA_CSS_TIME("rewriteColorMix", s1b);
+    String s2 = rewriteHexAlphaColors(s1b, false);
     AGA_CSS_TIME("rewriteHexAlphaColors", s2);
     String s3 = rewriteViewportUnits(s2, document());
     AGA_CSS_TIME("rewriteViewportUnits", s3);
@@ -3283,6 +3317,438 @@ static String trimCopy(const String& text)
     return text.substring(begin, end - begin);
 }
 
+/* ---- color-mix() --------------------------------------------------------
+ * WB's own controls use `color-mix(in srgb, var(--wb-bg-0) 62%, transparent)`
+ * for tinted surfaces, borders and shadows. The 2008 grammar has no
+ * color-mix() function, so declarations were dropped. Evaluate srgb (and
+ * srgb-linear) mixes here; when a var() is still inside, defer the whole
+ * expression through Document::addViewportCalc() (the same template mechanism
+ * calc() with variables uses) so it is expanded per element at style time. */
+
+static bool parseMixWholePercent(const String& text, double& value)
+{
+    String t = trimCopy(text);
+    unsigned len = t.length();
+    if (!len) return false;
+    unsigned i = 0;
+    bool digit = false;
+    while (i < len && ((t[i] >= '0' && t[i] <= '9') || t[i] == '.')) {
+        if (t[i] >= '0' && t[i] <= '9') digit = true;
+        ++i;
+    }
+    if (!digit) return false;
+    unsigned numEnd = i;
+    while (i < len && (t[i] == ' ' || t[i] == '\t' || t[i] == '\n' || t[i] == '\r')) ++i;
+    if (i >= len || t[i] != '%') return false;
+    ++i;
+    while (i < len && (t[i] == ' ' || t[i] == '\t' || t[i] == '\n' || t[i] == '\r')) ++i;
+    if (i != len) return false;
+    value = t.substring(0, numEnd).deprecatedString().toDouble();
+    return true;
+}
+
+static bool parseMixHexColor(const String& hex, double rgba[4])
+{
+    unsigned len = hex.length();
+    if (len != 3 && len != 4 && len != 6 && len != 8) return false;
+    unsigned vals[8];
+    for (unsigned i = 0; i < len; ++i) {
+        UChar c = hex[i];
+        int v;
+        if (c >= '0' && c <= '9') v = c - '0';
+        else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+        else return false;
+        vals[i] = (unsigned)v;
+    }
+    if (len == 3 || len == 4) {
+        rgba[0] = (vals[0] * 17) / 255.0;
+        rgba[1] = (vals[1] * 17) / 255.0;
+        rgba[2] = (vals[2] * 17) / 255.0;
+        rgba[3] = (len == 4) ? (vals[3] * 17) / 255.0 : 1.0;
+    } else {
+        rgba[0] = (vals[0] * 16 + vals[1]) / 255.0;
+        rgba[1] = (vals[2] * 16 + vals[3]) / 255.0;
+        rgba[2] = (vals[4] * 16 + vals[5]) / 255.0;
+        rgba[3] = (len == 8) ? (vals[6] * 16 + vals[7]) / 255.0 : 1.0;
+    }
+    return true;
+}
+
+struct MixNamedColor { const char* name; unsigned rgb; double alpha; };
+
+static bool parseMixNamedColor(const String& lowerName, double rgba[4])
+{
+    static const MixNamedColor table[] = {
+        { "transparent", 0x000000, 0.0 }, { "black", 0x000000, 1.0 },
+        { "white", 0xffffff, 1.0 }, { "red", 0xff0000, 1.0 },
+        { "green", 0x008000, 1.0 }, { "blue", 0x0000ff, 1.0 },
+        { "yellow", 0xffff00, 1.0 }, { "cyan", 0x00ffff, 1.0 },
+        { "aqua", 0x00ffff, 1.0 }, { "magenta", 0xff00ff, 1.0 },
+        { "fuchsia", 0xff00ff, 1.0 }, { "gray", 0x808080, 1.0 },
+        { "grey", 0x808080, 1.0 }, { "silver", 0xc0c0c0, 1.0 },
+        { "maroon", 0x800000, 1.0 }, { "olive", 0x808000, 1.0 },
+        { "lime", 0x00ff00, 1.0 }, { "teal", 0x008080, 1.0 },
+        { "navy", 0x000080, 1.0 }, { "purple", 0x800080, 1.0 },
+        { "orange", 0xffa500, 1.0 }, { "pink", 0xffc0cb, 1.0 },
+        { "brown", 0xa52a2a, 1.0 }, { "gold", 0xffd700, 1.0 },
+        { "indigo", 0x4b0082, 1.0 }, { "violet", 0xee82ee, 1.0 },
+        { "coral", 0xff7f50, 1.0 }, { "crimson", 0xdc143c, 1.0 },
+        { "tomato", 0xff6347, 1.0 }, { "salmon", 0xfa8072, 1.0 },
+        { "khaki", 0xf0e68c, 1.0 }, { "beige", 0xf5f5dc, 1.0 },
+        { "ivory", 0xfffff0, 1.0 }, { "lavender", 0xe6e6fa, 1.0 },
+        { "wheat", 0xf5deb3, 1.0 }, { "tan", 0xd2b48c, 1.0 },
+        { "chocolate", 0xd2691e, 1.0 }, { "firebrick", 0xb22222, 1.0 },
+        { "darkred", 0x8b0000, 1.0 }, { "darkgreen", 0x006400, 1.0 },
+        { "darkblue", 0x00008b, 1.0 }, { "darkgray", 0xa9a9a9, 1.0 },
+        { "darkgrey", 0xa9a9a9, 1.0 }, { "lightgray", 0xd3d3d3, 1.0 },
+        { "lightgrey", 0xd3d3d3, 1.0 }, { "whitesmoke", 0xf5f5f5, 1.0 }
+    };
+    for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+        if (lowerName == String(table[i].name)) {
+            unsigned rgb = table[i].rgb;
+            rgba[0] = ((rgb >> 16) & 0xff) / 255.0;
+            rgba[1] = ((rgb >> 8) & 0xff) / 255.0;
+            rgba[2] = (rgb & 0xff) / 255.0;
+            rgba[3] = table[i].alpha;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool parseMixColorFunction(const String& func, const String& inner, double rgba[4])
+{
+    /* rgb()/rgba(): comma or whitespace separated, optional / alpha. */
+    std::vector<String> tokens;
+    unsigned start = 0;
+    unsigned len = inner.length();
+    for (unsigned i = 0; i <= len; ++i) {
+        UChar c = (i < len) ? inner[i] : (UChar)' ';
+        bool sep = (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == '/');
+        if (sep) {
+            if (i > start)
+                tokens.push_back(inner.substring(start, i - start));
+            start = i + 1;
+        }
+    }
+    if (tokens.size() < 3 || tokens.size() > 4) return false;
+    for (unsigned k = 0; k < 3; ++k) {
+        String tok = tokens[k];
+        bool percent = tok.length() > 0 && tok[tok.length() - 1] == '%';
+        String num = percent ? tok.substring(0, tok.length() - 1) : tok;
+        double v = num.deprecatedString().toDouble();
+        v = percent ? (v / 100.0) : (v / 255.0);
+        if (v < 0) v = 0;
+        if (v > 1) v = 1;
+        rgba[k] = v;
+    }
+    rgba[3] = 1.0;
+    if (tokens.size() == 4) {
+        String tok = tokens[3];
+        bool percent = tok.length() > 0 && tok[tok.length() - 1] == '%';
+        String num = percent ? tok.substring(0, tok.length() - 1) : tok;
+        double a = num.deprecatedString().toDouble();
+        if (percent) a /= 100.0;
+        if (a < 0) a = 0;
+        if (a > 1) a = 1;
+        rgba[3] = a;
+    }
+    (void)func;
+    return true;
+}
+
+/* Parses one <color> [<percentage>]? argument of color-mix(). */
+static bool parseMixColorArgument(const String& raw, double rgba[4], double& pct, bool& hasPct)
+{
+    String s = trimCopy(raw);
+    hasPct = false;
+    pct = 0;
+    if (s.isEmpty()) return false;
+
+    /* Leading percentage form: `30% red`. */
+    {
+        unsigned i = 0, len = s.length();
+        bool digit = false;
+        while (i < len && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.')) {
+            if (s[i] >= '0' && s[i] <= '9') digit = true;
+            ++i;
+        }
+        if (digit) {
+            unsigned numEnd = i;
+            unsigned j = i;
+            while (j < len && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r')) ++j;
+            if (j < len && s[j] == '%') {
+                pct = s.substring(0, numEnd).deprecatedString().toDouble();
+                hasPct = true;
+                s = trimCopy(s.substring(j + 1));
+                if (s.isEmpty()) return false;
+            }
+        }
+    }
+
+    unsigned len = s.length();
+    unsigned pos = 0;
+    if (s[0] == '#') {
+        unsigned j = 1;
+        while (j < len && ((s[j] >= '0' && s[j] <= '9') || (s[j] >= 'a' && s[j] <= 'f')
+                           || (s[j] >= 'A' && s[j] <= 'F'))) ++j;
+        String hex = s.substring(1, j - 1);
+        if (!parseMixHexColor(hex, rgba)) return false;
+        pos = j;
+    } else {
+        UChar c0 = s[0];
+        if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z'))) return false;
+        unsigned j = 0;
+        while (j < len && ((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z')
+                           || s[j] == '-')) ++j;
+        String ident = s.substring(0, j);
+        String lowerIdent = ident.lower();
+        if (j < len && s[j] == '(') {
+            if (lowerIdent != String("rgb") && lowerIdent != String("rgba"))
+                return false;
+            unsigned close = j + 1;
+            int depth = 1;
+            while (close < len && depth) {
+                if (s[close] == '(') ++depth;
+                else if (s[close] == ')') --depth;
+                ++close;
+            }
+            if (depth) return false;
+            String inner = s.substring(j + 1, close - 1 - (j + 1));
+            if (!parseMixColorFunction(lowerIdent, inner, rgba)) return false;
+            pos = close;
+        } else {
+            if (!parseMixNamedColor(lowerIdent, rgba)) return false;
+            pos = j;
+        }
+    }
+
+    String rest = trimCopy(s.substring(pos));
+    if (!rest.isEmpty()) {
+        if (hasPct) return false;
+        if (!parseMixWholePercent(rest, pct)) return false;
+        hasPct = true;
+    }
+    return true;
+}
+
+static double mixLinearToSrgb(double v)
+{
+    if (v <= 0.0031308) return 12.92 * v;
+    return 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+}
+
+static double mixSrgbToLinear(double v)
+{
+    if (v <= 0.04045) return v / 12.92;
+    return pow((v + 0.055) / 1.055, 2.4);
+}
+
+/* Evaluates a whole `color-mix(...)` call; returns false when unsupported or
+ * malformed (the declaration is then left for the parser to drop). */
+static bool evaluateColorMix(const String& span, String& result)
+{
+    unsigned open = 0;
+    while (open < span.length() && span[open] != '(') ++open;
+    if (open == 0 || open + 1 >= span.length()) return false;
+    String inner = span.substring(open + 1, span.length() - open - 2);
+
+    std::vector<String> parts;
+    unsigned start = 0;
+    int depth = 0;
+    for (unsigned i = 0; i <= inner.length(); ++i) {
+        UChar c = (i < inner.length()) ? inner[i] : (UChar)',';
+        if (c == '(') ++depth;
+        else if (c == ')') { if (depth) --depth; }
+        else if (c == ',' && depth == 0) {
+            parts.push_back(trimCopy(inner.substring(start, i - start)));
+            start = i + 1;
+        }
+    }
+    if (parts.size() != 3) return false;
+
+    String space = trimCopy(parts[0]).lower();
+    if (!space.startsWith(String("in "))) return false;
+    String cs = trimCopy(space.substring(3));
+    bool linear = false;
+    if (cs == String("srgb")) linear = false;
+    else if (cs == String("srgb-linear")) linear = true;
+    else return false;
+
+    double c1[4], c2[4], p1 = 0, p2 = 0;
+    bool has1 = false, has2 = false;
+    if (!parseMixColorArgument(parts[1], c1, p1, has1)) return false;
+    if (!parseMixColorArgument(parts[2], c2, p2, has2)) return false;
+
+    if (!has1 && !has2) { p1 = 50; p2 = 50; }
+    else if (!has1) p1 = 100 - p2;
+    else if (!has2) p2 = 100 - p1;
+
+    if (p1 < 0) p1 = 0;
+    if (p2 < 0) p2 = 0;
+    double sum = p1 + p2;
+    if (sum <= 0) {
+        result = String("rgba(0, 0, 0, 0)");
+        return true;
+    }
+    double w1 = p1 / sum;
+    double w2 = p2 / sum;
+    double alphaMult = (sum < 100.0) ? (sum / 100.0) : 1.0;
+
+    double a = w1 * c1[3] + w2 * c2[3];
+    double out[3];
+    for (int k = 0; k < 3; ++k) {
+        double v1 = c1[k], v2 = c2[k];
+        if (linear) {
+            v1 = mixSrgbToLinear(v1);
+            v2 = mixSrgbToLinear(v2);
+        }
+        double premul = v1 * c1[3] * w1 + v2 * c2[3] * w2;
+        double v = (a > 0) ? (premul / a) : 0.0;
+        if (linear)
+            v = mixLinearToSrgb(v);
+        if (v < 0) v = 0;
+        if (v > 1) v = 1;
+        out[k] = v;
+    }
+    a *= alphaMult;
+    if (a < 0) a = 0;
+    if (a > 1) a = 1;
+
+    int R = (int)(out[0] * 255.0 + 0.5);
+    int G = (int)(out[1] * 255.0 + 0.5);
+    int B = (int)(out[2] * 255.0 + 0.5);
+    result = String::format("rgba(%d, %d, %d, %.4f)", R, G, B, a);
+    return true;
+}
+
+static String rewriteColorMix(const String& css, bool valueOnly, Document* doc)
+{
+    if (!css.contains("color-mix"))
+        return css;
+
+    unsigned len = css.length();
+    std::vector<UChar> out;
+    out.reserve(len + 32);
+    unsigned depth = 0;
+    bool inDecl = valueOnly;
+    bool changed = false;
+    unsigned i = 0;
+
+    while (i < len) {
+        UChar c = css[i];
+
+        if (c == '/' && i + 1 < len && css[i + 1] == '*') {
+            while (i < len) {
+                out.push_back(css[i]);
+                if (css[i] == '*' && i + 1 < len && css[i + 1] == '/') {
+                    out.push_back(css[i + 1]);
+                    i += 2;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            UChar quote = c;
+            out.push_back(c);
+            ++i;
+            while (i < len) {
+                UChar d = css[i];
+                out.push_back(d);
+                ++i;
+                if (d == (UChar)92 && i < len) {
+                    out.push_back(css[i]);
+                    ++i;
+                } else if (d == quote) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ((c == 'u' || c == 'U') && i + 3 < len
+            && toASCIILower(css[i + 1]) == 'r' && toASCIILower(css[i + 2]) == 'l'
+            && css[i + 3] == '(') {
+            int parens = 0;
+            while (i < len) {
+                UChar d = css[i];
+                out.push_back(d);
+                ++i;
+                if (d == '(') ++parens;
+                else if (d == ')' && --parens == 0) break;
+            }
+            continue;
+        }
+        if (c == '{') { ++depth; inDecl = false; out.push_back(c); ++i; continue; }
+        if (c == '}') { if (depth) --depth; inDecl = false; out.push_back(c); ++i; continue; }
+        if (c == ';') { inDecl = false; out.push_back(c); ++i; continue; }
+        if (c == ':' && depth > 0) { inDecl = true; out.push_back(c); ++i; continue; }
+
+        if (inDecl && i + 10 <= len && toASCIILower(css[i]) == 'c'
+            && toASCIILower(css[i + 1]) == 'o' && toASCIILower(css[i + 2]) == 'l'
+            && toASCIILower(css[i + 3]) == 'o' && toASCIILower(css[i + 4]) == 'r'
+            && css[i + 5] == '-' && toASCIILower(css[i + 6]) == 'm'
+            && toASCIILower(css[i + 7]) == 'i' && toASCIILower(css[i + 8]) == 'x'
+            && css[i + 9] == '(') {
+            unsigned end = i + 10;
+            int parens = 1;
+            while (end < len && parens) {
+                UChar d = css[end];
+                if (d == '"' || d == '\'') {
+                    UChar quote = d;
+                    ++end;
+                    while (end < len) {
+                        if (css[end] == (UChar)92 && end + 1 < len) end += 2;
+                        else if (css[end++] == quote) break;
+                    }
+                    continue;
+                }
+                if (d == '(') ++parens;
+                else if (d == ')') --parens;
+                ++end;
+            }
+            if (!parens) {
+                String span = css.substring(i, end - i);
+                if (spanContainsVar(span)) {
+                    if (doc) {
+                        String name = doc->addViewportCalc(span);
+                        String repl = "var(";
+                        repl += name;
+                        repl += ")";
+                        for (unsigned k = 0; k < repl.length(); ++k)
+                            out.push_back(repl[k]);
+                        changed = true;
+                        i = end;
+                        continue;
+                    }
+                    for (unsigned k = i; k < end; ++k) out.push_back(css[k]);
+                    i = end;
+                    continue;
+                }
+                String evaluated;
+                if (evaluateColorMix(span, evaluated)) {
+                    for (unsigned k = 0; k < evaluated.length(); ++k)
+                        out.push_back(evaluated[k]);
+                    changed = true;
+                    i = end;
+                    continue;
+                }
+                for (unsigned k = i; k < end; ++k) out.push_back(css[k]);
+                i = end;
+                continue;
+            }
+        }
+
+        out.push_back(c);
+        ++i;
+    }
+
+    if (!changed) return css;
+    return String(&out[0], (unsigned)out.size());
+}
+
 /* One pass over var(--x[, fallback]) using the custom properties of one
  * element. `invalid` is set when a variable is unknown and has no fallback
  * (the declaration is then invalid at computed-value time). */
@@ -3406,7 +3872,7 @@ bool CSSParser::parseExpandedValue(int propId, const String& text, bool importan
     sub.styleElement = styleElement;
     sub.id = propId;
     sub.important = important;
-    sub.setupParser("@-webkit-value{", foldCalcConstants(rewriteViewportUnits(rewriteHexAlphaColors(text, true), document())), "} ");
+    sub.setupParser("@-webkit-value{", foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteColorMix(rewriteHexAlphaColors(text, true), true, document()), document()))), "} ");
 
     currentParser = &sub;
     cssyyparse(&sub);
@@ -3466,8 +3932,11 @@ bool CSSParser::parseValue(CSSMutableStyleDeclaration *declaration, int _id, con
     styleElement = declaration->stylesheet();
 
     {
-        String text = foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteHexAlphaColors(string, true), document())),
-                                        m_valueFontPx, m_valueRootFontPx);
+        String preText = rewriteHexAlphaColors(string, true);
+        preText = rewriteColorMix(preText, true, document());
+        preText = rewriteViewportUnits(preText, document());
+        preText = rewriteCustomPropertyNames(preText);
+        String text = foldCalcConstants(preText, m_valueFontPx, m_valueRootFontPx);
 
         /* Fold bare rem lengths when the root font size is available (the
          * per-element pass and inline styles do know it). A stylesheet parse
@@ -3595,7 +4064,7 @@ bool CSSParser::parseDeclaration(CSSMutableStyleDeclaration *declaration, const 
 {
     styleElement = declaration->stylesheet();
 
-    String declText = foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteHexAlphaColors(string, true), document())));
+    String declText = foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteColorMix(rewriteHexAlphaColors(string, true), true, document()), document())));
     setupParser("@-webkit-decls{", declText, "} ");
 
     CSSParser* old = currentParser;

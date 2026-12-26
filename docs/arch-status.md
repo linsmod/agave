@@ -1,6 +1,6 @@
 # agave 现状：能力、已知限制与验证入口
 
-> 状态：**当前态，最后核对 2026-12-25**。本文只回答"现在能做什么、哪些是已知限制"。
+> 状态：**当前态，最后核对 2026-12-26**。本文只回答"现在能做什么、哪些是已知限制"。
 > 架构与所有权见 [arch-overview.md](arch-overview.md)；待办与验收标准见 [plan-roadmap.md](plan-roadmap.md)；
 > 历史根因与设计取舍见 [hist-lessons.md](hist-lessons.md)；API 级缺口见
 > [arch-capability-gaps.md](arch-capability-gaps.md)；函数级锚点见 [ref-code-index.md](ref-code-index.md)。
@@ -13,7 +13,7 @@
 | JS / DOM | ant VM、DOM 桥、事件（鼠标/键盘/IME/输入）、computed style、选择器、`history` state、真实 DOM 集合、每 frame 一个 Window 代理；页面脚本按 **classic script** 语义执行（顶层 `var`/`function` 落到 `window`，R66）；**每 frame 一个 realm**（iframe 独立全局/intrinsics/wrapper，`var` 不串帧；`AGB_PER_FRAME_REALM=0` 回退旧模型）；`location`/`history` 是 document-scoped（R132：子 frame 读自己的 URL/历史，`document.location === window.location`，`parent.location` 读父文档）；文档生命周期 `document.readyState` 是真实状态（`loading`/`interactive`/`complete`，R93），`document.currentScript` 指向正在执行的 `<script>`（R95） | R27/R31/R34–R37/R45/R66/R67/R93/R95/R132 + [design-per-frame-realm.md](design-per-frame-realm.md) |
 | Web Components / Shadow DOM | `customElements`（define/get/whenDefined/upgrade + 构造器执行 + 生命周期）、`HTMLTemplateElement.content`、`attachShadow`/`ShadowRoot`（open/closed）、构造式 `CSSStyleSheet` + `adoptedStyleSheets`；**样式作用域**（页面/组件规则互不进入，`:host`/`:host(...)`/`::slotted()`/`::part()`）；**slot 分发**（`assignedNodes`/`assignedElements`/`assignedSlot`、`slotchange` 微任务合并、未分配 light 节点不渲染）；`document.createTreeWalker`（SHOW/FILTER/REJECT/SKIP）；`requestFullscreen`/`exitFullscreen`（`fullscreenElement` + `fullscreenchange`，窗口级全屏未接） | R188；限制见 [arch-capability-gaps.md](arch-capability-gaps.md) §1.1；`run_shadow_tests.ps1`（40 断言） |
 | 模块加载 | 入口 module 单槽等待（等待期间到达的数据不提前解析，R50）、解析调用栈内求值、延迟模块 flush；三条泳道时序 | [arch-module-loading.md](arch-module-loading.md) |
-| CSS | 自定义属性/`var()`、`display:flex`/blockify、`gap`、`aspect-ratio`、`:is()`/`:where()`、媒体查询与深色模式、`box-shadow`、常量 `calc()`、圆角裁剪、长度单位含 `rem`/`em`（R165） | R39–R43；能力矩阵见 [arch-capability-gaps.md](arch-capability-gaps.md) §2 |
+| CSS | 自定义属性/`var()`（含运行时覆盖驱动后代重算，R215）、`display:flex`/blockify、grid 基础布局、`gap`、`aspect-ratio`、`:is()`/`:where()`、媒体查询与深色模式、`box-shadow`、`calc()`/`min()`/`max()`/`clamp()`（常量与含 `var()` 运行时模板，R214）、`color-mix(in srgb/srgb-linear, …)`（R214）、视口单位含 `vw/vh/vmin/vmax` 与 `dvh/svh/lvh`（R214）、`:focus-visible`（匹配口径暂同 `:focus`，R214）、圆角裁剪、长度单位含 `rem`/`em`（R165），以及 `CSS.supports()` 对 grid/shorthand 不再误报 false（R214） | R39–R43；能力矩阵见 [arch-capability-gaps.md](arch-capability-gaps.md) §2；回归 `tools/pages/compat_css_fetch.html`（`run_layout_tests.ps1`） |
 | 网络 | WinHTTP 后端、HTTP 缓存、代理解析、重定向、MIME/下载决策、`[netlog]` | [dev-debugging.md](dev-debugging.md) |
 | Worker / wasm | 真 Worker（独立线程 + isolate）、wasm 解释执行（导入/内存/表/全局/SIMD） | R19/R22 |
 | 下载 | 进程级 `DownloadManager`、`.part` 后 rename、三层状态 API、`agave://downloads` 面板 | [arch-downloads.md](arch-downloads.md) |
@@ -50,7 +50,8 @@ ant 的反直觉行为（字面量属性名、`typeof`、`delete` 等）见 [ref
   `visible` 标志，R150）；回到可见时整幅重绘一次（跳过期间的帧没画过）。布局仍是按需的：hidden 页的
   几何读（`offsetWidth`/`getBoundingClientRect`…）会内部 `updateLayout()`。这是 S3（每 view 一条
   引擎线程）的前置：K 条线程不能都去画看不见的 view。
-- **CSS 边界**：grid 布局未实现（降级成 block）；`position:sticky` 已支持（R82，绘制/命中/几何随滚动平移，
+- **CSS 边界**：grid 基础布局可用（R213 修 auto-fill 缩放/auto-height；完整 Grid 2 语义仍有限，以
+  `tools/pages/layout/grid_*.html` 对拍为准，`CSS.supports('display','grid')` 已为 true，R214）；`position:sticky` 已支持（R82，绘制/命中/几何随滚动平移，
   滚动时整视口重绘）；transform 做了
   translate/scale/rotate 的绘制与变换感知的脏矩形（hit-test、stacking context 未做，R52/R55），
   文字字形也跟随同一矩阵（R80，`Font::drawGlyphs()` 走 picasso 的 text matrix）；`vw/vh`、`@media` 断点
@@ -89,6 +90,7 @@ ant 的反直觉行为（字面量属性名、`typeof`、`delete` 等）见 [ref
   中文双击按 UAX#29 单字成段（Chrome 用 ICU 词典选 2~3 字词）；`Selection` 只有单 range（2008 不支持不连续选区）；
   `Range.getBoundingClientRect()` 的行盒 top/height 与 Chrome 一致，宽度随字体度量差几个百分点；
   窗口失焦（`WM_KILLFOCUS`）会让选区转灰，但**tab 切换**走的不是这条路径（未见 inactive 配色）。
+- **CSS 兼容近似的两处口径（R214）**：`:focus-visible` 暂等同 `:focus`（鼠标点击聚焦也命中，未做键盘/指针输入模态判断）；`color-mix()` 只实现 `in srgb` / `in srgb-linear` 与 hex/rgb/rgba/常用 named/`transparent`（`oklab`/`lch`/`currentColor` 等不支持）。shadow DOM 级联已按外层普通声明优先、内层 `!important` 优先处理（R214）。
 - **下载面板仍是普通 realm**（没有独立生命周期），面板每次打开重新读快照；后续见 [plan-roadmap.md](plan-roadmap.md)。
 
 ## 3. 怎么验证

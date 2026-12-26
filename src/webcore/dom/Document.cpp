@@ -2180,6 +2180,15 @@ void Document::noteViewportUnit(int kind, double number, const String& variableN
  * var(<name>) into the stylesheet. */
 String Document::addViewportCalc(const String& calcText)
 {
+    /* The registry also carries runtime templates for calc()/color-mix()
+     * containing var(); inline styles call this on every parseValue(), so a
+     * duplicate expression must reuse its existing variable name instead of
+     * growing m_viewportCalcTemplates forever. */
+    for (unsigned i = 0; i < m_viewportCalcTemplates.size(); ++i) {
+        if (m_viewportCalcTemplates[i] == calcText)
+            return String::format("--vwunit-calc-%d", (int)i + 1);
+    }
+
     m_viewportCalcTemplates.append(calcText);
     m_viewportProperties = 0;
 
@@ -2251,28 +2260,38 @@ static String substituteViewportUnitsInText(const String& text, int vw, int vh)
             while (i < len && ((text[i] >= '0' && text[i] <= '9') || text[i] == '.'))
                 ++i;
 
-            if (i + 1 < len) {
+            if (i < len) {
                 UChar u0 = text[i];
-                UChar u1 = text[i + 1];
+                unsigned p = i;
+                if (u0 >= 'A' && u0 <= 'Z') u0 = (UChar)(u0 + 32);
+                /* Dynamic/small/large viewport prefixes (dvh/svh/lvh, dvw...)
+                 * equal the visible viewport on this desktop target. */
+                if ((u0 == 'd' || u0 == 's' || u0 == 'l') && i + 1 < len) {
+                    UChar next = text[i + 1];
+                    if (next >= 'A' && next <= 'Z') next = (UChar)(next + 32);
+                    if (next == 'v') p = i + 1;
+                }
+                UChar v0 = text[p];
+                UChar v1 = (p + 1 < len) ? text[p + 1] : 0;
                 int unitLen = 0;
                 double base = 0;
 
-                if (u0 >= 'A' && u0 <= 'Z') u0 = (UChar)(u0 + 32);
-                if (u1 >= 'A' && u1 <= 'Z') u1 = (UChar)(u1 + 32);
+                if (v0 >= 'A' && v0 <= 'Z') v0 = (UChar)(v0 + 32);
+                if (v1 >= 'A' && v1 <= 'Z') v1 = (UChar)(v1 + 32);
 
-                if (u0 == 'v' && u1 == 'w') {
-                    unitLen = 2; base = vw;
-                } else if (u0 == 'v' && u1 == 'h') {
-                    unitLen = 2; base = vh;
-                } else if (u0 == 'v' && u1 == 'm' && i + 3 < len) {
-                    UChar u2 = text[i + 2];
-                    UChar u3 = text[i + 3];
+                if (v0 == 'v' && v1 == 'w') {
+                    unitLen = (int)(p - i) + 2; base = vw;
+                } else if (v0 == 'v' && v1 == 'h') {
+                    unitLen = (int)(p - i) + 2; base = vh;
+                } else if (v0 == 'v' && v1 == 'm' && p + 3 < len) {
+                    UChar u2 = text[p + 2];
+                    UChar u3 = text[p + 3];
 
                     if (u2 >= 'A' && u2 <= 'Z') u2 = (UChar)(u2 + 32);
                     if (u3 >= 'A' && u3 <= 'Z') u3 = (UChar)(u3 + 32);
 
                     if ((u2 == 'i' || u2 == 'a') && u3 == 'n') {
-                        unitLen = 4;
+                        unitLen = (int)(p - i) + 4;
                         base = (u2 == 'i') ? (vw < vh ? vw : vh) : (vw > vh ? vw : vh);
                     }
                 }

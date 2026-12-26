@@ -153,7 +153,13 @@ class StyledElement;
         void adjustSmallRenderStyle(RenderStyle* style, Element *e);
     
         void addMatchedRule(CSSRuleData* rule) { m_matchedRules.append(rule); }
-        void addMatchedDeclaration(CSSMutableStyleDeclaration* decl) { m_matchedDecls.append(decl); }
+        void addMatchedDeclaration(CSSMutableStyleDeclaration* decl, int scope = 0) {
+            m_matchedDecls.append(decl);
+            m_matchedDeclScopes.append(scope);
+        }
+        /* True when the declaration comes from a shadow tree hosted by the
+         * element being styled (an encapsulation "inner context"). */
+        bool isInnerMatchedDecl(unsigned i) const;
 
         void matchRules(CSSRuleSet* rules, int& firstRuleIndex, int& lastRuleIndex);
         void matchRulesForList(CSSRuleDataList* rules, int& firstRuleIndex, int& lastRuleIndex);
@@ -224,6 +230,9 @@ class StyledElement;
         // and then a second time for all the remaining properties.  We then do the same two passes
         // for any !important rules.
         Vector<CSSMutableStyleDeclaration*> m_matchedDecls;
+        /* Parallel to m_matchedDecls: the shadow scope of the rule each
+         * declaration came from (-1/0 for UA/document, >0 for shadow sheets). */
+        Vector<int> m_matchedDeclScopes;
 
         /* Custom properties of the element being resolved (see
          * resolveCustomProperties), and a small cache of var()-expanded values

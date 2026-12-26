@@ -1796,7 +1796,14 @@
    * document base (fetch('app.wasm') used to hit the network verbatim). */
   if (typeof Promise === 'function') {
     g.fetch = function (input, init) {
-      var url = g.__agbResolveUrl((typeof input === 'string') ? input : (input && input.url));
+      /* Fetch accepts a string, a URL object (new URL(...): our polyfill has
+       * .href/toString(), not .url), or a Request-like object with .url. */
+      var raw;
+      if (typeof input === 'string') raw = input;
+      else if (input && typeof input.url === 'string' && input.url) raw = input.url;
+      else if (input && typeof input.href === 'string') raw = input.href;
+      else raw = String(input);
+      var url = g.__agbResolveUrl(raw);
       var opts = init || {};
       var method = String(opts.method || 'GET').toUpperCase();
       var ctype = '';

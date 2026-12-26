@@ -291,6 +291,7 @@ void CSSStyleSelector::init()
     element = 0;
     m_currentShadowHost = 0;
     m_matchedDecls.clear();
+    m_matchedDeclScopes.clear();
     m_ruleList = 0;
     m_collectRulesOnly = false;
     m_rootDefaultStyle = 0;
@@ -404,7 +405,7 @@ void CSSStyleSelector::matchRules(CSSRuleSet* rules, int& firstRuleIndex, int& l
     // Now transfer the set of matched rules over to our list of decls.
     if (!m_collectRulesOnly) {
         for (unsigned i = 0; i < m_matchedRules.size(); i++)
-            addMatchedDeclaration(m_matchedRules[i]->rule()->declaration());
+            addMatchedDeclaration(m_matchedRules[i]->rule()->declaration(), m_matchedRules[i]->scope());
     } else {
         for (unsigned i = 0; i < m_matchedRules.size(); i++) {
             if (!m_ruleList)
@@ -637,6 +638,7 @@ void CSSStyleSelector::initForStyleResolve(Element* e, RenderStyle* defaultParen
     style = 0;
     
     m_matchedDecls.clear();
+    m_matchedDeclScopes.clear();
 
     m_ruleList = 0;
 
@@ -1714,6 +1716,7 @@ bool CSSStyleSelector::checkOneSelector(CSSSelector* sel, Element* e, bool isAnc
                 break;
             }
             case CSSSelector::PseudoFocus:
+            case CSSSelector::PseudoFocusVisible:
                 if (e && e->focused() && e->document()->frame()->isActive())
                     return true;
                 break;
@@ -2066,11 +2069,22 @@ static Length convertToLength(CSSPrimitiveValue *primitiveValue, RenderStyle *st
     return l;
 }
 
+bool CSSStyleSelector::isInnerMatchedDecl(unsigned i) const
+{
+    if (!element || i >= m_matchedDeclScopes.size())
+        return false;
+    return m_matchedDeclScopes[i] > element->shadowScope();
+}
+
 /* Builds the custom property map of the element being resolved: the parent's
  * map (inherited, shared until we write) updated by every '--x' declaration the
  * element matched, in cascade order. m_matchedDecls is sorted from lowest to
  * highest priority, so a later declaration overrides an earlier one; !important
- * declarations are applied after the normal ones. */
+ * declarations are applied after the normal ones.
+ *
+ * Shadow scoping: for normal declarations the outer tree beats a shadow tree's
+ * :host rule regardless of specificity; for !important declarations the inner
+ * (shadow) tree wins. Within each context the sorted order is preserved. */
 void CSSStyleSelector::resolveCustomProperties(RenderStyle* parentStyle)
 {
     RefPtr<StyleCustomPropertyData> properties;
@@ -2092,22 +2106,28 @@ void CSSStyleSelector::resolveCustomProperties(RenderStyle* parentStyle)
     }
 
     for (int importantPass = 0; importantPass < 2; ++importantPass) {
-        for (unsigned i = 0; i < m_matchedDecls.size(); ++i) {
-            CSSMutableStyleDeclaration* decl = m_matchedDecls[i];
-            DeprecatedValueListConstIterator<CSSProperty> end;
-
-            for (DeprecatedValueListConstIterator<CSSProperty> it = decl->valuesIterator(); it != end; ++it) {
-                const CSSProperty& current = *it;
-
-                if (current.id() != CSS_PROP_CUSTOM_PROPERTY)
+        bool innerFirst = (importantPass == 0);
+        for (int cls = 0; cls < 2; ++cls) {
+            bool wantInner = innerFirst ? (cls == 0) : (cls == 1);
+            for (unsigned i = 0; i < m_matchedDecls.size(); ++i) {
+                if (isInnerMatchedDecl(i) != wantInner)
                     continue;
-                if (current.isImportant() != (importantPass != 0))
-                    continue;
-                if (!copied) {
-                    properties = properties->copy();
-                    copied = true;
+                CSSMutableStyleDeclaration* decl = m_matchedDecls[i];
+                DeprecatedValueListConstIterator<CSSProperty> end;
+
+                for (DeprecatedValueListConstIterator<CSSProperty> it = decl->valuesIterator(); it != end; ++it) {
+                    const CSSProperty& current = *it;
+
+                    if (current.id() != CSS_PROP_CUSTOM_PROPERTY)
+                        continue;
+                    if (current.isImportant() != (importantPass != 0))
+                        continue;
+                    if (!copied) {
+                        properties = properties->copy();
+                        copied = true;
+                    }
+                    properties->setProperty(current.customName(), current.rawValue());
                 }
-                properties->setProperty(current.customName(), current.rawValue());
             }
         }
     }
@@ -2171,52 +2191,62 @@ void CSSStyleSelector::applyExpandedProperty(int propId, const String& text)
 void CSSStyleSelector::applyDeclarations(bool applyFirst, bool isImportant,
                                          int startIndex, int endIndex)
 {
-    if (startIndex == -1) return;
-    for (int i = startIndex; i <= endIndex; i++) {
-        CSSMutableStyleDeclaration* decl = m_matchedDecls[i];
-        DeprecatedValueListConstIterator<CSSProperty> end;
-        for (DeprecatedValueListConstIterator<CSSProperty> it = decl->valuesIterator(); it != end; ++it) {
-            const CSSProperty& current = *it;
-            /* '--x: value' was already folded into m_customProperties. */
-            if (current.id() == CSS_PROP_CUSTOM_PROPERTY)
-                continue;
-            // give special priority to font-xxx, color properties
-            if (isImportant == current.isImportant()) {
-                bool first;
-                switch(current.id()) {
-                    case CSS_PROP_LINE_HEIGHT:
-                        m_lineHeightValue = current.value();
-                        m_lineHeightRawValue = current.rawValue();
-                        first = !applyFirst; // we apply line-height later
-                        break;
-                    case CSS_PROP_COLOR:
-                    case CSS_PROP_DIRECTION:
-                    case CSS_PROP_DISPLAY:
-                    case CSS_PROP_FONT:
-                    case CSS_PROP_FONT_SIZE:
-                    case CSS_PROP_FONT_STYLE:
-                    case CSS_PROP_FONT_FAMILY:
-                    case CSS_PROP_FONT_WEIGHT:
-                    case CSS_PROP__WEBKIT_TEXT_SIZE_ADJUST:
-                    case CSS_PROP_FONT_VARIANT:
-                        // these have to be applied first, because other properties use the computed
-                        // values of these porperties.
-                        first = true;
-                        break;
-                    default:
-                        first = false;
-                        break;
-                }
-                if (first == applyFirst) {
-                    if (!current.rawValue().isEmpty()) {
-                        /* The value still contains var(): resolve it against
-                         * the custom properties of this element. */
-                        String expanded = CSSParser::expandVariables(current.rawValue(), m_customProperties.get());
+    if (startIndex == -1 || endIndex < startIndex) return;
 
-                        if (!expanded.isNull())
-                            applyExpandedProperty(current.id(), expanded);
-                    } else
-                        applyProperty(current.id(), current.value());
+    /* Same encapsulation-context ordering as resolveCustomProperties():
+     * normal declarations from the outer tree beat a shadow :host rule,
+     * important declarations from the shadow tree beat the outer tree. */
+    bool innerFirst = !isImportant;
+    for (int cls = 0; cls < 2; ++cls) {
+        bool wantInner = innerFirst ? (cls == 0) : (cls == 1);
+        for (int i = startIndex; i <= endIndex; i++) {
+            if (isInnerMatchedDecl((unsigned)i) != wantInner)
+                continue;
+            CSSMutableStyleDeclaration* decl = m_matchedDecls[i];
+            DeprecatedValueListConstIterator<CSSProperty> end;
+            for (DeprecatedValueListConstIterator<CSSProperty> it = decl->valuesIterator(); it != end; ++it) {
+                const CSSProperty& current = *it;
+                /* '--x: value' was already folded into m_customProperties. */
+                if (current.id() == CSS_PROP_CUSTOM_PROPERTY)
+                    continue;
+                // give special priority to font-xxx, color properties
+                if (isImportant == current.isImportant()) {
+                    bool first;
+                    switch(current.id()) {
+                        case CSS_PROP_LINE_HEIGHT:
+                            m_lineHeightValue = current.value();
+                            m_lineHeightRawValue = current.rawValue();
+                            first = !applyFirst; // we apply line-height later
+                            break;
+                        case CSS_PROP_COLOR:
+                        case CSS_PROP_DIRECTION:
+                        case CSS_PROP_DISPLAY:
+                        case CSS_PROP_FONT:
+                        case CSS_PROP_FONT_SIZE:
+                        case CSS_PROP_FONT_STYLE:
+                        case CSS_PROP_FONT_FAMILY:
+                        case CSS_PROP_FONT_WEIGHT:
+                        case CSS_PROP__WEBKIT_TEXT_SIZE_ADJUST:
+                        case CSS_PROP_FONT_VARIANT:
+                            // these have to be applied first, because other properties use the computed
+                            // values of these porperties.
+                            first = true;
+                            break;
+                        default:
+                            first = false;
+                            break;
+                    }
+                    if (first == applyFirst) {
+                        if (!current.rawValue().isEmpty()) {
+                            /* The value still contains var(): resolve it against
+                             * the custom properties of this element. */
+                            String expanded = CSSParser::expandVariables(current.rawValue(), m_customProperties.get());
+
+                            if (!expanded.isNull())
+                                applyExpandedProperty(current.id(), expanded);
+                        } else
+                            applyProperty(current.id(), current.value());
+                    }
                 }
             }
         }
