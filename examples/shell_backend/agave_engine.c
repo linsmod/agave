@@ -392,11 +392,23 @@ static void ae_damage(AgaveWebView* v, int x, int y, int width, int height, void
         ae->cb.on_damage((AgaveWebView*)ae, x, y, width, height, ae->user);
 }
 
+static int ae_check_runtime_scripts(char* err, int err_size);
+
 static AgaveWebView* ae_create(void* parent, int x, int y, int width, int height,
                                const AgCallback* callbacks, void* user)
 {
     AgEngineCallback ecb;
     AeView* ae;
+    char scriptErr[256];
+
+    /* check_deps refuses the DLL before it is loaded, but a host that ignores
+     * AgaveBackendInfo::check_deps must not get a view that silently runs
+     * without the window prelude / polyfills. */
+    scriptErr[0] = 0;
+    if (!ae_check_runtime_scripts(scriptErr, (int)sizeof(scriptErr))) {
+        ae_log("refusing view: %s", scriptErr[0] ? scriptErr : "missing runtime scripts");
+        return NULL;
+    }
 
     ae = (AeView*)calloc(1, sizeof(*ae));
     if (!ae)
@@ -942,13 +954,153 @@ __declspec(dllexport) const AgViewOps* agave_view_ops(void)
     return &kAgaveEngineOps;
 }
 
+static int ae_find_exe_dir(wchar_t* out, size_t out_chars)
+{
+    wchar_t* slash;
+    DWORD length;
+
+    if (!out || out_chars < 2)
+        return 0;
+
+    out[0] = 0;
+    length = GetModuleFileNameW(NULL, out, (DWORD)out_chars);
+    if (length == 0 || (size_t)length >= out_chars)
+        return 0;
+
+    slash = wcsrchr(out, L'\\');
+    if (!slash)
+        return 0;
+
+    slash[1] = 0;   /* keep the trailing backslash */
+    return 1;
+}
+
+/* A readable, non-empty file. An empty prelude.js would load without a warning
+ * in libagave and still leave pages without the event facade, so size is part
+ * of the dependency contract. */
+static int ae_file_is_nonempty(const wchar_t* path)
+{
+    HANDLE file;
+    LARGE_INTEGER size;
+    int ok = 0;
+
+    if (!path || !path[0])
+        return 0;
+
+    file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return 0;
+
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0)
+        ok = 1;
+    CloseHandle(file);
+    return ok;
+}
+
+/* 1 when the env override names a readable, non-empty file, mirroring
+ * libagave's evalScriptFile(): a set-but-missing path falls back to the normal
+ * lookup. */
+static int ae_env_file_exists(const wchar_t* name)
+{
+    wchar_t path[MAX_PATH * 2];
+    DWORD n;
+
+    if (!name || !name[0])
+        return 0;
+
+    n = GetEnvironmentVariableW(name, path, (DWORD)(sizeof(path) / sizeof(path[0])));
+    if (n == 0 || (size_t)n >= sizeof(path) / sizeof(path[0]))
+        return 0;
+
+    return ae_file_is_nonempty(path);
+}
+
+/* The window prelude / polyfills / internal.js are runtime payload, not
+ * optional extras: without prelude.js pages have no event facade, listeners
+ * never fire and hover/input look broken even though the engine renders. They
+ * are resolved exactly like libagave's openBootstrapScriptFile():
+ *   $AGB_<NAME> (if readable) -> <exeDir>\agave\name if that dir exists
+ *   (authoritative) -> <exeDir>\name.
+ * The exe dir is the host executable's directory, never the process CWD. */
+static int ae_check_runtime_scripts(char* err, int err_size)
+{
+    static const struct {
+        const wchar_t* env;
+        const char* envName;
+        const wchar_t* file;
+        const char* fileName;
+    } scripts[] = {
+        { L"AGB_PRELUDE",   "AGB_PRELUDE",   L"prelude.js",   "prelude.js" },
+        { L"AGB_POLYFILLS", "AGB_POLYFILLS", L"polyfills.js", "polyfills.js" },
+        { L"AGB_INTERNAL",  "AGB_INTERNAL",  L"internal.js",  "internal.js" },
+    };
+    wchar_t exeDir[MAX_PATH * 2];
+    wchar_t agaveDir[MAX_PATH * 4];
+    wchar_t path[MAX_PATH * 4];
+    DWORD attr;
+    int hasAgaveDir = 0;
+    size_t i;
+
+    if (ae_find_exe_dir(exeDir, sizeof(exeDir) / sizeof(exeDir[0]))) {
+        _snwprintf(agaveDir, sizeof(agaveDir) / sizeof(agaveDir[0]),
+                   L"%sagave", exeDir);
+        agaveDir[sizeof(agaveDir) / sizeof(agaveDir[0]) - 1] = 0;
+        attr = GetFileAttributesW(agaveDir);
+        hasAgaveDir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+    } else {
+        exeDir[0] = 0;
+    }
+
+    for (i = 0; i < sizeof(scripts) / sizeof(scripts[0]); ++i) {
+        if (ae_env_file_exists(scripts[i].env))
+            continue;
+
+        path[0] = 0;
+        if (exeDir[0]) {
+            _snwprintf(path, sizeof(path) / sizeof(path[0]),
+                       hasAgaveDir ? L"%s\\%s" : L"%s%s",
+                       hasAgaveDir ? agaveDir : exeDir, scripts[i].file);
+            path[sizeof(path) / sizeof(path[0]) - 1] = 0;
+        }
+
+        if (path[0] && ae_file_is_nonempty(path))
+            continue;
+
+        if (err && err_size > 0) {
+            char narrow[MAX_PATH * 4];
+            narrow[0] = 0;
+            if (path[0])
+                WideCharToMultiByte(CP_UTF8, 0, path, -1, narrow, (int)sizeof(narrow),
+                                    NULL, NULL);
+            _snprintf(err, (size_t)err_size - 1, "missing or empty %s%s%s",
+                      scripts[i].fileName,
+                      narrow[0] ? " (" : "", narrow[0] ? narrow : "");
+            if (narrow[0]) {
+                size_t used = strlen(err);
+                if (used + 1 < (size_t)err_size) {
+                    err[used] = ')';
+                    err[used + 1] = 0;
+                }
+            }
+            err[err_size - 1] = 0;
+        }
+        return 0;
+    }
+
+    return 1;
+}
+
 /* antjsb.dll is loaded by libagave at run time (the JS bridge). libagave.dll
  * itself is resolved by the loader before this runs, so only the runtime
  * payload is left to check - and it lives next to this DLL, which the host
- * passes as `base_dir` (never the process CWD). */
+ * passes as `base_dir` (never the process CWD). The JS bootstrap scripts are
+ * checked against the host exe directory because that is where libagave loads
+ * them from (see ae_check_runtime_scripts). */
 static int ae_check_deps(const char* base_dir, char* err, int err_size)
 {
     static const char* required[] = { "antjsb.dll" };
+    char scriptErr[256];
     size_t i;
 
     for (i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
@@ -971,6 +1123,15 @@ static int ae_check_deps(const char* base_dir, char* err, int err_size)
             }
             return 0;
         }
+    }
+
+    scriptErr[0] = 0;
+    if (!ae_check_runtime_scripts(scriptErr, (int)sizeof(scriptErr))) {
+        if (err && err_size > 0) {
+            _snprintf(err, (size_t)err_size - 1, "%s", scriptErr);
+            err[err_size - 1] = 0;
+        }
+        return 0;
     }
 
     return 1;
