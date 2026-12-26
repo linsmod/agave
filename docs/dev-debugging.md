@@ -4,7 +4,7 @@
 
 下面的 `agave_shell.exe` 指 **`build-zig-native\agave_shell.exe`**（本文的命令都在仓库根目录执行；
 exe 旁的 `libagave.dll` / `antjsb.dll` / `prelude.js` 是它运行时需要的）。`pwsh -File tools\screenshot.ps1`
-之类的 helper 会自己拼这个路径。
+之类的 helper 会自己拼这个路径。按 exe 归口的完整参数速查表见 [dev-exe-cli.md](dev-exe-cli.md)。
 
 ```powershell
 build-zig-native\agave_shell.exe --probe <url> [--eval <js>] [--wait ms] [--settle ms] [--timeout ms] [--reload n] [--offline] [--resize WxH] [--zoom percent] [--eval-retry]

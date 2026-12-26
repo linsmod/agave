@@ -150,7 +150,8 @@ pwsh -File tools\gen_bindings.ps1 -Generator QJS -Idl Node.idl -OutDir $env:TEMP
 
 ## 4. 产物与运行拓扑
 
-`build-zig-native\` 是**唯一可以直接运行的目录**（所有 DLL 和运行时 JS 都在这里）：
+`build-zig-native\` 是**唯一可以直接运行的目录**（所有 DLL 和运行时 JS 都在这里）。
+每个 exe 的完整命令行参数、退出码与环境变量见 [dev-exe-cli.md](dev-exe-cli.md)：
 
 | 产物 | 用途 |
 |---|---|
