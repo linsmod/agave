@@ -3,7 +3,7 @@
  *
  * Builds agaveengine.dll, which exports agave_view_ops() the way the shell's
  * backend ABI requires (see browsershell/src/agave_webview.h, AgaveViewOps).
- * This file is an experiment + reference: it maps the 45 host ops onto agave's
+ * This file is an experiment + reference: it maps the 49 host ops onto agave's
  * 36 public functions and shows exactly where the interface is thinner than a
  * real engine.
  *
@@ -75,7 +75,7 @@ typedef struct AgCallback {
 /* Backend info (host ABI, see the host's agave_webview.h). Declared here for
  * the same reason as the table above: agave's own header cannot coexist with
  * the host's. */
-#define AGW_ABI_VERSION 2u
+#define AGW_ABI_VERSION 3u
 #define AGW_CAP_EVAL   0x0001u
 #define AGW_CAP_SEARCH 0x0020u
 #define AGW_CAP_ZOOM   0x0040u
@@ -138,6 +138,12 @@ typedef struct AgViewOps {
     void (*shutdown)(void);
     /* ABI 2: the host hands its services (data, resources, UI) to the view. */
     void (*set_host)(AgaveWebView* view, const AgHost* host);
+    /* ABI 3: single-window input forwarding. The agave control reads input from
+     * its own child HWND, so this backend leaves these as no-ops. */
+    int  (*input_mouse)(AgaveWebView* view, unsigned msg, int x, int y,
+                        unsigned keys, unsigned mods, int wheel);
+    void (*input_key)(AgaveWebView* view, unsigned msg, unsigned vk, unsigned mods);
+    int  (*input_ime)(AgaveWebView* view, void* owner, unsigned msg, unsigned wp, long lp);
 } AgViewOps;
 
 /* --- engine API we consume (libagave.dll) --------------------------------- */
@@ -845,6 +851,27 @@ static void ae_set_host(AgaveWebView* view, const AgHost* host)
     ae_log("set_host %s", host ? "attached" : "detached");
 }
 
+/* The agave control receives mouse/keyboard/IME through its own child window
+ * procedure, so the host's single-window forwarding must be a no-op here. */
+static int ae_input_mouse(AgaveWebView* view, unsigned msg, int x, int y,
+                          unsigned keys, unsigned mods, int wheel)
+{
+    (void)view; (void)msg; (void)x; (void)y;
+    (void)keys; (void)mods; (void)wheel;
+    return 0;
+}
+
+static void ae_input_key(AgaveWebView* view, unsigned msg, unsigned vk, unsigned mods)
+{
+    (void)view; (void)msg; (void)vk; (void)mods;
+}
+
+static int ae_input_ime(AgaveWebView* view, void* owner, unsigned msg, unsigned wp, long lp)
+{
+    (void)view; (void)owner; (void)msg; (void)wp; (void)lp;
+    return 0;
+}
+
 static const AgViewOps kAgaveEngineOps = {
     ae_create,
     ae_destroy,
@@ -892,6 +919,9 @@ static const AgViewOps kAgaveEngineOps = {
     ae_set_profile_dir,
     ae_shutdown,
     ae_set_host,
+    ae_input_mouse,
+    ae_input_key,
+    ae_input_ime,
 };
 
 __declspec(dllexport) const AgViewOps* agave_view_ops(void)
