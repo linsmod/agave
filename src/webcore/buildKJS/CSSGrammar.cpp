@@ -222,6 +222,8 @@ int getPropertyID(const char* tagStr, int len)
             { "grid-template-rows", CSS_PROP_GRID_TEMPLATE_ROWS },
             { "grid-auto-rows", CSS_PROP_GRID_AUTO_ROWS },
             { "grid-auto-columns", CSS_PROP_GRID_AUTO_COLUMNS },
+            { "grid-column", CSS_PROP_GRID_COLUMN },
+            { "grid-row", CSS_PROP_GRID_ROW },
             { "-webkit-app-region", CSS_PROP__WEBKIT_APP_REGION }
         };
 
@@ -255,6 +257,14 @@ static inline int getValueID(const char* tagStr, int len)
             tagStr = prop.ascii();
         }
     }
+
+    /* Modern intrinsic sizing keywords: WebCore's enum names the same
+     * concepts `intrinsic` / `min-intrinsic`, but the web spells them
+     * max-content / min-content (grid `width: max-content` etc.). */
+    if (len == 11 && !strncmp(tagStr, "max-content", 11))
+        return CSS_VAL_INTRINSIC;
+    if (len == 11 && !strncmp(tagStr, "min-content", 11))
+        return CSS_VAL_MIN_INTRINSIC;
 
     const struct css_value* val = findValue(tagStr, (size_t)len);
     if (!val)

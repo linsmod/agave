@@ -1750,6 +1750,12 @@ int RenderBox::calcPercentageHeight(const Length& height)
     }
     // Otherwise we only use our percentage height if our containing block had a specified
     // height.
+    else if (cb->hasOverrideSize() && cb->parent() && cb->parent()->isFlexibleBox()
+             && cb->parent()->style()->boxOrient() == VERTICAL && cb->parent()->isFlexingChildren())
+        // A vertical flex item's used height is definite while the parent is
+        // distributing flex space (`flex: 1 1 auto` is the common case), even
+        // though its computed height is still auto.
+        result = cb->calcContentBoxHeight(cb->overrideSize());
     else if (cb->style()->height().isFixed())
         result = cb->calcContentBoxHeight(cb->style()->height().value());
     else if ((cb->style()->height().isPercent() || cb->style()->height().isCalculated()) && !isPositionedWithSpecifiedHeight) {

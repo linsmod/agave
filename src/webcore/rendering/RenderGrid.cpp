@@ -269,6 +269,115 @@ ParsedGrid parseTrackList(const String& str, float zoom)
     return result;
 }
 
+struct GridPlacement {
+    int col;
+    int colSpan;
+    int row;
+    int rowSpan;
+    GridPlacement() : col(0), colSpan(1), row(0), rowSpan(1) {}
+};
+
+/* Parse one side of `grid-column: <start> / <end>`: a line number
+ * (1-based, negative counts from the end) or `span N`. */
+static void gridParseSide(const string& raw, int total, int& line, int& span)
+{
+    string s = lowerStr(trimStr(raw));
+    line = -1;
+    span = 0;
+    if (s.empty() || s == "auto")
+        return;
+    if (startsWith(s, "span ")) {
+        span = atoi(s.c_str() + 5);
+        if (span < 1) span = 1;
+        return;
+    }
+    if (s[0] == '-' || isdigit((unsigned char)s[0])) {
+        int v = atoi(s.c_str());
+        if (v > 0)
+            line = v - 1;
+        else if (v < 0)
+            line = total + 1 + v;   /* -1 -> total (the end line) */
+    }
+}
+
+static void gridParsePlacement(const String& raw, int totalTracks, int& start, int& span)
+{
+    string s = lowerStr(trimStr(toStd(raw)));
+    start = -1;
+    span = 1;
+    if (s.empty() || s == "auto" || s == "none")
+        return;
+    vector<string> parts;
+    splitTopLevel(s, '/', parts);
+    int l1 = -1, s1 = 0, l2 = -1, s2 = 0;
+    gridParseSide(parts[0], totalTracks, l1, s1);
+    if (parts.size() > 1)
+        gridParseSide(parts[1], totalTracks, l2, s2);
+    if (s1 > 0 && l2 >= 0) {
+        span = s1;
+        start = l2 - s1;
+    } else if (s2 > 0) {
+        span = s2;
+        start = l1;
+    } else if (l1 >= 0 && l2 >= 0) {
+        start = l1;
+        span = l2 - l1;
+    } else if (l1 >= 0) {
+        start = l1;
+        span = 1;
+    } else if (s1 > 0) {
+        span = s1;
+    }
+    if (span < 1) span = 1;
+    if (totalTracks > 0) {
+        if (span > totalTracks) span = totalTracks;
+        if (start >= totalTracks) start = totalTracks - 1;
+        if (start >= 0 && start + span > totalTracks) span = totalTracks - start;
+    }
+}
+
+static bool gridPosFree(const vector<vector<unsigned char> >& occ, int row, int col,
+                        int colSpan, int rowSpan, int n)
+{
+    for (int r = row; r < row + rowSpan; ++r) {
+        if (r >= (int)occ.size())
+            continue;
+        for (int c = col; c < col + colSpan; ++c) {
+            if (c < 0 || c >= n || occ[r][c])
+                return false;
+        }
+    }
+    return true;
+}
+
+static void gridMark(vector<vector<unsigned char> >& occ, int row, int col,
+                     int colSpan, int rowSpan, int n)
+{
+    if (row + rowSpan > (int)occ.size())
+        occ.resize(row + rowSpan, vector<unsigned char>(n, 0));
+    for (int r = row; r < row + rowSpan; ++r)
+        for (int c = col; c < col + colSpan; ++c)
+            if (c >= 0 && c < n)
+                occ[r][c] = 1;
+}
+
+static int gridSpanWidth(const vector<int>& widths, int start, int span, int gap)
+{
+    int w = 0;
+    for (int c = start; c < start + span && c < (int)widths.size(); ++c)
+        w += widths[c];
+    if (span > 1)
+        w += gap * (span - 1);
+    return w;
+}
+
+static int gridColumnOffset(const vector<int>& widths, int col, int gap)
+{
+    int x = 0;
+    for (int c = 0; c < col && c < (int)widths.size(); ++c)
+        x += widths[c] + gap;
+    return x;
+}
 } // namespace
 
 RenderGrid::RenderGrid(Node* node)
@@ -492,6 +601,92 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
 
     int itemCount = (int)items.size();
 
+    /* Placement pass: honour grid-column / grid-row (line numbers, negative
+     * lines like 1 / -1, and `span N`) with row-major sparse auto-placement
+     * for the remaining items. The old loop assumed i % n, which dumped
+     * `grid-column: 1 / -1` cards into side-by-side single columns. */
+    vector<GridPlacement> places(itemCount);
+    vector<vector<unsigned char> > occ;
+    int cursorRow = 0;
+    int cursorCol = 0;
+    int maxRow = 0;
+
+    for (int i = 0; i < itemCount; ++i) {
+        RenderObject* child = items[i];
+        int cStart = -1, cSpan = 1, rStart = -1, rSpan = 1;
+        gridParsePlacement(child->style()->gridColumn(), n, cStart, cSpan);
+        gridParsePlacement(child->style()->gridRow(), 1000, rStart, rSpan);
+        if (rSpan > 64) rSpan = 64;
+        if (rSpan < 1) rSpan = 1;
+
+        GridPlacement p;
+        p.colSpan = cSpan;
+        p.rowSpan = rSpan;
+        p.row = rStart;
+        p.col = cStart;
+
+        if (rStart >= 0) {
+            if (cStart >= 0) {
+                p.col = cStart;
+            } else {
+                int col = 0;
+                while (col + cSpan <= n && !gridPosFree(occ, rStart, col, cSpan, rSpan, n))
+                    ++col;
+                if (col + cSpan > n) {
+                    col = 0;
+                    int row = rStart;
+                    while (!gridPosFree(occ, row, col, cSpan, rSpan, n))
+                        ++row;
+                    p.row = row;
+                }
+                p.col = col;
+            }
+        } else if (cStart >= 0) {
+            int col = cStart;
+            if (col + cSpan > n)
+                col = max(0, n - cSpan);
+            int row = cursorRow;
+            while (!gridPosFree(occ, row, col, cSpan, rSpan, n))
+                ++row;
+            p.row = row;
+            p.col = col;
+        } else {
+            int row = cursorRow;
+            int col = cursorCol;
+            while (true) {
+                if (col + cSpan > n) {
+                    ++row;
+                    col = 0;
+                    continue;
+                }
+                if (gridPosFree(occ, row, col, cSpan, rSpan, n))
+                    break;
+                ++col;
+            }
+            p.row = row;
+            p.col = col;
+        }
+
+        if (p.col < 0) p.col = 0;
+        if (p.col >= n) p.col = n - 1;
+        if (p.col + p.colSpan > n) p.colSpan = n - p.col;
+        if (p.colSpan < 1) p.colSpan = 1;
+
+        gridMark(occ, p.row, p.col, p.colSpan, p.rowSpan, n);
+        if (p.row + p.rowSpan > maxRow)
+            maxRow = p.row + p.rowSpan;
+        places[i] = p;
+
+        cursorRow = p.row;
+        cursorCol = p.col + p.colSpan;
+        if (cursorCol >= n) {
+            cursorRow = p.row + 1;
+            cursorCol = 0;
+        }
+    }
+
+    int rows = maxRow > 0 ? maxRow : 1;
+
     bool needsIntrinsic = false;
     for (int c = 0; c < n; ++c) {
         if (specs[c].kind == 2) {
@@ -500,67 +695,95 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
         }
     }
 
-    // Pre-pass: give every item its natural width so maxPrefWidth() is valid
-    // for intrinsic (max-content) columns. Grids whose tracks are all fixed or
-    // flexible do not read maxPrefWidth at all, so skip the extra layout pass.
+    /* Natural layout pass for intrinsic (max-content) tracks. */
     vector<int> intrinsicMax(n, 0);
     if (needsIntrinsic) {
         for (int i = 0; i < itemCount; ++i) {
             RenderObject* child = items[i];
             child->setOverrideSize(-1);
             child->setGridHeightOverride(-1);
-            child->calcVerticalMargins();
+            child->setNeedsLayout(true, false);
             child->setChildNeedsLayout(true, false);
             child->layoutIfNeeded();
         }
         for (int i = 0; i < itemCount; ++i) {
-            int c = i % n;
-            RenderObject* child = items[i];
-            int pref = child->maxPrefWidth() + child->marginLeft() + child->marginRight();
-            if (pref > intrinsicMax[c])
-                intrinsicMax[c] = pref;
+            int pref = items[i]->maxPrefWidth() + items[i]->marginLeft() + items[i]->marginRight();
+            int col = places[i].col;
+            int span = places[i].colSpan;
+            int per = span > 1 ? (pref + span - 1) / span : pref;
+            for (int c = col; c < col + span && c < n; ++c)
+                if (per > intrinsicMax[c])
+                    intrinsicMax[c] = per;
         }
     }
 
+    /* Column sizing: fixed and intrinsic tracks take their widths; flexible
+     * minmax(min, fr) tracks share the remaining space by fr, but a track's
+     * min is a floor only (not subtracted from the free pool before the fr
+     * share - that made minmax(0,1.45fr) 289px and minmax(250px,1fr) 449px). */
     vector<int> widths(n, 0);
-    int occupied = 0;
-    float frSum = 0.0f;
+    vector<unsigned char> active(n, 0);
+    int occupiedFixed = 0;
+    double frTotal = 0.0;
     for (int c = 0; c < n; ++c) {
-        GridTrack& t = specs[c];
+        const GridTrack& t = specs[c];
         if (t.kind == 0) {
             widths[c] = max(0, t.px);
+            occupiedFixed += widths[c];
         } else if (t.kind == 2) {
             widths[c] = max(0, intrinsicMax[c]);
+            occupiedFixed += widths[c];
         } else {
             widths[c] = max(0, t.px);
-            frSum += max(0.0f, t.fr);
+            active[c] = 1;
+            frTotal += max(0.0f, t.fr);
         }
-        occupied += widths[c];
     }
 
     int gapTotal = columnGap * (n - 1);
-    int freeForFr = innerWidth - gapTotal - occupied;
-    if (freeForFr > 0 && frSum > 0.0f) {
+    int remainingFlex = innerWidth - gapTotal - occupiedFixed;
+    double frRemain = frTotal;
+    for (int guard = 0; guard <= n && frRemain > 0.0 && remainingFlex > 0; ++guard) {
+        double unit = (double)remainingFlex / frRemain;
+        bool clamped = false;
+        for (int c = 0; c < n; ++c) {
+            if (!active[c])
+                continue;
+            if ((double)specs[c].px > unit * max(0.0f, specs[c].fr)) {
+                widths[c] = max(0, specs[c].px);
+                remainingFlex -= widths[c];
+                frRemain -= max(0.0f, specs[c].fr);
+                active[c] = 0;
+                clamped = true;
+            }
+        }
+        if (clamped)
+            continue;
         int lastFlex = -1;
         for (int c = 0; c < n; ++c)
-            if (specs[c].kind == 1) lastFlex = c;
+            if (active[c])
+                lastFlex = c;
+        if (lastFlex < 0)
+            break;
         int distributed = 0;
         for (int c = 0; c < n; ++c) {
-            if (specs[c].kind != 1) continue;
-            int add;
-            if (c == lastFlex)
-                add = freeForFr - distributed;
-            else
-                add = (int)(freeForFr * (max(0.0f, specs[c].fr) / frSum) + 0.5f);
-            if (add < 0) add = 0;
-            widths[c] += add;
-            distributed += add;
+            if (!active[c])
+                continue;
+            int w;
+            if (c == lastFlex) {
+                w = remainingFlex - distributed;
+            } else {
+                w = (int)(unit * max(0.0f, specs[c].fr) + 0.5);
+            }
+            if (w < specs[c].px)
+                w = specs[c].px;
+            if (w < 0)
+                w = 0;
+            widths[c] = w;
+            distributed += w;
         }
-        if (distributed != freeForFr && lastFlex >= 0)
-            widths[lastFlex] += freeForFr - distributed;
+        break;
     }
-
-    int rows = (itemCount + n - 1) / n;
 
     int autoRowPx = 0;
     ParsedGrid autoRows = parseTrackList(style()->gridAutoRows(), style()->effectiveZoom());
@@ -568,45 +791,47 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
         autoRowPx = autoRows.tracks[0].px;
 
     vector<int> rowH(rows, 0);
-
     bool definiteHeight = innerHeight > 0;
     int totalRowsHeight = 0;
 
-    // A single row in a definite-height container gets the whole content box
-    // (the common panel/table-row grid), so there is nothing to measure: laying
-    // children out again at the column width would only duplicate the final
-    // pass.
     if (definiteHeight && rows == 1) {
         rowH[0] = innerHeight;
         totalRowsHeight = innerHeight;
     } else {
-        // Measurement pass: lay items out at their column width (auto width items
-        // stretch to the cell minus margins), collect each row's natural height.
         for (int i = 0; i < itemCount; ++i) {
-            int c = i % n;
-            int r = i / n;
             RenderObject* child = items[i];
+            int col = places[i].col;
+            int span = places[i].colSpan;
+            int row = places[i].row;
             bool childDirty = child->needsLayout();
             int cellW = -1;
-            if (child->style()->width().isAuto()) {
-                cellW = widths[c] - child->marginLeft() - child->marginRight();
+            if (child->style()->width().isIntrinsicOrAuto()) {
+                cellW = gridSpanWidth(widths, col, span, columnGap)
+                        - child->marginLeft() - child->marginRight();
                 if (cellW < 0) cellW = 0;
             }
             if (!childDirty && (cellW < 0 || child->width() == cellW)) {
-                // Already laid out at this column width (and untouched).
+                /* already laid out at this cell width */
             } else {
                 child->setOverrideSize(-1);
                 child->setGridHeightOverride(-1);
                 if (cellW >= 0)
                     child->setOverrideSize(cellW);
+                child->setNeedsLayout(true, false);
                 child->setChildNeedsLayout(true, false);
                 child->layoutIfNeeded();
             }
             int h = child->height() + child->marginTop() + child->marginBottom();
             if (autoRowPx > 0 && h < autoRowPx)
                 h = autoRowPx;
-            if (h > rowH[r])
-                rowH[r] = h;
+            if (places[i].rowSpan > 1) {
+                int each = (h + places[i].rowSpan - 1) / places[i].rowSpan;
+                for (int r = row; r < row + places[i].rowSpan && r < rows; ++r)
+                    if (each > rowH[r])
+                        rowH[r] = each;
+            } else if (row < rows && h > rowH[row]) {
+                rowH[row] = h;
+            }
         }
 
         totalRowsHeight = rowGap * (rows - 1);
@@ -626,74 +851,86 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
     }
 
     int align = style()->boxAlign();
-    int y = contentTop;
+    vector<int> rowTop(rows, contentTop);
+    int yAcc = contentTop;
     for (int r = 0; r < rows; ++r) {
-        int x = contentLeft;
-        for (int c = 0; c < n; ++c) {
-            int i = r * n + c;
-            if (i >= itemCount)
-                break;
-            RenderObject* child = items[i];
-            bool childDirty = child->needsLayout();
-            int cellW = -1;
-            if (child->style()->width().isAuto()) {
-                cellW = widths[c] - child->marginLeft() - child->marginRight();
-                if (cellW < 0) cellW = 0;
-            }
-            int stretchH = rowH[r] - child->marginTop() - child->marginBottom();
-            int desiredH = -1;
-            if (align == BSTRETCH && child->style()->height().isAuto() && stretchH > 0)
-                desiredH = stretchH;
-            bool widthChanged = cellW >= 0 && child->width() != cellW;
-            bool heightChanged = desiredH >= 0 && child->height() != desiredH;
-            if (childDirty || widthChanged || heightChanged) {
-                child->setOverrideSize(-1);
-                child->setGridHeightOverride(-1);
-                if (cellW >= 0)
-                    child->setOverrideSize(cellW);
-                if (desiredH >= 0)
-                    child->setGridHeightOverride(desiredH);
-                child->setChildNeedsLayout(true, false);
-                child->layoutIfNeeded();
-            } else {
-                child->setOverrideSize(-1);
-                child->setGridHeightOverride(-1);
-            }
+        rowTop[r] = yAcc;
+        yAcc += rowH[r] + rowGap;
+    }
 
-            int px = x + child->marginLeft();
-            int itemH = child->height() + child->marginTop() + child->marginBottom();
-            int py;
-            if (align == BCENTER)
-                py = y + child->marginTop() + max(0, (rowH[r] - itemH) / 2);
-            else if (align == BEND)
-                py = y + rowH[r] - child->marginBottom() - child->height();
-            else
-                py = y + child->marginTop();
+    for (int i = 0; i < itemCount; ++i) {
+        RenderObject* child = items[i];
+        int col = places[i].col;
+        int span = places[i].colSpan;
+        int row = places[i].row;
+        if (row >= rows)
+            row = rows - 1;
 
-            placeChild(child, px, py);
+        int x = contentLeft + gridColumnOffset(widths, col, columnGap);
+        int cellW = -1;
+        if (child->style()->width().isIntrinsicOrAuto()) {
+            cellW = gridSpanWidth(widths, col, span, columnGap)
+                    - child->marginLeft() - child->marginRight();
+            if (cellW < 0) cellW = 0;
+        }
 
-            if (px < m_overflowLeft)
-                m_overflowLeft = px;
-            if (py < m_overflowTop)
-                m_overflowTop = py;
-            if (px + child->width() > m_overflowWidth)
-                m_overflowWidth = px + child->width();
-            if (py + child->height() > m_overflowHeight)
-                m_overflowHeight = py + child->height();
+        int areaH = 0;
+        for (int r = row; r < row + places[i].rowSpan && r < rows; ++r) {
+            if (r > row)
+                areaH += rowGap;
+            areaH += rowH[r];
+        }
+        int stretchH = areaH - child->marginTop() - child->marginBottom();
+        int desiredH = -1;
+        if (align == BSTRETCH && child->style()->height().isAuto() && stretchH > 0)
+            desiredH = stretchH;
 
-            // Restore the item's own style-driven sizing after this pass.
+        bool childDirty = child->needsLayout();
+        bool widthChanged = cellW >= 0 && child->width() != cellW;
+        bool heightChanged = desiredH >= 0 && child->height() != desiredH;
+        if (childDirty || widthChanged || heightChanged) {
             child->setOverrideSize(-1);
             child->setGridHeightOverride(-1);
-
-            x += widths[c] + columnGap;
+            if (cellW >= 0)
+                child->setOverrideSize(cellW);
+            if (desiredH >= 0)
+                child->setGridHeightOverride(desiredH);
+            child->setNeedsLayout(true, false);
+            child->setChildNeedsLayout(true, false);
+            child->layoutIfNeeded();
+        } else {
+            child->setOverrideSize(-1);
+            child->setGridHeightOverride(-1);
         }
-        y += rowH[r] + rowGap;
+
+        int px = x + child->marginLeft();
+        int itemH = child->height() + child->marginTop() + child->marginBottom();
+        int py;
+        if (align == BCENTER)
+            py = rowTop[row] + child->marginTop() + max(0, (areaH - itemH) / 2);
+        else if (align == BEND)
+            py = rowTop[row] + areaH - child->marginBottom() - child->height();
+        else
+            py = rowTop[row] + child->marginTop();
+
+        placeChild(child, px, py);
+
+        if (px < m_overflowLeft)
+            m_overflowLeft = px;
+        if (py < m_overflowTop)
+            m_overflowTop = py;
+        if (px + child->width() > m_overflowWidth)
+            m_overflowWidth = px + child->width();
+        if (py + child->height() > m_overflowHeight)
+            m_overflowHeight = py + child->height();
+
+        child->setOverrideSize(-1);
+        child->setGridHeightOverride(-1);
     }
 
     m_height = contentTop + totalRowsHeight + paddingBottom() + borderBottom();
     m_layingOutChildren = false;
 }
-
 void RenderGrid::placeChild(RenderObject* child, int x, int y)
 {
     IntRect oldRect(child->xPos(), child->yPos(), child->width(), child->height());

@@ -229,6 +229,7 @@ static String substituteCalcVariables(const String& css);
 /* color-mix(in srgb, ...) -> rgba(...), or a deferred template when a var()
  * inside needs the element's custom properties. */
 static String rewriteColorMix(const String& css, bool valueOnly, Document* doc);
+static String trimCopy(const String& text);
 
 /* ---------------------------------------------------------------------------
  * calc() constant folding
@@ -1438,6 +1439,130 @@ static String rewriteHexAlphaColors(const String& css, bool valueOnly)
     return String(&out[0], (unsigned)out.size());
 }
 
+/* env(safe-area-inset-*): desktop has no safe-area insets, so drop the
+ * environment lookup to 0px (or its supplied fallback). Without this the
+ * 2008 grammar rejects the whole declaration (`padding: 6px 12px
+ * calc(6px + env(safe-area-inset-bottom))`), costing the footer 12px and
+ * shifting every flex sibling above it. */
+static String rewriteEnvFunctions(const String& css)
+{
+    const UChar* p = css.characters();
+    int n = css.length();
+    std::vector<UChar> out;
+    out.reserve((size_t)n + 8);
+    int i = 0;
+
+    while (i < n) {
+        UChar c = p[i];
+
+        if (c == '/' && i + 1 < n && p[i + 1] == '*') {
+            out.push_back(c);
+            out.push_back(p[++i]);
+            ++i;
+            while (i < n) {
+                out.push_back(p[i]);
+                if (p[i] == '*' && i + 1 < n && p[i + 1] == '/') {
+                    out.push_back(p[++i]);
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            UChar q = c;
+            out.push_back(c);
+            ++i;
+            while (i < n) {
+                UChar d = p[i++];
+                out.push_back(d);
+                if (d == '\\' && i < n)
+                    out.push_back(p[i++]);
+                else if (d == q)
+                    break;
+            }
+            continue;
+        }
+
+        int envStart = -1;
+        if ((c == 'e' || c == 'E') && i + 3 < n
+            && (p[i + 1] == 'n' || p[i + 1] == 'N')
+            && (p[i + 2] == 'v' || p[i + 2] == 'V')
+            && p[i + 3] == '(') {
+            bool boundary = (i == 0);
+            if (!boundary) {
+                UChar prev = p[i - 1];
+                boundary = !((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z')
+                             || (prev >= '0' && prev <= '9') || prev == '_' || prev == '-');
+            }
+            if (boundary)
+                envStart = i;
+        }
+        if (envStart < 0) {
+            out.push_back(c);
+            ++i;
+            continue;
+        }
+
+        int open = envStart + 2;
+        int depth = 0;
+        int close = -1;
+        int q = 0;
+        for (int k = open; k < n; ++k) {
+            UChar d = p[k];
+            if (q) {
+                if (d == '\\') ++k;
+                else if (d == (UChar)q) q = 0;
+                continue;
+            }
+            if (d == '"' || d == '\'') { q = d; continue; }
+            if (d == '(') ++depth;
+            else if (d == ')') {
+                --depth;
+                if (depth == 0) { close = k; break; }
+            }
+        }
+        if (close < 0) {
+            out.push_back(c);
+            ++i;
+            continue;
+        }
+
+        int argStart = open + 1;
+        int argEnd = close;
+        int comma = -1;
+        int pdepth = 0;
+        q = 0;
+        for (int k = argStart; k < argEnd; ++k) {
+            UChar d = p[k];
+            if (q) {
+                if (d == '\\') ++k;
+                else if (d == (UChar)q) q = 0;
+                continue;
+            }
+            if (d == '"' || d == '\'') { q = d; continue; }
+            if (d == '(') ++pdepth;
+            else if (d == ')') { if (pdepth > 0) --pdepth; }
+            else if (d == ',' && pdepth == 0) { comma = k; break; }
+        }
+        String replacement;
+        if (comma >= 0 && comma + 1 < argEnd) {
+            replacement = css.substring(comma + 1, argEnd - comma - 1);
+            replacement = trimCopy(replacement);
+        }
+        if (replacement.isEmpty() || replacement == "none" || replacement == "initial")
+            replacement = "0px";
+        replacement = rewriteEnvFunctions(replacement);
+        for (int k = 0; k < replacement.length(); ++k)
+            out.push_back(replacement[k]);
+        i = close + 1;
+    }
+
+    if (out.empty())
+        return String();
+    return String(&out[0], (unsigned)out.size());
+}
 void CSSParser::parseSheet(CSSStyleSheet* sheet, const String& string)
 {
     styleElement = sheet;
@@ -1461,7 +1586,9 @@ void CSSParser::parseSheet(CSSStyleSheet* sheet, const String& string)
 
     String s1 = hoistPageRules(string);
     AGA_CSS_TIME("hoistPageRules", s1);
-    String s1b = rewriteColorMix(s1, false, document());
+    String s1a = rewriteEnvFunctions(s1);
+    AGA_CSS_TIME("rewriteEnvFunctions", s1a);
+    String s1b = rewriteColorMix(s1a, false, document());
     AGA_CSS_TIME("rewriteColorMix", s1b);
     String s2 = rewriteHexAlphaColors(s1b, false);
     AGA_CSS_TIME("rewriteHexAlphaColors", s2);
@@ -3872,7 +3999,7 @@ bool CSSParser::parseExpandedValue(int propId, const String& text, bool importan
     sub.styleElement = styleElement;
     sub.id = propId;
     sub.important = important;
-    sub.setupParser("@-webkit-value{", foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteColorMix(rewriteHexAlphaColors(text, true), true, document()), document()))), "} ");
+    sub.setupParser("@-webkit-value{", foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteColorMix(rewriteHexAlphaColors(rewriteEnvFunctions(text), true), true, document()), document()))), "} ");
 
     currentParser = &sub;
     cssyyparse(&sub);
@@ -3932,7 +4059,8 @@ bool CSSParser::parseValue(CSSMutableStyleDeclaration *declaration, int _id, con
     styleElement = declaration->stylesheet();
 
     {
-        String preText = rewriteHexAlphaColors(string, true);
+        String preText = rewriteEnvFunctions(string);
+        preText = rewriteHexAlphaColors(preText, true);
         preText = rewriteColorMix(preText, true, document());
         preText = rewriteViewportUnits(preText, document());
         preText = rewriteCustomPropertyNames(preText);
@@ -3985,7 +4113,8 @@ bool CSSParser::parseValue(CSSMutableStyleDeclaration *declaration, int _id, con
          * (`fr`, repeat(), minmax(), auto-fill). Keep the expanded text and
          * let RenderGrid interpret it at layout time. */
         if (_id == CSS_PROP_GRID_TEMPLATE_COLUMNS || _id == CSS_PROP_GRID_TEMPLATE_ROWS
-            || _id == CSS_PROP_GRID_AUTO_ROWS || _id == CSS_PROP_GRID_AUTO_COLUMNS) {
+            || _id == CSS_PROP_GRID_AUTO_ROWS || _id == CSS_PROP_GRID_AUTO_COLUMNS
+            || _id == CSS_PROP_GRID_COLUMN || _id == CSS_PROP_GRID_ROW) {
             addProperty(_id, new CSSPrimitiveValue(text, CSSPrimitiveValue::CSS_STRING), _important);
             declaration->addParsedProperties(parsedProperties, numParsedProperties);
             clearProperties();
@@ -4064,7 +4193,7 @@ bool CSSParser::parseDeclaration(CSSMutableStyleDeclaration *declaration, const 
 {
     styleElement = declaration->stylesheet();
 
-    String declText = foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteColorMix(rewriteHexAlphaColors(string, true), true, document()), document())));
+    String declText = foldCalcConstants(rewriteCustomPropertyNames(rewriteViewportUnits(rewriteColorMix(rewriteHexAlphaColors(rewriteEnvFunctions(string), true), true, document()), document())));
     setupParser("@-webkit-decls{", declText, "} ");
 
     CSSParser* old = currentParser;
@@ -4338,6 +4467,10 @@ static int modernKeywordID(int propId, const Value* value)
         if (word == "inline-flex") return CSS_VAL__WEBKIT_INLINE_BOX;
         if (word == "grid") return CSS_VAL_GRID;
         if (word == "inline-grid") return CSS_VAL_INLINE_BLOCK;
+        /* display:contents is approximated as a block box; the keyword table
+         * has no id for it and an unknown ident otherwise maps to NONE and
+         * drops the whole subtree (WB's WideScreen slot relies on it). */
+        if (word == "contents") return CSS_VAL_BLOCK;
         break;
     case CSS_PROP__WEBKIT_BOX_ORIENT:   /* flex-direction */
         if (word == "row") return CSS_VAL_HORIZONTAL;
@@ -4571,7 +4704,8 @@ bool CSSParser::parseValue(int propId, bool important)
      * are interpreted by RenderGrid). The value grammar accepts the tokens and
      * valueText() re-serialises them with spaces and commas intact. */
     if (propId == CSS_PROP_GRID_TEMPLATE_COLUMNS || propId == CSS_PROP_GRID_TEMPLATE_ROWS
-        || propId == CSS_PROP_GRID_AUTO_ROWS || propId == CSS_PROP_GRID_AUTO_COLUMNS) {
+        || propId == CSS_PROP_GRID_AUTO_ROWS || propId == CSS_PROP_GRID_AUTO_COLUMNS
+        || propId == CSS_PROP_GRID_COLUMN || propId == CSS_PROP_GRID_ROW) {
         String raw = valueText(valueList);
         if (raw.isEmpty())
             return false;

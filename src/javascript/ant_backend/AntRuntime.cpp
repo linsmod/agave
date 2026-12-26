@@ -9182,6 +9182,7 @@ static const struct ReflectedAttribute {
 } kReflectedAttributes[] = {
     { "dir",             "dir",             REFLECT_STRING },
     { "lang",            "lang",            REFLECT_STRING },
+    { "name",            "name",            REFLECT_STRING },
     { "slot",            "slot",            REFLECT_STRING },
     { "part",            "part",            REFLECT_STRING },
     { "contentEditable", "contenteditable", REFLECT_STRING },
@@ -10168,12 +10169,14 @@ static void distributeShadowHost(WebCore::Element* host)
     for (i = 0; i < unassigned.size(); ++i)
         clearSlottedMarker(unassigned[i], runtime);
 
-    /* Place the assigned nodes immediately after their slot, in light order. */
+    /* Place the assigned nodes inside their slot, in light order. The slot box
+     * lays them out like Chrome's flat tree (slot.cs-slot is a flex column and
+     * ::slotted(*) targets the light children), while their shadowScope stays
+     * 0 so document sheets still style them. */
     for (i = 0; i < slots.size(); ++i) {
         WebCore::Element* slot = slots[i];
         std::vector<WebCore::Node*>& nodes = next[slot];
-        WebCore::Node* parent = slot->parentNode();
-        WebCore::Node* anchor = slot;
+        WebCore::Node* prev = NULL;
         WebCore::ExceptionCode ec = 0;
         size_t k;
 
@@ -10187,14 +10190,12 @@ static void distributeShadowHost(WebCore::Element* host)
             for (k = 0; k < nodes.size(); ++k) {
                 WebCore::Node* node = nodes[k];
 
-                if (parent && (node->parentNode() != parent || node->previousSibling() != anchor)) {
-                    if (anchor->nextSibling() != node) {
-                        RefPtr<WebCore::Node> keep(node);
+                if (node->parentNode() != slot || node->previousSibling() != prev) {
+                    RefPtr<WebCore::Node> keep(node);
 
-                        parent->insertBefore(keep.release(), anchor->nextSibling(), ec);
-                    }
+                    slot->appendChild(keep.release(), ec);
                 }
-                anchor = node;
+                prev = node;
                 if (node->isElementNode())
                     static_cast<WebCore::Element*>(node)->setAttribute(
                         WebCore::String("data-agb-slotted"),
@@ -21583,8 +21584,13 @@ void elementDidInsert(void* element)
 
         if (parent) {
             int scope = parent->shadowScope();
+            /* Light DOM projected into a slot sits physically inside the shadow
+             * tree, but it still belongs to the document tree: never stamp the
+             * shadow scope onto it (document rules could no longer match it). */
+            bool slottedLight = node->isElementNode() &&
+                static_cast<WebCore::Element*>(node)->hasAttribute(WebCore::String("data-agb-slotted"));
 
-            if (scope > 0 && node->shadowScope() != scope) {
+            if (scope > 0 && node->shadowScope() != scope && !slottedLight) {
                 markShadowSubtree(node, scope);
                 rebuildShadowStyleSheets(node);
             }

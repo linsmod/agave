@@ -1467,6 +1467,17 @@ void RenderFlexibleBox::layoutHorizontalBox(bool relayoutChildren)
         m_height = oldHeight;
 }
 
+static float verticalFlexWeight(RenderObject* child, bool expanding)
+{
+    float grow = child->style()->boxFlex();
+
+    if (expanding)
+        return grow > 0.0f ? grow : 0.0f;
+    if (grow > 0.0f)
+        return grow;
+    return child->style()->flexShrink() > 0.0f ? child->style()->flexShrink() : 0.0f;
+}
+
 void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
 {
     int xPos = borderLeft() + paddingLeft();
@@ -1486,8 +1497,9 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
     FlexBoxIterator iterator(this);
     RenderObject *child = iterator.next();
     while (child) {
-        // Check to see if this child flexes.
-        if (!child->isPositioned() && child->style()->boxFlex() > 0.0f) {
+        // Check to see if this child flexes (grows, or shrinks an auto-basis
+        // item such as an overflow:auto pane that must fit the container).
+        if (!child->isPositioned() && (child->style()->boxFlex() > 0.0f || child->style()->flexShrink() > 0.0f)) {
             // We always have to lay out flexible objects again, since the flex distribution
             // may have changed, and we need to reallocate space.
             child->setOverrideSize(-1);
@@ -1692,6 +1704,25 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
                                    + child->paddingTop() + child->paddingBottom();
                 child->setOverrideSize(basisBorderBox);
                 measuredHeight = basisBorderBox;
+            } else if (!m_flexingChildren && m_preFlexHeight > 0 &&
+                       child->style()->boxFlex() <= 0.0f &&
+                       (child->style()->flexBasis().isFixed() || child->style()->flexBasis().isPercent() ||
+                        child->style()->flexBasis().isCalculated())) {
+                /* `flex: 0 0 <basis>` (CollapsibleSplit panes): the child neither
+                 * grows nor shrinks, so the legacy pass would size it by its
+                 * content. Lay it out at its definite flex-basis instead. */
+                int verticalMain = max(0, m_preFlexHeight - borderTop() - borderBottom() - paddingTop() - paddingBottom());
+                int basisContent = max(0, child->style()->flexBasis().calcValue(verticalMain));
+                int basisBorderBox = basisContent + child->borderTop() + child->borderBottom()
+                                   + child->paddingTop() + child->paddingBottom();
+                child->setOverrideSize(basisBorderBox);
+                if (!child->needsLayout())
+                    child->setNeedsLayout(true, false);
+                bool oldFlexing = m_flexingChildren;
+                m_flexingChildren = true;
+                child->layoutIfNeeded();
+                m_flexingChildren = oldFlexing;
+                measuredHeight = child->height();
             } else {
                 // An auto-basis flexible scroll container is laid out here at
                 // its natural height; flexing shrinks/grows it in a later pass.
@@ -1795,7 +1826,7 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
                     child = iterator.first();
                     while (child) {
                         if (allowedChildFlex(child, expanding, i))
-                            totalFlex += child->style()->boxFlex();
+                            totalFlex += verticalFlexWeight(child, expanding);
                         child = iterator.next();
                     }
                     child = iterator.first();
@@ -1803,7 +1834,8 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
                     while (child) {
                         int allowedFlex = allowedChildFlex(child, expanding, i);
                         if (allowedFlex) {
-                            int projectedFlex = (allowedFlex == INT_MAX) ? allowedFlex : (int)(allowedFlex * (totalFlex / child->style()->boxFlex()));
+                            float weight = verticalFlexWeight(child, expanding);
+                            int projectedFlex = (allowedFlex == INT_MAX || weight <= 0.0f) ? allowedFlex : (int)(allowedFlex * (totalFlex / weight));
                             spaceAvailableThisPass = expanding ? min(spaceAvailableThisPass, projectedFlex) : max(spaceAvailableThisPass, projectedFlex);
                         }
                         child = iterator.next();
@@ -1820,7 +1852,8 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
                     child = iterator.first();
                     while (child && spaceAvailableThisPass && totalFlex) {
                         if (allowedChildFlex(child, expanding, i)) {
-                            int spaceAdd = (int)(spaceAvailableThisPass * (child->style()->boxFlex()/totalFlex));
+                            float weight = verticalFlexWeight(child, expanding);
+                            int spaceAdd = (int)(spaceAvailableThisPass * (weight / totalFlex));
                             if (flexDebugEnabled() && spaceAdd)
                                 fprintf(stderr, "[flex] vbox grow %p child=%p add=%d overH=%d\n",
                                         (void*)this, (void*)child, spaceAdd, child->overrideHeight());
@@ -1834,7 +1867,7 @@ void RenderFlexibleBox::layoutVerticalBox(bool relayoutChildren)
                             remainingSpace -= spaceAdd;
                             groupRemainingSpace -= spaceAdd;
                             
-                            totalFlex -= child->style()->boxFlex();
+                            totalFlex -= weight;
                         }
                         child = iterator.next();
                     }
@@ -1965,7 +1998,15 @@ void RenderFlexibleBox::placeChild(RenderObject* child, int x, int y)
 
 int RenderFlexibleBox::allowedChildFlex(RenderObject* child, bool expanding, unsigned int group)
 {
-    if (child->isPositioned() || child->style()->boxFlex() == 0.0f || child->style()->boxFlexGroup() != group)
+    if (child->isPositioned() || child->style()->boxFlexGroup() != group)
+        return 0;
+    bool shrinkOnly = !expanding && !isHorizontal() && child->style()->boxFlex() == 0.0f;
+    if (child->style()->boxFlex() == 0.0f && !shrinkOnly)
+        return 0;
+    if (shrinkOnly && child->style()->flexShrink() <= 0.0f)
+        return 0;
+    // CSS automatic minimum size: visible-overflow shrink-only column items keep content height; only clipped items may collapse.
+    if (shrinkOnly && child->style()->overflowX() == OVISIBLE && child->style()->overflowY() == OVISIBLE)
         return 0;
                         
     if (expanding) {
@@ -2012,7 +2053,7 @@ int RenderFlexibleBox::allowedChildFlex(RenderObject* child, bool expanding, uns
     } else {
         if (child->style()->minHeight().isFixed()) {
             int minH = child->style()->minHeight().value();
-            int h = child->overrideHeight() - (child->borderLeft() + child->borderRight() + child->paddingLeft() + child->paddingRight());
+            int h = child->overrideHeight() - (child->borderTop() + child->borderBottom() + child->paddingTop() + child->paddingBottom());
             int allowedShrinkage = min(0, minH - h);
             return allowedShrinkage;
         }
@@ -2021,6 +2062,27 @@ int RenderFlexibleBox::allowedChildFlex(RenderObject* child, bool expanding, uns
     return 0;
 }
 
+short RenderFlexibleBox::baselinePosition(bool firstLine, bool isRootLineBox) const
+{
+    // CSS Flexbox: an inline-flex container's baseline comes from its first
+    // flex item (its content baseline), not from the bottom margin edge.
+    // Otherwise inline layout adds the strut's descent below the whole box
+    // (e.g. WB icon buttons grew 26px -> 31px inside a line box).
+    if (!isRootLineBox && isReplaced() && isHorizontal()) {
+        for (RenderObject* child = firstChild(); child; child = child->nextSibling()) {
+            if (child->isFloatingOrPositioned())
+                continue;
+            int childBaseline = child->baselinePosition(true, false);
+            if (childBaseline >= 0) {
+                int pos = child->yPos() + childBaseline;
+                if (pos >= 0 && pos <= height() + marginBottom())
+                    return pos;
+            }
+            break;
+        }
+    }
+    return RenderBlock::baselinePosition(firstLine, isRootLineBox);
+}
 const char *RenderFlexibleBox::renderName() const
 {
     if (isFloating())
@@ -2033,4 +2095,6 @@ const char *RenderFlexibleBox::renderName() const
 }
 
 } // namespace WebCore
+
+
 

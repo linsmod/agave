@@ -2444,6 +2444,11 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
             d = NONE;
         else if (id == CSS_VAL_GRID)
             d = GRID;
+        else if (id == 0 && primitiveValue->getStringValue() == String("contents"))
+            /* display:contents has no dedicated EDisplay yet; a block box keeps
+             * its positioned/out-of-flow children laid out instead of dropping
+             * the whole subtree like an invalid keyword mapping to NONE. */
+            d = BLOCK;
         else
             d = EDisplay(primitiveValue->getIdent() - CSS_VAL_INLINE);
 
@@ -4506,6 +4511,16 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
         HANDLE_INHERIT_AND_INITIAL(gridAutoColumns, GridAutoColumns)
         if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
             style->setGridAutoColumns(primitiveValue->getStringValue());
+        return;
+    case CSS_PROP_GRID_COLUMN:
+        HANDLE_INHERIT_AND_INITIAL(gridColumn, GridColumn)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridColumn(primitiveValue->getStringValue());
+        return;
+    case CSS_PROP_GRID_ROW:
+        HANDLE_INHERIT_AND_INITIAL(gridRow, GridRow)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridRow(primitiveValue->getStringValue());
         return;
     case CSS_PROP_ROW_GAP:
         HANDLE_INHERIT_AND_INITIAL(flexRowGap, FlexRowGap)

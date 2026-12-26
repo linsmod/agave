@@ -220,3 +220,5 @@ flex-shrink
 flex-basis
 align-content
 scrollbar-width
+grid-column
+grid-row

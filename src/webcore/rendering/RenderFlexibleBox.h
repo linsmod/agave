@@ -33,6 +33,7 @@ public:
     virtual ~RenderFlexibleBox();
 
     virtual const char* renderName() const;
+    virtual short baselinePosition(bool firstLine, bool isRootLineBox = false) const;
 
     virtual void calcPrefWidths();
     void calcHorizontalPrefWidths();
@@ -72,3 +73,4 @@ protected:
 } // namespace WebCore
 
 #endif // RenderFlexibleBox_h
+

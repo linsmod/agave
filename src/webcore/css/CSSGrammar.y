@@ -173,6 +173,14 @@ static inline int getValueID(const char* tagStr, int len)
         }
     }
 
+    /* Modern intrinsic sizing keywords: WebCore's enum names the same
+     * concepts `intrinsic` / `min-intrinsic`, but the web spells them
+     * max-content / min-content (grid `width: max-content` etc.). */
+    if (len == 11 && !strncmp(tagStr, "max-content", 11))
+        return CSS_VAL_INTRINSIC;
+    if (len == 11 && !strncmp(tagStr, "min-content", 11))
+        return CSS_VAL_MIN_INTRINSIC;
+
     const struct css_value* val = findValue(tagStr, (size_t)len);
     if (!val)
         return 0;
