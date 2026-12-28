@@ -1,0 +1,16 @@
+{
+  "id": "native-m7-fs-mutate",
+  "name": "Native M7 Fs Mutate",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M7 Fs Mutate",
+    "size": [520, 360]
+  },
+  "capabilities": {
+    "app": true,
+    "paths": true,
+    "fs": ["root", "list", "stat", "readText", "write", "mkdir", "remove", "rename", "move", "copy"]
+  }
+}

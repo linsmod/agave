@@ -1606,6 +1606,139 @@ function Invoke-NativeM6bTest {
     }
 }
 
+function Invoke-NativeM7Test {
+    $saved = @{}
+    $proc = $null
+    try {
+        # 1) directory mutation: mkdir / copy / rename / move / remove + guards
+        $mainDir = Join-Path $root 'examples\app_host\tests\native-m7-fs-mutate'
+        $runDir = New-RunDir 'native-m7-fs-mutate'
+        $pathsRoot = Join-Path $runDir 'paths'
+        $dataDir = Join-Path $pathsRoot 'native-m7-fs-mutate\data'
+        $outsideDir = Join-Path $runDir 'outside'
+        $treeDir = Join-Path $dataDir 'tree'
+        New-Item -ItemType Directory -Force -Path $dataDir, $treeDir, $outsideDir | Out-Null
+        $utf8NoBom = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText((Join-Path $dataDir 'sample.txt'), 'mut-sample', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $treeDir 'file.txt'), 'tree-data', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $outsideDir 'outside.txt'), 'outside-secret', $utf8NoBom)
+        New-Item -ItemType Junction -Path (Join-Path $treeDir 'link') -Target $outsideDir | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $mainDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 10
+        $lines = @(Read-JsonLines $report)
+        $res = $lines | Where-Object { $_.tag -eq 'm7-fs-mutate' } | Select-Object -First 1
+        if (-not $res) {
+            Write-Fail 'native-m7 fs mutate report' "missing report (exited=$($proc.HasExited) code=$($proc.ExitCode))"
+        } else {
+            $d = $res.data
+            $s = $d.steps
+            $errs = @($d.errors)
+            $initNames = @($s.initialNames)
+            $finalNames = @($s.finalNames)
+            $basicOk = ($s.rootKind -eq 'directory') -and ($initNames -contains 'sample.txt') -and ($initNames -contains 'tree') -and
+                ($s.mkdirKind -eq 'directory') -and ($s.mkdirDupCode -eq 'E_IO') -and
+                ($s.mkdirDotDotCode -eq 'E_CAPABILITY') -and ($s.mkdirMissingParentCode -eq 'E_IO') -and
+                ($s.mkdirEmptyCode -eq 'E_BAD_ARG')
+            if ($basicOk) { Write-Pass 'native-m7 fs.mkdir creates directory and rejects duplicate/escape/missing-parent/empty' }
+            else { Write-Fail 'native-m7 mkdir' ($s | ConvertTo-Json -Depth 6 -Compress) }
+
+            $copyOk = ($s.copyKind -eq 'directory') -and ($s.copyAText -eq 'alpha') -and ($s.copyBText -eq 'beta') -and
+                ($s.copyIntoSelfCode -eq 'E_CAPABILITY') -and ($s.copyExistsCode -eq 'E_IO')
+            if ($copyOk) { Write-Pass 'native-m7 fs.copy copies directory tree and rejects self-descendant/existing destination' }
+            else { Write-Fail 'native-m7 copy' (($s | Select-Object *Copy*,*AText*,*BText*,*Self*,*Exists* | ConvertTo-Json -Depth 5 -Compress)) }
+
+            $moveOk = ($s.renameKind -eq 'file') -and ($s.renameSize -eq 5) -and ($s.renameAText -eq 'alpha') -and
+                ($s.oldNameCode -eq 'E_IO') -and ($s.moveKind -eq 'file') -and ($s.movedBText -eq 'beta') -and
+                ($s.renameDirKind -eq 'directory') -and ($s.renamedDirText -eq 'gamma') -and
+                ($s.moveIntoSelfCode -eq 'E_CAPABILITY') -and ($s.renameExistsCode -eq 'E_IO') -and
+                ($s.renameMissingSrcCode -eq 'E_IO')
+            if ($moveOk) { Write-Pass 'native-m7 fs.rename/fs.move rename files and directories and reject self/existing/missing' }
+            else { Write-Fail 'native-m7 rename/move' ($s | ConvertTo-Json -Depth 5 -Compress) }
+
+            $removeOk = ($s.removeCopyResult -eq $true) -and ($s.removedCopyStatCode -eq 'E_IO') -and
+                ($s.removeWorkResult -eq $true) -and ($s.removedWorkStatCode -eq 'E_IO') -and
+                ($s.removeMovedResult -eq $true) -and ($s.removedMovedStatCode -eq 'E_IO') -and
+                ($s.removeEmptyCode -eq 'E_BAD_ARG') -and ($s.removeDotDotCode -eq 'E_CAPABILITY') -and
+                ($s.removeMissingCode -eq 'E_IO')
+            if ($removeOk) { Write-Pass 'native-m7 fs.remove deletes files and directory trees recursively with guards' }
+            else { Write-Fail 'native-m7 remove' (($s | Select-Object *remove*,*Remove*,*removed* | ConvertTo-Json -Depth 5 -Compress)) }
+
+            $reparseOk = ($s.junctionReadCode -eq 'E_CAPABILITY') -and ($s.removeTreeCode -eq 'E_CAPABILITY') -and
+                ($s.treeStillKind -eq 'directory') -and ($s.copyTreeCode -eq 'E_CAPABILITY') -and
+                ($s.treeCopyStatCode -eq 'E_IO') -and ($s.removeLinkCode -eq 'E_CAPABILITY') -and
+                ($s.renameLinkCode -eq 'E_CAPABILITY') -and ($s.moveLinkCode -eq 'E_CAPABILITY') -and
+                ($s.mkdirThroughLinkCode -eq 'E_CAPABILITY')
+            if ($reparseOk) { Write-Pass 'native-m7 fs mutations reject junctions/reparse points without touching outside or leaving partial copies' }
+            else { Write-Fail 'native-m7 reparse guards' ($s | ConvertTo-Json -Depth 5 -Compress) }
+
+            $closeOk = ($s.closeOk -eq $true) -and ($s.afterCloseCode -eq 'E_HANDLE_CLOSED') -and
+                ($finalNames -contains 'sample.txt') -and ($finalNames -contains 'tree') -and
+                ($finalNames -notcontains 'work') -and ($finalNames -notcontains 'work_copy') -and
+                ($finalNames -notcontains 'moved_sub') -and ($finalNames -notcontains 'tree_copy')
+            if ($closeOk) { Write-Pass 'native-m7 fs handle close rejects mutations and final tree matches expectations' }
+            else { Write-Fail 'native-m7 close/final names' ("close={0} after={1} names={2}" -f $s.closeOk, $s.afterCloseCode, ($finalNames -join ',')) }
+
+            $diskOk = (Test-Path -LiteralPath (Join-Path $outsideDir 'outside.txt')) -and
+                ([IO.File]::ReadAllText((Join-Path $outsideDir 'outside.txt'), $utf8NoBom) -eq 'outside-secret') -and
+                (Test-Path -LiteralPath (Join-Path $treeDir 'file.txt')) -and
+                (-not (Test-Path -LiteralPath (Join-Path $dataDir 'tree_copy'))) -and
+                (-not (Test-Path -LiteralPath (Join-Path $outsideDir 'renamed_link'))) -and
+                (-not (Test-Path -LiteralPath (Join-Path $outsideDir 'moved_link'))) -and
+                (-not (Test-Path -LiteralPath (Join-Path $outsideDir 'sub')))
+            if ($diskOk) { Write-Pass 'native-m7 on-disk state: outside untouched, source tree intact, no partial copy' }
+            else { Write-Fail 'native-m7 on-disk state' ("outsideExists={0}" -f (Test-Path -LiteralPath (Join-Path $outsideDir 'outside.txt'))) }
+
+            if ($errs.Count -eq 0) { Write-Pass 'native-m7 no unexpected step errors' }
+            else { Write-Fail 'native-m7 step errors' ($errs -join ';') }
+            if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m7 fs-mutate fixture exits cleanly' }
+            else { Write-Fail 'native-m7 fs-mutate exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+        }
+
+        # 2) fs mutation capabilities are opt-in on both local and raw broker paths
+        $dir = Join-Path $root 'examples\app_host\tests\native-m7-fs-deny'
+        $runDir = New-RunDir 'native-m7-fs-deny'
+        $pathsRoot = Join-Path $runDir 'paths'
+        $dataDir = Join-Path $pathsRoot 'native-m7-fs-deny\data'
+        New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dataDir 'sample.txt'), 'sample-deny', $utf8NoBom)
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 8
+        $lines = @(Read-JsonLines $report)
+        $deny = $lines | Where-Object { $_.tag -eq 'm7-fs-deny' } | Select-Object -First 1
+        $okDeny = [bool]$deny -and ($deny.data.local -eq 'E_CAPABILITY') -and ($deny.data.raw -eq 'E_CAPABILITY') -and
+            ($deny.data.rawRemove -eq 'E_CAPABILITY') -and ($deny.data.hasLocal -eq $false) -and
+            ($deny.data.hasRaw -eq $false) -and ($deny.data.sampleText -eq 'sample-deny') -and
+            (-not (Test-Path -LiteralPath (Join-Path $dataDir 'local-dir'))) -and
+            (-not (Test-Path -LiteralPath (Join-Path $dataDir 'raw-dir'))) -and
+            (Test-Path -LiteralPath (Join-Path $dataDir 'sample.txt'))
+        if ($okDeny) { Write-Pass 'native-m7 fs mutation methods require explicit capability on local and raw broker paths' }
+        else { Write-Fail 'native-m7 fs deny' ($deny | ConvertTo-Json -Depth 5 -Compress) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m7 fs-deny fixture exits cleanly' }
+        else { Write-Fail 'native-m7 fs-deny exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
 Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1-M6b native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
@@ -1624,6 +1757,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM5Test
         Invoke-NativeM6aTest
         Invoke-NativeM6bTest
+        Invoke-NativeM7Test
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }

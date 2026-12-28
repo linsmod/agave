@@ -1,0 +1,184 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M7 Fs Mutate</title></head>
+<body>
+<h1>native-m7-fs-mutate</h1>
+<script>
+(function () {
+  var R = { errors: [], steps: {} };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function codeResult(p) {
+    return p.then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  function record(name, e) { R.errors.push(name + ':' + codeOf(e)); }
+
+  var root = null;
+  var steps = [];
+  steps.push(function () {
+    return host.fs.root('data').then(function (r) {
+      root = r;
+      R.steps.rootKind = r.kind;
+      return r.list();
+    }).then(function (entries) {
+      R.steps.initialNames = (entries || []).map(function (e) { return e.name; });
+    }, function (e) { record('root', e); });
+  });
+  steps.push(function () {
+    if (!root) return;
+    return root.mkdir('work').then(function (st) {
+      R.steps.mkdirKind = st && st.kind;
+      return codeResult(root.mkdir('work'));
+    }).then(function (code) {
+      R.steps.mkdirDupCode = code;
+      return codeResult(root.mkdir('../escape'));
+    }).then(function (code) {
+      R.steps.mkdirDotDotCode = code;
+      return codeResult(root.mkdir('missing/sub'));
+    }).then(function (code) {
+      R.steps.mkdirMissingParentCode = code;
+      return codeResult(root.mkdir(''));
+    }).then(function (code) {
+      R.steps.mkdirEmptyCode = code;
+    }, function (e) { record('mkdir', e); });
+  });
+  steps.push(function () {
+    if (!root) return;
+    return root.write('work/a.txt', 'alpha').then(function () {
+      return root.mkdir('work/sub');
+    }).then(function () {
+      return root.write('work/sub/b.txt', 'beta');
+    }).then(function () {
+      return root.copy('work', 'work_copy');
+    }).then(function (st) {
+      R.steps.copyKind = st && st.kind;
+      return root.readText('work_copy/a.txt');
+    }).then(function (t) {
+      R.steps.copyAText = t;
+      return root.readText('work_copy/sub/b.txt');
+    }).then(function (t) {
+      R.steps.copyBText = t;
+      return codeResult(root.copy('work', 'work/sub/inside'));
+    }).then(function (code) {
+      R.steps.copyIntoSelfCode = code;
+      return codeResult(root.copy('work', 'work_copy'));
+    }).then(function (code) {
+      R.steps.copyExistsCode = code;
+    }, function (e) { record('copy', e); });
+  });
+  steps.push(function () {
+    if (!root) return;
+    return root.rename('work_copy/a.txt', 'work_copy/a2.txt').then(function (st) {
+      R.steps.renameKind = st && st.kind;
+      R.steps.renameSize = st && st.size;
+      return root.readText('work_copy/a2.txt');
+    }).then(function (t) {
+      R.steps.renameAText = t;
+      return codeResult(root.readText('work_copy/a.txt'));
+    }).then(function (code) {
+      R.steps.oldNameCode = code;
+      return root.move('work_copy/sub/b.txt', 'work/b_moved.txt');
+    }).then(function (st) {
+      R.steps.moveKind = st && st.kind;
+      return root.readText('work/b_moved.txt');
+    }).then(function (t) {
+      R.steps.movedBText = t;
+      return root.write('work_copy/sub/c.txt', 'gamma');
+    }).then(function () {
+      return root.rename('work_copy/sub', 'moved_sub');
+    }).then(function (st) {
+      R.steps.renameDirKind = st && st.kind;
+      return root.readText('moved_sub/c.txt');
+    }).then(function (t) {
+      R.steps.renamedDirText = t;
+      return codeResult(root.rename('work', 'work/sub/new'));
+    }).then(function (code) {
+      R.steps.moveIntoSelfCode = code;
+      return codeResult(root.rename('work', 'work_copy'));
+    }).then(function (code) {
+      R.steps.renameExistsCode = code;
+      return codeResult(root.rename('missing.txt', 'x.txt'));
+    }).then(function (code) {
+      R.steps.renameMissingSrcCode = code;
+    }, function (e) { record('renameMove', e); });
+  });
+  steps.push(function () {
+    if (!root) return;
+    return root.remove('work_copy').then(function (v) {
+      R.steps.removeCopyResult = v;
+      return codeResult(root.stat('work_copy'));
+    }).then(function (code) {
+      R.steps.removedCopyStatCode = code;
+      return root.remove('work');
+    }).then(function (v) {
+      R.steps.removeWorkResult = v;
+      return codeResult(root.stat('work'));
+    }).then(function (code) {
+      R.steps.removedWorkStatCode = code;
+      return root.remove('moved_sub');
+    }).then(function (v) {
+      R.steps.removeMovedResult = v;
+      return codeResult(root.stat('moved_sub'));
+    }).then(function (code) {
+      R.steps.removedMovedStatCode = code;
+      return codeResult(root.remove(''));
+    }).then(function (code) {
+      R.steps.removeEmptyCode = code;
+      return codeResult(root.remove('../escape'));
+    }).then(function (code) {
+      R.steps.removeDotDotCode = code;
+      return codeResult(root.remove('missing'));
+    }).then(function (code) {
+      R.steps.removeMissingCode = code;
+    }, function (e) { record('remove', e); });
+  });
+  steps.push(function () {
+    if (!root) return;
+    return codeResult(root.readText('tree/link/outside.txt')).then(function (code) {
+      R.steps.junctionReadCode = code;
+      return codeResult(root.remove('tree'));
+    }).then(function (code) {
+      R.steps.removeTreeCode = code;
+      return root.stat('tree');
+    }).then(function (st) {
+      R.steps.treeStillKind = st && st.kind;
+      return codeResult(root.copy('tree', 'tree_copy'));
+    }).then(function (code) {
+      R.steps.copyTreeCode = code;
+      return codeResult(root.stat('tree_copy'));
+    }).then(function (code) {
+      R.steps.treeCopyStatCode = code;
+      return codeResult(root.remove('tree/link'));
+    }).then(function (code) {
+      R.steps.removeLinkCode = code;
+      return codeResult(root.rename('tree/link', 'renamed_link'));
+    }).then(function (code) {
+      R.steps.renameLinkCode = code;
+      return codeResult(root.move('tree/link', 'moved_link'));
+    }).then(function (code) {
+      R.steps.moveLinkCode = code;
+      return codeResult(root.mkdir('tree/link/sub'));
+    }).then(function (code) {
+      R.steps.mkdirThroughLinkCode = code;
+      return root.list();
+    }).then(function (entries) {
+      R.steps.finalNames = (entries || []).map(function (e) { return e.name; });
+      return root.close();
+    }).then(function (v) {
+      R.steps.closeOk = v === true;
+      return codeResult(root.mkdir('after_close'));
+    }).then(function (code) {
+      R.steps.afterCloseCode = code;
+    }, function (e) { record('reparse', e); });
+  });
+
+  function finish() { return host.__test.report('m7-fs-mutate', R); }
+  var p = Promise.resolve();
+  for (var i = 0; i < steps.length; ++i) p = p.then(steps[i]);
+  p.then(finish, function (e) {
+    R.errors.push('fatal:' + codeOf(e));
+    return finish();
+  }).then(function () { window.close(); }, function () { window.close(); });
+})();
+</script>
+</body>
+</html>

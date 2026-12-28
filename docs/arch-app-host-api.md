@@ -126,7 +126,7 @@
 | `host.paths` | `data/cache/logs/temp/resources` | 按 app id 隔离的私有目录，启动时创建并验可写 |
 | `host.secrets` | `get/set/delete/has/clear` | 字符串值；缺失 `get` 返回 `null`；解密失败 `E_SECRET_DECRYPT` |
 | `host.dialog` | `openFile/openFolder/saveFile` | 取消 `{canceled:true}`；成功 `{canceled:false, handle}`；同一时刻仅一个模态对话框，重入 `E_BUSY` |
-| `host.fs` | `root(name)`；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change` |
+| `host.fs` | `root(name)`；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`、`mkdir/remove/rename/move/copy`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change` |
 | `host.services` | `provide(name, impl)`（仅 App Realm）、`<name>.<method>`、`.on(event, fn)`、`dispose` | 应用私有模块（§7） |
 | `host.lifecycle` | `on('before-quit')`、`on('second-instance')` | 退出准备、等待、阻止；第二实例 argv/cwd |
 | `host.tasks` | `run/register/list/cancel/wait/on('progress')`（仅 App Realm） | 后台长任务登记、可取消、可等待；进度按任务合并最新值；退出时统一取消/等待 |
@@ -135,6 +135,13 @@
 | `host.shell` | `openExternal(url)` | 仅白名单 scheme（http/https 等）；被拦外链的唯一出口 |
 
 说明：`host.http` 明确不做（D11）；`clipboard/notification/system` 等按 M7 真实样例需要再加入，每个方法必须有 capability 与拒绝测试。
+
+`host.fs` 目录变更契约（仅目录句柄，每个方法须在 manifest `fs` 能力中显式声明，如 `"fs": ["root","list","mkdir","rename"]` 或 `fs: true`）：
+- `mkdir(rel)`：创建单个目录（父目录必须已存在且已授权），成功返回该目录 `stat`；已存在或父目录缺失 `E_IO`。
+- `rename(rel, newRel)` / `move(rel, newRel)`：在同根内重命名或移动文件/目录，`newRel` 父目录必须存在，目标不得已存在；成功返回目标 `stat`；同路径/目标已存在/源不存在 `E_IO`，移入自身后代 `E_CAPABILITY`；跨卷时回退为复制后删除源。
+- `copy(srcRel, dstRel)`：递归复制文件/目录树，目标不得已存在；成功返回目标 `stat`；复制失败清理已创建的部分目标；不能复制到自身后代。
+- `remove(rel)`：递归删除文件/目录树，成功返回 `true`；目标不存在 `E_IO`。
+- 以上均拒绝授权根本身（`E_CAPABILITY`）、绝对路径/盘符/`..`/越界；源、目标父链或待删/待复制树内出现重解析点（junction/symlink）时返回 `E_CAPABILITY` 且不跟随、不删除链接之外的内容；句柄关闭后 `E_HANDLE_CLOSED`。
 
 ## 6. Broker 传输原语
 

@@ -522,6 +522,8 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
 * 验收：新增每个能力均有对应 capability 与测试；无未使用者不进入 v1 服务清单。
 
+> **进展（2026-12-28）**：M7 的 `host.fs` 目录变更接口已补齐并通过测试（全量 108 项，0 失败）：目录句柄新增 `mkdir/rename/remove/copy/move`，均要求 manifest `fs` 能力显式声明（本地与 raw broker 双侧校验）；只接受 directory 句柄相对路径，拒绝授权根、`..`/绝对路径/盘符、目标已存在、移入/复制到自身后代，以及源树/目标路径中的 junction/重解析点（不跟随、不删除外部内容、复制失败不留半成品）；`mkdir`/`rename`/`move`/`copy` 返回目标 `stat`，`remove` 返回 `true`。新增夹具 `native-m7-fs-mutate` 与 `native-m7-fs-deny`。`host.clipboard`/`host.notification`/`host.system` 等仍按“真实样例需要才加”，下一步进入 M8（先做 file-manager 新 API 入口）。
+
 ### M8 新 API 样例验收与兼容层收敛
 
 

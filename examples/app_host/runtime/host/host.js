@@ -72,7 +72,10 @@
       return capabilityDeclared('fs', 'readText') || capabilityDeclared('fs', 'readBytes') ||
         capabilityDeclared('fs', 'write') || capabilityDeclared('fs', 'append') ||
         capabilityDeclared('fs', 'list') || capabilityDeclared('fs', 'stat') ||
-        capabilityDeclared('fs', 'watch') || capabilityDeclared('fs', 'root');
+        capabilityDeclared('fs', 'watch') || capabilityDeclared('fs', 'root') ||
+        capabilityDeclared('fs', 'mkdir') || capabilityDeclared('fs', 'remove') ||
+        capabilityDeclared('fs', 'rename') || capabilityDeclared('fs', 'move') ||
+        capabilityDeclared('fs', 'copy');
     }
     return false;
   }
@@ -625,6 +628,34 @@
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle append expects a relative path'));
         try { encoded = encodeWriteData(data); } catch (e) { return Promise.reject(makeError(e)); }
         return fsCall('append', [handleId, relPath, encoded], opts);
+      };
+      handle.mkdir = function (relPath, opts) {
+        if (typeof relPath !== 'string' || !relPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle mkdir expects a relative path'));
+        return fsCall('mkdir', [handleId, relPath], opts);
+      };
+      handle.remove = function (relPath, opts) {
+        if (typeof relPath !== 'string' || !relPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle remove expects a relative path'));
+        return fsCall('remove', [handleId, relPath], opts);
+      };
+      handle.rename = function (relPath, newRelPath, opts) {
+        if (typeof relPath !== 'string' || !relPath ||
+            typeof newRelPath !== 'string' || !newRelPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle rename expects two relative paths'));
+        return fsCall('rename', [handleId, relPath, newRelPath], opts);
+      };
+      handle.move = function (relPath, newRelPath, opts) {
+        if (typeof relPath !== 'string' || !relPath ||
+            typeof newRelPath !== 'string' || !newRelPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle move expects two relative paths'));
+        return fsCall('move', [handleId, relPath, newRelPath], opts);
+      };
+      handle.copy = function (relPath, newRelPath, opts) {
+        if (typeof relPath !== 'string' || !relPath ||
+            typeof newRelPath !== 'string' || !newRelPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle copy expects two relative paths'));
+        return fsCall('copy', [handleId, relPath, newRelPath], opts);
       };
       handle.watch = function (cb, opts) {
         if (typeof cb !== 'function')

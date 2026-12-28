@@ -5823,6 +5823,179 @@ static void handleDialogRequest(const BrokerInboxItem& src, int id,
     respondBrokerOk(src.appRealm, src.windowId, id, r);
 }
 
+static const char* fsResolveErrCode(FsResolveStatus rs)
+{
+    return (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
+         : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
+}
+
+static bool fsCheckTreeSafe(const std::string& display, const std::string& rootCanon,
+                            int depth, std::string* code, std::string* msg)
+{
+    if (depth > 64) {
+        *code = "E_IO";
+        *msg = "directory tree is too deep";
+        return false;
+    }
+    std::string canon;
+    if (!fsCanonicalExisting(display, &canon) ||
+        !fsPathWithinRoot(canon, rootCanon, true)) {
+        *code = "E_CAPABILITY";
+        *msg = "path escapes authorized root";
+        return false;
+    }
+    DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        *code = "E_IO";
+        *msg = "path not found";
+        return false;
+    }
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+        *code = "E_CAPABILITY";
+        *msg = "reparse points are not allowed for this operation";
+        return false;
+    }
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY))
+        return true;
+    std::string pattern = joinPath(display, "*");
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW(utf8ToWide(pattern).c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND)
+            return true;
+        *code = "E_IO";
+        *msg = "cannot enumerate directory";
+        return false;
+    }
+    bool ok = true;
+    do {
+        std::wstring wn(fd.cFileName);
+        if (wn == L"." || wn == L"..")
+            continue;
+        std::string child = joinPath(display, wideToUtf8(wn));
+        if (!fsCheckTreeSafe(child, rootCanon, depth + 1, code, msg)) {
+            ok = false;
+            break;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return ok;
+}
+
+static bool fsRemoveTreeNoReparse(const std::string& display, int depth,
+                                  std::string* code, std::string* msg)
+{
+    if (depth > 64) {
+        *code = "E_IO";
+        *msg = "directory tree is too deep";
+        return false;
+    }
+    DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        *code = "E_IO";
+        *msg = "path not found";
+        return false;
+    }
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+        *code = "E_CAPABILITY";
+        *msg = "reparse points are not allowed for this operation";
+        return false;
+    }
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        std::vector<std::string> names;
+        std::string pattern = joinPath(display, "*");
+        WIN32_FIND_DATAW fd;
+        HANDLE find = FindFirstFileW(utf8ToWide(pattern).c_str(), &fd);
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                std::wstring wn(fd.cFileName);
+                if (wn == L"." || wn == L"..")
+                    continue;
+                names.push_back(wideToUtf8(wn));
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+        }
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (!fsRemoveTreeNoReparse(joinPath(display, names[i]), depth + 1, code, msg))
+                return false;
+        }
+        if (!RemoveDirectoryW(utf8ToWide(display).c_str())) {
+            *code = "E_IO";
+            *msg = "cannot remove directory";
+            return false;
+        }
+        return true;
+    }
+    SetFileAttributesW(utf8ToWide(display).c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (!DeleteFileW(utf8ToWide(display).c_str())) {
+        *code = "E_IO";
+        *msg = "cannot remove file";
+        return false;
+    }
+    return true;
+}
+
+static bool fsCopyTreeNoReparse(const std::string& src, const std::string& dst,
+                                int depth, std::string* code, std::string* msg)
+{
+    if (depth > 64) {
+        *code = "E_IO";
+        *msg = "directory tree is too deep";
+        return false;
+    }
+    DWORD attr = GetFileAttributesW(utf8ToWide(src).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        *code = "E_IO";
+        *msg = "source path not found";
+        return false;
+    }
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+        *code = "E_CAPABILITY";
+        *msg = "reparse points are not allowed for this operation";
+        return false;
+    }
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        if (!CreateDirectoryW(utf8ToWide(dst).c_str(), NULL)) {
+            *code = "E_IO";
+            *msg = "cannot create destination directory";
+            return false;
+        }
+        std::vector<std::string> names;
+        std::string pattern = joinPath(src, "*");
+        WIN32_FIND_DATAW fd;
+        HANDLE find = FindFirstFileW(utf8ToWide(pattern).c_str(), &fd);
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                std::wstring wn(fd.cFileName);
+                if (wn == L"." || wn == L"..")
+                    continue;
+                names.push_back(wideToUtf8(wn));
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+        }
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (!fsCopyTreeNoReparse(joinPath(src, names[i]), joinPath(dst, names[i]),
+                                     depth + 1, code, msg))
+                return false;
+        }
+        return true;
+    }
+    if (!CopyFileW(utf8ToWide(src).c_str(), utf8ToWide(dst).c_str(), TRUE)) {
+        *code = "E_IO";
+        *msg = "cannot copy file";
+        return false;
+    }
+    return true;
+}
+
+static bool fsRelIsDescendant(const std::string& rel, const std::string& ancestor)
+{
+    if (rel.size() <= ancestor.size())
+        return false;
+    return rel.compare(0, ancestor.size(), ancestor) == 0 &&
+           rel[ancestor.size()] == '/';
+}
+
 static void handleFsRequest(const BrokerInboxItem& src, int id, const std::string& method,
                             const apphost::Json* arg0, const apphost::Json* arg1,
                             const apphost::Json* arg2)
@@ -5913,6 +6086,181 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         h->watchPrimed = false;
         h->watchSnapshot.clear();
         respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
+    if (method == "mkdir" || method == "remove" || method == "rename" ||
+        method == "move" || method == "copy") {
+        if (h->kind != "directory") {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs." + method + " requires a directory handle");
+            return;
+        }
+        if (method == "mkdir" || method == "remove") {
+            std::string display, canon, rel, msg;
+            FsResolveStatus rs = fsResolveTarget(*h, arg1, method == "mkdir",
+                                                 &display, &canon, &rel, &msg);
+            if (rs != FS_RESOLVE_OK) {
+                respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
+                return;
+            }
+            if (rel.empty()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                 method == "mkdir" ? "cannot create authorized root"
+                                                   : "cannot remove authorized root");
+                return;
+            }
+            DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+            if (method == "mkdir") {
+                if (attr != INVALID_FILE_ATTRIBUTES) {
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                     "target already exists");
+                    return;
+                }
+                if (!CreateDirectoryW(utf8ToWide(display).c_str(), NULL)) {
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                     "cannot create directory");
+                    return;
+                }
+                std::string createdCanon;
+                if (!fsCanonicalExisting(display, &createdCanon) ||
+                    !fsPathWithinRoot(createdCanon, h->rootCanon, true)) {
+                    RemoveDirectoryW(utf8ToWide(display).c_str());
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                     "created directory escapes authorized root");
+                    return;
+                }
+                Json st;
+                if (!fsStatJson(display, &st, &msg)) {
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", msg);
+                    return;
+                }
+                respondBrokerOk(src.appRealm, src.windowId, id, st);
+                return;
+            }
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "path not found");
+                return;
+            }
+            if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                 "reparse points are not allowed for this operation");
+                return;
+            }
+            std::string code, emsg;
+            if (!fsCheckTreeSafe(display, h->rootCanon, 0, &code, &emsg) ||
+                !fsRemoveTreeNoReparse(display, 0, &code, &emsg)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+
+        /* rename / move / copy: source arg1, destination arg2 */
+        std::string srcDisplay, srcCanon, srcRel, msg;
+        FsResolveStatus rs = fsResolveTarget(*h, arg1, false, &srcDisplay, &srcCanon,
+                                             &srcRel, &msg);
+        if (rs != FS_RESOLVE_OK) {
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
+            return;
+        }
+        if (srcRel.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "cannot target authorized root");
+            return;
+        }
+        DWORD srcAttr = GetFileAttributesW(utf8ToWide(srcDisplay).c_str());
+        if (srcAttr == INVALID_FILE_ATTRIBUTES) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "source not found");
+            return;
+        }
+        if (srcAttr & FILE_ATTRIBUTE_REPARSE_POINT) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "reparse points are not allowed for this operation");
+            return;
+        }
+        std::string dstDisplay, dstCanon, dstRel;
+        rs = fsResolveTarget(*h, arg2, true, &dstDisplay, &dstCanon, &dstRel, &msg);
+        if (rs != FS_RESOLVE_OK) {
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
+            return;
+        }
+        if (dstRel.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "cannot target authorized root");
+            return;
+        }
+        if (GetFileAttributesW(utf8ToWide(dstDisplay).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "target already exists");
+            return;
+        }
+        if (srcRel == dstRel) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "source and destination are the same");
+            return;
+        }
+        if ((srcAttr & FILE_ATTRIBUTE_DIRECTORY) && fsRelIsDescendant(dstRel, srcRel)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "cannot copy or move a directory into itself");
+            return;
+        }
+
+        if (method == "copy") {
+            std::string code, emsg;
+            if (!fsCheckTreeSafe(srcDisplay, h->rootCanon, 0, &code, &emsg)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
+                return;
+            }
+            if (!fsCopyTreeNoReparse(srcDisplay, dstDisplay, 0, &code, &emsg)) {
+                std::string c2, m2;
+                fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
+                respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
+                return;
+            }
+            Json st;
+            if (!fsStatJson(dstDisplay, &st, &emsg)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", emsg);
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, st);
+            return;
+        }
+
+        /* rename / move */
+        if (!MoveFileExW(utf8ToWide(srcDisplay).c_str(),
+                         utf8ToWide(dstDisplay).c_str(), 0)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_NOT_SAME_DEVICE) {
+                std::string code, emsg;
+                if (!fsCheckTreeSafe(srcDisplay, h->rootCanon, 0, &code, &emsg) ||
+                    !fsCopyTreeNoReparse(srcDisplay, dstDisplay, 0, &code, &emsg)) {
+                    std::string c2, m2;
+                    fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
+                    respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
+                    return;
+                }
+                if (!fsRemoveTreeNoReparse(srcDisplay, 0, &code, &emsg)) {
+                    std::string c2, m2;
+                    fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
+                    respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
+                    return;
+                }
+            } else {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 e == ERROR_ACCESS_DENIED
+                                     ? "access denied renaming or moving target"
+                                     : "cannot rename or move target");
+                return;
+            }
+        }
+        Json st;
+        if (!fsStatJson(dstDisplay, &st, &msg)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", msg);
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, st);
         return;
     }
 
@@ -6707,7 +7055,10 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
                 allowed = capAllows("readText") || capAllows("readBytes") ||
                           capAllows("write") || capAllows("append") ||
                           capAllows("list") || capAllows("stat") ||
-                          capAllows("watch") || capAllows("root");
+                          capAllows("watch") || capAllows("root") ||
+                          capAllows("mkdir") || capAllows("remove") ||
+                          capAllows("rename") || capAllows("move") ||
+                          capAllows("copy");
             }
         }
         if (!allowed) {
