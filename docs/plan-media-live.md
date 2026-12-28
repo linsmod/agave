@@ -1,6 +1,6 @@
 # 计划：直播 / RTSP 媒体支持（HTMLMediaElement live source）
 
-> 最后核对：2026-12-28。状态：**第一阶段完成（live/RTSP 媒体语义已落地，直播回归套件通过）**。
+> 最后核对：2026-12-28。状态：**live/RTSP（含有限时长 RTSP 回放）媒体语义已落地，直播回归套件 23 项通过**。
 > 相关现状：[arch-media.md](arch-media.md)。本文只写直播流补进 agave 媒体栈的通用部分，
 > 不涉及任何摄像机/厂商业务词。
 
@@ -54,6 +54,13 @@
    - live 视频线程发布帧不做时钟等待，`frameStamp = currentTime()`；`seek()` / `setRate()` 对 live 为 no-op；`ended()` 恒 false。
 4. `HTMLMediaElement`：`startPipeline` 传 `live`；live 时忽略 `currentTime` 赋值与启动时的补 seek；tick 处理 live 解码退出。
 5. `canPlayType` 不新增非标准类型；页面直接给 `<video src="rtsp://...">` 即可。
+6. **有限时长 RTSP 流（录像回放）**：页面可设置通用提示属性 `video.streamMode = "auto" | "live" | "finite"`（默认 `auto`）。
+   - 仅当源为 RTSP（`live=true`）且 `streamMode="finite"` 时启用；
+   - ffmpeg 走 RTSP over TCP，视频滤镜恢复 `fps=rate,scale=WxH`，视频线程按 `seekBase + frameIndex/rate` 节流，
+     `frameStamp` 同位置；时钟随帧推进，`pause()` / `play()` 正常冻结与恢复；
+   - 解码进程读到 EOF（录像段播放完毕或对端关流）置 `streamEnded()`，`HTMLMediaElement` tick 把它转为正常结束：
+     `paused=1`、`ended=1`、保留 `src` 与 `readyState`、派发 `timeupdate` + `ended`，不置 `error`；
+   - 仍不可 `currentTime` seek（回放定位由应用重写 URL 的 `starttime` 后重设 `src` 完成）；`streamMode` 不把任何厂商 URL 规则写进 agave。
 
 ## 5. 验收与回归
 
@@ -65,7 +72,10 @@
   3. 暂停冻结、恢复继续；
   4. `currentTime = x` 被忽略，不触发重连/跳变；
   5. 对端断链：`error` 派发且 `error.code=2`，`ended=0`；
-  6. 重新 `load()+play()` 后恢复播放并重新出帧。
+  6. 重新 `load()+play()` 后恢复播放并重新出帧；
+  7. `streamMode="finite"`：时钟按帧率推进、暂停冻结/恢复继续、数据未断时不 `ended`/不 `error`；
+     对端关流（解码器 EOF）派发 `ended`（`ended=1 paused=1 err=null src` 保留）而非 `error`，调试日志 `finite stream ended`。
+     新增脚本 `tools/pages/cap_media_finite_state.js` / `cap_media_finite_end.js`，合计 23 项。
 - 回归：`run_media_tests.ps1` 通过。`run_media_real_tests.ps1 -SkipRemote -SkipPixels` 有 6 项**既有**断言过期
   （`real=true` vs 期望 `real=1`，来自历史 WebIDL 布尔改动，与本次 live 改动无关，未改这些测试）。
 
@@ -78,3 +88,4 @@
 | 媒体层 live 语义实现 | 完成 | `MediaDecoder` / `MediaPipeline` / `HTMLMediaElement`；另加 `AGB_FFMPEG_LOG` 调试重定向、live 读帧 64KB 分块 |
 | 直播回归套件 | 完成 | `tools/run_media_live_tests.ps1`：状态/断链/重连 16 项 PASS（`MEDIA-LIVE=PASS`） |
 | 文档现状同步（arch-media / dev-tests） | 完成 | 已补 live 语义、`rtsp_test_server.py`、`run_media_live_tests.ps1` 说明 |
+| 有限时长 RTSP（`streamMode="finite"`） | 完成 | `MediaPipeline` 增 `m_finite`/`streamEnded()`、按帧率节流与 `fps=` 滤镜；`HTMLMediaElement` 增 `streamMode` 属性与自然 `ended`；`AntRuntime` 暴露 `streamMode`；回归 23 项 PASS |

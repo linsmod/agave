@@ -33,7 +33,7 @@ public:
         AudioVideo
     };
 
-    static MediaPipeline* create(const String& url, Kind kind, bool live,
+    static MediaPipeline* create(const String& url, Kind kind, bool live, bool finite,
                                  int videoWidth, int videoHeight, bool muted, double volume);
 
     ~MediaPipeline();
@@ -66,6 +66,10 @@ public:
     /* Live source only: the decoder process ended on its own (peer closed the
      * stream, network error). The element turns this into MEDIA_ERR_NETWORK. */
     bool decoderExited() const;
+
+    /* Finite RTSP stream (playback/recorded clip): the decoder reached the end
+     * of the stream on its own. The element turns this into `ended`. */
+    bool streamEnded() const;
 
     void seek(double seconds);
 
@@ -129,6 +133,7 @@ private:
     std::string m_localPath;
     bool m_streaming;
     bool m_live;
+    bool m_finite;
     double m_rate;
     Kind m_kind;
     int m_width;

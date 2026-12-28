@@ -70,6 +70,7 @@ struct MediaPipeline::Impl {
         , stalled(0)
         , stalledAt(0)
         , decoderExited(0)
+        , streamEnded(0)
     {
         memset(buffers, 0, sizeof(buffers));
         memset(&freq, 0, sizeof(freq));
@@ -112,6 +113,7 @@ struct MediaPipeline::Impl {
     volatile LONG stalled;
     double stalledAt;             /* clock value frozen while stalled */
     volatile LONG decoderExited;  /* live source: decoder process ended on its own */
+    volatile LONG streamEnded;    /* finite RTSP source: decoder reached end of clip */
 };
 
 /* ------------------------------------------------------------------------- */
@@ -223,6 +225,7 @@ MediaPipeline::MediaPipeline()
     : m_impl(new Impl())
     , m_streaming(false)
     , m_live(false)
+    , m_finite(false)
     , m_rate(1.0)
     , m_kind(AudioOnly)
     , m_width(0)
@@ -270,7 +273,7 @@ static DWORD WINAPI pipelineVideoEntry(void* param)
 }
 #endif
 
-MediaPipeline* MediaPipeline::create(const String& url, Kind kind, bool live,
+MediaPipeline* MediaPipeline::create(const String& url, Kind kind, bool live, bool finite,
                                      int videoWidth, int videoHeight,
                                      bool muted, double volume)
 {
@@ -279,6 +282,7 @@ MediaPipeline* MediaPipeline::create(const String& url, Kind kind, bool live,
     pipeline->m_url = url;
     pipeline->m_kind = kind;
     pipeline->m_live = live;
+    pipeline->m_finite = live && finite;
     pipeline->m_streaming = false;
     pipeline->m_rate = 1.0;
     pipeline->m_width = videoWidth;
@@ -349,6 +353,7 @@ bool MediaPipeline::start()
         m_impl->stopRequested = 0;
         m_impl->paused = 0;
         m_impl->decoderExited = 0;
+        m_impl->streamEnded = 0;
 
         /* The clock starts now. seekBase is the position the decoders start
          * from: play() leaves it at 0, seek() sets it before restarting. */
@@ -440,7 +445,7 @@ bool MediaPipeline::start()
             args.push_back("-i"); args.push_back(target);
             args.push_back("-an");
             args.push_back("-vf");
-            if (m_live)
+            if (m_live && !m_finite)
                 args.push_back(std::string("scale=") + size);
             else
                 args.push_back(std::string("fps=") + rate + ",scale=" + size);
@@ -697,6 +702,11 @@ bool MediaPipeline::decoderExited() const
     return m_impl && m_impl->decoderExited != 0;
 }
 
+bool MediaPipeline::streamEnded() const
+{
+    return m_impl && m_impl->streamEnded != 0;
+}
+
 void MediaPipeline::seek(double seconds)
 {
     /* A seek restarts the decoders with `-ss`: exact enough for a browser
@@ -848,9 +858,15 @@ bool MediaPipeline::waitForMoreData()
      * so the element can surface MEDIA_ERR_NETWORK. */
     if (m_live) {
         if (!m_impl->stopRequested) {
-            InterlockedExchange(&m_impl->decoderExited, 1);
-            if (getenv("AGB_MEDIA_DEBUG"))
-                fprintf(stderr, "[media] live decoder exited\n");
+            if (m_finite) {
+                InterlockedExchange(&m_impl->streamEnded, 1);
+                if (getenv("AGB_MEDIA_DEBUG"))
+                    fprintf(stderr, "[media] finite stream ended\n");
+            } else {
+                InterlockedExchange(&m_impl->decoderExited, 1);
+                if (getenv("AGB_MEDIA_DEBUG"))
+                    fprintf(stderr, "[media] live decoder exited\n");
+            }
         }
         return true;
     }
@@ -1027,7 +1043,7 @@ void mediaPipelineThreadVideo(MediaPipeline* pipeline)
         {
             /* A live source delivers frames in real time already: publish each
              * frame as it arrives instead of pacing it against the file clock. */
-            if (!pipeline->m_live) {
+            if (!pipeline->m_live || pipeline->m_finite) {
                 double due = impl->seekBase + (double)impl->frameIndex * frameInterval;
 
                 /* The clock is authoritative: for audio that is the device
@@ -1043,12 +1059,12 @@ void mediaPipelineThreadVideo(MediaPipeline* pipeline)
 
         EnterCriticalSection(&impl->frameLock);
         memcpy(impl->frame.data(), impl->frameScratch.data(), frameBytes);
-        impl->frameStamp = pipeline->m_live
+        impl->frameStamp = (pipeline->m_live && !pipeline->m_finite)
             ? pipeline->currentTime()
             : (impl->seekBase + (double)impl->frameIndex * frameInterval);
         impl->frameValid = true;
         ++impl->frameIndex;
-        if (pipeline->m_live && impl->frameIndex == 1 && getenv("AGB_MEDIA_DEBUG"))
+        if (pipeline->m_live && !pipeline->m_finite && impl->frameIndex == 1 && getenv("AGB_MEDIA_DEBUG"))
             fprintf(stderr, "[media] live first frame %dx%d\n", pipeline->m_width, pipeline->m_height);
         if (impl->frameIndex == 2 && !pipeline->m_live && getenv("AGB_MEDIA_DEBUG"))
             fprintf(stderr, "[media] second frame read\n");

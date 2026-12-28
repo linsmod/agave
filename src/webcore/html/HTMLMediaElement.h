@@ -127,6 +127,11 @@ public:
     void setAutoplay(bool);
     bool controls() const { return m_controls; }
     void setControls(bool);
+    /* Non-standard hint from the host page: "auto" (default), "live" or
+     * "finite" (a live RTSP source that represents a finite recording: paced
+     * at frame rate, natural end dispatches `ended` instead of error). */
+    String streamMode() const;
+    void setStreamMode(const String&);
     bool defaultMuted() const { return m_defaultMuted; }
 
     /* Simulated transport: play() starts the ticker, pause() stops it. */
@@ -222,6 +227,7 @@ private:
     bool m_controls;
     bool m_defaultMuted;
     bool m_probePending;
+    int m_streamMode; /* 0 auto, 1 live, 2 finite */
 
     /* Streaming bookkeeping: last reported `buffered` end and whether the
      * last tick saw a stall (so `waiting`/`playing` fire on transitions). */

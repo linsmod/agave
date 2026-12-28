@@ -96,6 +96,7 @@ HTMLMediaElement::HTMLMediaElement(const QualifiedName& tagName, Document* doc)
     , m_controls(false)
     , m_defaultMuted(false)
     , m_probePending(false)
+    , m_streamMode(0)
     , m_lastBufferedEnd(0)
     , m_stalled(false)
     , m_errorCode(MEDIA_ERR_NONE)
@@ -516,6 +517,25 @@ void HTMLMediaElement::loadFailed(MediaErrorCode code)
     DISPATCH_MEDIA_EVENT("error");
 }
 
+String HTMLMediaElement::streamMode() const
+{
+    if (m_streamMode == 1)
+        return String("live");
+    if (m_streamMode == 2)
+        return String("finite");
+    return String("auto");
+}
+
+void HTMLMediaElement::setStreamMode(const String& mode)
+{
+    if (mode == "live")
+        m_streamMode = 1;
+    else if (mode == "finite")
+        m_streamMode = 2;
+    else
+        m_streamMode = 0;
+}
+
 /* ------------------------------------------------------------------------- */
 /* transport                                                                 */
 /* ------------------------------------------------------------------------- */
@@ -535,7 +555,8 @@ bool HTMLMediaElement::startPipeline()
         else if (hasVideo() && m_mediaInfo.width > 0)
             kind = m_mediaInfo.hasAudio ? MediaPipeline::AudioVideo : MediaPipeline::VideoOnly;
 
-        m_pipeline = MediaPipeline::create(m_currentSrc, kind, m_mediaInfo.live,
+        bool finite = m_mediaInfo.live && m_streamMode == 2;
+        m_pipeline = MediaPipeline::create(m_currentSrc, kind, m_mediaInfo.live, finite,
                                            m_mediaInfo.width, m_mediaInfo.height,
                                            m_muted, m_volume);
     }
@@ -671,6 +692,22 @@ void HTMLMediaElement::tick()
         /* The decoder's own clock (device position for audio) is authoritative;
          * the ticker only reports it. */
         m_currentTime = m_pipeline->currentTime();
+
+        /* Finite RTSP source: the decoder reached the end of the recording.
+         * This is a normal end, not an error: keep src and readyState, mark
+         * ended and dispatch `ended`. */
+        if (m_pipeline->streamEnded()) {
+            m_stalled = false;
+            m_paused = true;
+            m_ended = true;
+            m_tickTimer.stop();
+            m_frameTimer.stop();
+            stopPipeline();
+            updateActiveCues();
+            DISPATCH_MEDIA_EVENT("timeupdate");
+            DISPATCH_MEDIA_EVENT("ended");
+            return;
+        }
 
         /* Live source: the decoder process ended on its own (peer closed the
          * stream / network failure). Surface a network error; the element

@@ -18029,6 +18029,9 @@ bool mediaElementProperty(AntbEngine* engine, WebCore::HTMLMediaElement* media,
         { AntbValue* v = antb_make_string(engine, media->poster().utf8().data()); if (!v) return true; antb_value_assign(out, v); antb_value_release(v); return true; }
     if (!strcmp(name, "preload"))
         { AntbValue* v = antb_make_string(engine, media->preload().utf8().data()); if (!v) return true; antb_value_assign(out, v); antb_value_release(v); return true; }
+    /* Non-standard hint (see HTMLMediaElement): "auto" | "live" | "finite". */
+    if (!strcmp(name, "streamMode"))
+        { AntbValue* v = antb_make_string(engine, media->streamMode().utf8().data()); if (!v) return true; antb_value_assign(out, v); antb_value_release(v); return true; }
 
     /* @@toStringTag-ish marker so library feature detection can tell the
      * constructor name (constructor itself is answered by nodeGetter). */
@@ -18152,6 +18155,15 @@ bool mediaElementSetProperty(WebCore::HTMLMediaElement* media, const char* name,
 
         if (text) {
             media->setPreload(WebCore::String::fromUTF8(text));
+            antb_free(text);
+        }
+        return true;
+    }
+    if (!strcmp(name, "streamMode")) {
+        char* text = antb_to_utf8(value);
+
+        if (text) {
+            media->setStreamMode(WebCore::String::fromUTF8(text));
             antb_free(text);
         }
         return true;

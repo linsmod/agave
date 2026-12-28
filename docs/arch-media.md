@@ -176,8 +176,14 @@ paused:       true --play()--> false --pause()--> true
   派发 `timeupdate` / `error`，**保留 `src`**；页面再次 `load()+play()` 即重新探测重连（重连策略归应用）。
 - **调试**：`AGB_FFMPEG_LOG=<path>` 把 ffmpeg stderr 重定向到文件（默认 NUL）；`AGB_MEDIA_DEBUG=1`
   输出 `spawn:` / `live first frame WxH` / `live decoder exited` / live 读写失败等日志。
+- **有限时长 RTSP（录像回放）**：页面设置 `video.streamMode = "finite"`（默认 `"auto"`，另有 `"live"`）。
+  仅对 RTSP 源生效：视频滤镜恢复 `fps=rate,scale=WxH`，视频线程按 `seekBase + frameIndex/rate` 节流，
+  `frameStamp` 同位置，`pause()`/`play()` 冻结与恢复时钟；解码器自然 EOF 置 `streamEnded()`，元素 tick 转为
+  `paused=1 ended=1` 并派发 `ended`（保留 `src`、不置 `error`，调试日志 `finite stream ended`）。
+  仍不支持 `currentTime` seek；定位由应用改写 URL 后重设 `src` 完成。
 - **回归**：`tools/rtsp_test_server.py` 作为本地 RTSP over TCP 夹具（可 `--close-after` 断链），
-  `tools/run_media_live_tests.ps1` 覆盖元数据、实时出帧、暂停、seek 忽略、断链 error、重连恢复。
+  `tools/run_media_live_tests.ps1` 覆盖元数据、实时出帧、暂停、seek 忽略、断链 error、重连恢复，
+  以及 `streamMode="finite"` 的节流时钟/暂停恢复/自然 `ended`（23 项）。
 
 ## 5. `canPlayType()`
 

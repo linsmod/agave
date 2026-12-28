@@ -235,6 +235,56 @@ try {
     Stop-Fixture -Proc $server -Port $port
 }
 
+# --- 4. finite stream mode: paced clock, pause/resume, no ended ---------------
+Write-Host '== finite: streamMode=finite paced clock + pause/resume'
+
+$port = $basePort + 3
+$server = $null
+try {
+    $server = Start-Fixture -Port $port
+    $enc = [uri]::EscapeDataString("rtsp://127.0.0.1:$port/live")
+    $run = Probe -Query "$pages\cap_media_real.html?src=$enc" -Script "$pages\cap_media_finite_state.js" -Settle 22000
+
+    Check 'streamMode round-trips' $run.Exit { param($t) $t -match 'modeSet=1' } 'modeSet=1'
+    Check 'finite clock advances and pause freezes it' $run.Exit {
+        param($t)
+        $adv = Number $t 'resumed: advanced=([\d.]+) elapsed=([\d.]+)'
+        $el  = Number $t 'resumed: advanced=[\d.]+ elapsed=([\d.]+)'
+        ($t -match 'afterPlay:.*real=true.*mode=finite.*err=null') -and
+        ($t -match 'pauseDrift=0\.000') -and ($adv -gt 0.8) -and ($el -gt 0) -and
+        ([math]::Abs($adv - $el) -lt 0.35)
+    } 'real=true mode=finite pauseDrift=0.000; advanced within 0.35 s of elapsed'
+    Check 'finite stream does not end or error while data flows' $run.Exit {
+        param($t) ($t -split 'final: ')[-1] -match 'ended=0' -and $t -match 'err=null' -and $t -notmatch 'errorEvent'
+    } 'ended=0 err=null'
+} finally {
+    Stop-Fixture -Proc $server -Port $port
+}
+
+# --- 5. finite stream natural end -> ended (not error) ------------------------
+Write-Host '== finite: decoder end dispatches ended, not error'
+
+$port = $basePort + 4
+$server = $null
+try {
+    $server = Start-Fixture -Port $port -CloseAfter 4.5
+    $enc = [uri]::EscapeDataString("rtsp://127.0.0.1:$port/live")
+    $run = Probe -Query "$pages\cap_media_real.html?src=$enc" -Script "$pages\cap_media_finite_end.js" -Settle 20000
+
+    Check 'streamMode defaults to auto and can be set' $run.Exit {
+        param($t) $t -match 'modeGet=auto' -and $t -match 'modeAfter=finite'
+    } 'modeGet=auto modeAfter=finite'
+    Check 'natural end -> ended event, no error event' $run.Exit {
+        param($t) $t -match 'endedEvent=1' -and $t -match 'errorEvent=0'
+    } 'endedEvent=1 errorEvent=0'
+    Check 'ended state: ended=1 paused=1 err=null src kept' $run.Exit {
+        param($t) $t -match 'ended=1' -and $t -match 'paused=1' -and $t -match 'err=null' -and $t -match 'srcKept=1'
+    } 'ended=1 paused=1 err=null srcKept=1'
+    Check 'finite end logged' $run.Text { param($t) $t -match 'finite stream ended' } 'debug: finite stream ended'
+} finally {
+    Stop-Fixture -Proc $server -Port $port
+}
+
 Write-Host ''
 if ($failures -eq 0) {
     Write-Host ("MEDIA-LIVE=PASS ({0} skipped)" -f $skips)
