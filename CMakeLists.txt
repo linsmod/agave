@@ -226,6 +226,12 @@ target_link_libraries(agave_engine_gate_probe PRIVATE ${LIB_NAME} user32 gdi32)
     target_link_libraries(agave_app PRIVATE ${LIB_NAME}
                           ${PROJ_ROOT}/3rdparty/ant/lib/antjsb.dll.a
                           dist user32 gdi32 shell32 ole32 gdiplus shlwapi bcrypt)
+    # CMake's WIN32 target emits -mwindows, which zig's clang driver currently
+    # leaves as a GUI-less Console subsystem. Pass the PE subsystem explicitly
+    # so the host is a windowed app by default; --console enables a debug console.
+    if (WIN32 AND NOT MSVC)
+        target_link_options(agave_app PRIVATE "-Wl,--subsystem,windows")
+    endif()
     # N-API addons built with napi-rs delay-load node.exe. When this host
     # (instead of node) loads them, Windows resolves the delayed imports from
     # the main module's export table; napi_forwarders.c re-exports antjsb's

@@ -58,7 +58,26 @@ using namespace Gdiplus;
 /* ------------------------------------------------------------------------- */
 
 static FILE* g_logFile = NULL;
+static bool g_debugConsole = false;
 static std::string g_earlyLogBuffer;
+
+static void setupDebugConsole()
+{
+    bool attached = AttachConsole(ATTACH_PARENT_PROCESS) != FALSE;
+
+    if (!attached)
+        attached = AllocConsole() != FALSE;
+
+    if (!attached)
+        return;
+
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    freopen("CONOUT$", "w", stdout);
+    freopen("CONOUT$", "w", stderr);
+    freopen("CONIN$", "r", stdin);
+    g_debugConsole = true;
+}
 
 static void appLog(const char* fmt, ...)
 {
@@ -78,6 +97,11 @@ static void appLog(const char* fmt, ...)
     line[sizeof(line) - 1] = 0;
 
     OutputDebugStringA(line);
+
+    if (g_debugConsole) {
+        fputs(line, stderr);
+        fflush(stderr);
+    }
 
     if (g_logFile) {
         fputs(line, g_logFile);
@@ -2463,7 +2487,7 @@ static bool prepareAppPaths(std::string* error)
                 CoTaskMemFree(known);
             return false;
         }
-        base = joinPath(wideToUtf8(known), "AgaveApps");
+        base = wideToUtf8(known);
         CoTaskMemFree(known);
     }
 
@@ -2477,7 +2501,7 @@ static bool prepareAppPaths(std::string* error)
         }
     }
 
-    std::string probe = joinPath(root, ".agave_write_probe");
+    std::string probe = joinPath(root, ".write_probe");
     HANDLE f = CreateFileW(utf8ToWide(probe).c_str(), GENERIC_WRITE, 0, NULL,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
     if (f == INVALID_HANDLE_VALUE) {
@@ -8291,6 +8315,34 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     g.runtimeDir = joinPath(g.resourceDir, "app_runtime");
     g.systemDpi = 96;
 
+    /* Parse the app directory and host switches from the wide command line
+     * (UTF-8 safe) before any logging, so --console captures startup lines. */
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool wantDebugConsole = false;
+
+    if (argv && argc > 1) {
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = wideToUtf8(argv[i]);
+            if (arg == "--console") {
+                wantDebugConsole = true;
+                continue;
+            }
+            if (g.appDir.empty() && argv[i][0] != L'-') {
+                g.appDir = resolveFullPath(argv[i]);
+                continue;
+            }
+            if (!arg.empty())
+                g.launchArgs.push_back(arg);
+        }
+    }
+
+    if (argv)
+        LocalFree(argv);
+
+    if (wantDebugConsole)
+        setupDebugConsole();
+
     agbMallocTraceInstall();
 
     appLog("=== agave_app start (pid %lu) ===", (unsigned long)GetCurrentProcessId());
@@ -8310,25 +8362,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
 
     GdiplusStartupInput gdipInput;
     g.gdiplusStarted = (GdiplusStartup(&g.gdiplusToken, &gdipInput, NULL) == Ok);
-
-    /* Parse the app directory from the wide command line (UTF-8 safe). */
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-
-    if (argv && argc > 1) {
-        for (int i = 1; i < argc; ++i) {
-            if (g.appDir.empty() && argv[i][0] != L'-') {
-                g.appDir = resolveFullPath(argv[i]);
-                continue;
-            }
-            std::string arg = wideToUtf8(argv[i]);
-            if (!arg.empty())
-                g.launchArgs.push_back(arg);
-        }
-    }
-
-    if (argv)
-        LocalFree(argv);
 
     if (g.appDir.empty()) {
         g.appDir = findDefaultAppDir();

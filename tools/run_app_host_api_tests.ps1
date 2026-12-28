@@ -67,6 +67,18 @@ function Test-ExeLowIntegrity {
 }
 $script:lowIntegrity = Test-ExeLowIntegrity
 
+function Invoke-HostBinaryContractTest {
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    if ($bytes.Length -lt 0x100) { Write-Fail 'host binary is a Windows GUI app' 'exe too small'; return }
+    $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+    $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
+    if ($subsystem -eq 2) {
+        Write-Pass 'host binary is a Windows GUI app' "PE subsystem=$subsystem"
+    } else {
+        Write-Fail 'host binary is a Windows GUI app' "PE subsystem=$subsystem (expected 2/GUI)"
+    }
+}
+
 function New-RunDir([string]$tag) {
     $dir = Join-Path $env:TEMP ("agave-app-host-api-" + $tag + "-" + $PID + "-" + (Get-Random))
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -1980,6 +1992,7 @@ function Invoke-FileManagerNativeTest {
 }
 
 Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1-M6b native API)"
+Invoke-HostBinaryContractTest
 if ($EngineGateOnly) {
     Invoke-EngineGate
 } else {

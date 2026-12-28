@@ -1,6 +1,6 @@
 # 新建 app_host 应用指南
 
-> 适用：从零新建运行在 `agave_app.exe` 上的桌面应用。最后核对：2026-12-28。
+> 适用：从零新建桌面应用。开发期由 `agave_app.exe` 承载，发布时使用应用自己选择的 exe 名。最后核对：2026-12-28。
 >
 > 新应用**不要**使用 Electron API、`preload.js`、`contextBridge`、`ipcMain/ipcRenderer`。
 > 存量 Electron 应用升级请看 [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md)；
@@ -23,6 +23,15 @@ examples/app_host/hello-native/
 ```powershell
 build-zig-native\agave_app.exe examples\app_host\hello-native
 ```
+
+默认按窗口应用启动，不会额外弹出控制台窗口。调试时需要看宿主日志/标准错误，显式加 `--console`：
+
+```powershell
+build-zig-native\agave_app.exe examples\app_host\hello-native --console
+```
+
+`--console` 会附加到父控制台（没有父控制台时新开一个控制台窗口），并把宿主日志同时写到 stderr；
+它属于宿主调试开关，不会进入 `host.app.args`。
 
 开发时如果不希望写入当前用户的 AppData，可以临时改数据根：
 
@@ -64,7 +73,7 @@ build-zig-native\agave_app.exe examples\app_host\hello-native
 
 | 字段 | 要求 |
 |---|---|
-| `id` / `name` / `version` / `apiVersion` | 必填；`apiVersion` 目前为 `1`。`id` 也用于私有路径隔离和 Windows AppUserModelId |
+| `id` / `name` / `version` / `apiVersion` | 必填；`apiVersion` 目前为 `1`。`id` 也用于私有路径隔离和 Windows AppUserModelId，并直接作为数据目录名；应用自行选择，但不能包含路径分隔符 |
 | `main` | 可选；省略 = 只有页面（View-only），有 `main.js` = 同时启动 App Realm |
 | `singleInstance` / `quitTimeoutMs` | 可选；单实例唤醒、退出等待总超时（默认 5000ms） |
 | `window.entry` | 必填；必须是应用资源根内的相对路径 |
@@ -185,7 +194,8 @@ const off = host.services.demo.on('progress', (p) => { /* ... */ });
 ## 5. 数据、日志与凭据
 
 - `host.paths.data()/cache()/logs()/temp()/resources()` 返回按 app `id` 隔离的私有目录，
-  默认根为 `%LOCALAPPDATA%\AgaveApps\<id>\`；`AGAVE_HOST_PATHS_ROOT` 可覆盖根目录（测试/开发用）。
+  默认根为 `%LOCALAPPDATA%\<id>\`（不插入框架名）；`AGAVE_HOST_PATHS_ROOT` 可覆盖根目录（测试/开发用）。
+  现有旧路径下的数据不做自动迁移。
 - 宿主自身日志为 `<logs>\host.log`；应用日志用 `host.log.info/warn/error` 写到
   `<logs>\<id>.log`，两者分离。
 - 凭据/令牌放 `host.secrets`，走 `host.secrets.get/set/delete/has/clear`；不要把密码明文写配置或日志。
@@ -195,6 +205,7 @@ const off = host.services.demo.on('progress', (p) => { /* ... */ });
 
 - 直接启动模板，确认窗口出现、按钮可用、`host.log` 出现
   `host window created ...` 与 `[window] show ... source=frame`。
+- 需要把宿主日志同时输出到控制台时显式加 `--console`；默认窗口应用不会弹出控制台。
 - 页面直接用浏览器打开文件时不会有 `host`；应始终通过 `agave_app.exe <appDir>` 验证。
 - 测试宿主 API 的夹具入口：
 
@@ -220,9 +231,12 @@ pwsh -File tools\run_app_host_api_tests.ps1
 - 应用目录只打包运行所需文件：`app.manifest.json`、`main.js`（如有）、`web/`、`native/*.node`（如有）、图标；
   不要带 `preload.js`、`contextBridge`、Electron `package.json`。
 - `main`/`native` 路径均为应用目录内相对路径；manifest 能力按实际使用收紧。
-- 和 `agave_app.exe` 一起发布时保持完整运行时资源：`agave_app.exe`、`libagave.dll`、`antjsb.dll`、
+- 发布时把开发宿主 `agave_app.exe` 复制/重命名为应用自己选择的 exe 名（例如 `HelloNative.exe`）；
+  终端用户入口应是应用名，不要求固定命名，也不要把 `agave_app.exe` 当作产品入口。
+- 保持完整运行时资源：应用 exe、`libagave.dll`、`antjsb.dll`、
   `prelude.js`、`polyfills.js`、`app_runtime/`（含 `host/host.js`），应用资源放在 `resources\app\`；
   参考 `tools/build_dist.ps1` 的 dist 布局。
+- 默认构建为 Windows GUI 子系统，不弹控制台；发布版不要依赖 `--console`，它是调试显式开关。
 - 从发布目录启动验证：窗口正常显示、数据写入 `host.paths`、日志可诊断、关闭窗口能干净退出、未授权调用返回 `E_CAPABILITY`。
 
 ## 8. 参考
