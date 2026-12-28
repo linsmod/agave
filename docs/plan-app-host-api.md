@@ -505,6 +505,13 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
   * 日志轮转与写入位置正确，旧应用日志行为不回归。
 
+> **进展（2026-12-28）**：M6b 已落地并通过 `tools/run_app_host_api_tests.ps1` 全量 97 项（0 失败）。实现：
+> - `host.native.load(name)`：仅 App Realm 投影/可调用（View 上 `host.native`、`host.tasks` 均为 `undefined`，伪造 raw 调用被拒）；宿主校验 manifest `capabilities.native` 文件白名单、相对路径/无 `..`/`.node` 扩展名、应用目录内真实路径（解析重解析点后仍须在 appDir 内）；通过后返回 `{path}` 由 App Realm 加载 addon exports；未声明/越界/非法扩展名 `E_NATIVE_DENIED`，加载失败 `E_NATIVE_LOAD`。
+> - `host.tasks`（仅 App Realm，`capabilities.tasks` 门控）：`run/register/list/cancel/wait/on('progress')`；`run(name, fn)` 传递 `{signal, progress, task}`，`register` 支持手动 `progress/complete/fail/cancel`；`wait` 支持句柄/id/任务名或批量等待当前全部活动任务；进度按任务在同一微任务合并最新值；任务状态同步到宿主任务注册表。
+> - 退出接线：`advanceQuitState()` 进入 `waiting-tasks` 时若存在 active 任务，向 App Realm 发 `lifecycle.tasks-cancel` 事件取消（`AbortSignal` abort）并等待 `tasks.end`；全部结束后再进 `destroying`，超过 `quitTimeoutMs` 仍 active 写 `[lifecycle] warn task wait timeout after <N>ms active=<n>; continuing quit` 后继续退出，不强杀任务。
+> - `host.log`：`info/warn/error` 写 `<logs>/<appId>.log`，行带本地时间戳、级别、`app` / `view #id` 来源；单行截断 12000 字节、替换换行；超过 256KiB 轮转 `.log.1`..`.log.3`；与宿主自身 `host.log` 分离，不记录调用参数。
+> - 测试夹具：`native-m6b-native`（未声明/路径穿越/非法扩展名拒绝、测试 N-API addon 加载且 `ping()` 回调 `pong`、View 无投影且 raw 调用 `E_NATIVE_DENIED`）、`native-m6b-tasks`（run/register/list/wait、进度合并、退出取消+清理等待+日志顺序）、`native-m6b-task-timeout`（忽略 abort 的任务在 `quitTimeoutMs:350` 后 warn 继续退出）、`native-m6b-log`（级别/View 行/轮转与 `host.log` 隔离）、`native-m6b-deny`（未声明 tasks/log/native 能力在本地与 raw broker 路径均拒绝）。
+
 ### M7 其余平台服务（按真实应用需要）
 
 

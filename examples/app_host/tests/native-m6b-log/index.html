@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M6b Log</title></head>
+<body>
+<script>
+(function () {
+  try {
+    host.log.info('view-log-line').then(function () {
+      try { host.__test.report('m6b-log-view-done', {}); } catch (e) {}
+    }, function (err) {
+      try { host.__test.report('m6b-log-view-error', { error: (err && err.code) ? err.code : String(err) }); } catch (e2) {}
+    });
+  } catch (e3) {
+    try { host.__test.report('m6b-log-view-error', { error: String(e3) }); } catch (e4) {}
+  }
+})();
+</script>
+</body>
+</html>

@@ -16,6 +16,11 @@
 # M4: host.dialog (openFile/openFolder/saveFile, cancel/E_BUSY) + host.fs
 #     handles (file/dir methods, sandboxed relative paths, reparse checks,
 #     watch, AbortSignal cancellation, lifetime/ownership errors).
+# M5: host.services provide/call/events/abort/timeout/dispose.
+# M6a: quit state machine, before-quit preventDefault/wait/timeout,
+#     singleInstance + WM_QUERYENDSESSION.
+# M6b: host.native whitelist load, host.tasks quit coordination/timeout,
+#     host.log rotation/levels and capability denials.
 #
 # Usage:
 #   pwsh -File tools/run_app_host_api_tests.ps1
@@ -1393,7 +1398,215 @@ public static class AgaveWinMsg {
     }
 }
 
-Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2/M3/M4/M5/M6a native API)"
+function Invoke-NativeM6bTest {
+    $saved = @{}
+    $proc = $null
+    $pathsRoot1 = ''
+    try {
+        # 1) host.native: undeclared / traversal / extension are denied from main;
+        #    declared addon loads in App Realm and its callback runs; View has no host.native.
+        $srcApp = Join-Path $root 'examples\app_host\tests\native-m6b-native'
+        $runDir = New-RunDir 'native-m6b-native'
+        $pathsRoot = Join-Path $runDir 'paths'
+        $appCopy = Join-Path $runDir 'app'
+        Copy-Item -LiteralPath $srcApp -Destination $appCopy -Recurse
+        $gcc = (Get-Command gcc -ErrorAction SilentlyContinue)
+        if (-not $gcc) {
+            $candidate = Join-Path 'C:\msys64\mingw64\bin' 'gcc.exe'
+            if (Test-Path -LiteralPath $candidate) { $gcc = Get-Item -LiteralPath $candidate }
+        }
+        if (-not $gcc) { throw 'gcc not found for building the M6b native addon test fixture' }
+        $dllA = Join-Path $root '3rdparty\ant\lib\antjsb.dll.a'
+        $addonOut = Join-Path $appCopy 'm6b_test.node'
+        & $gcc.Source -shared -O2 (Join-Path $appCopy 'addon\m6b_addon.c') $dllA -o $addonOut 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $addonOut)) {
+            Write-Fail 'native-m6b addon build' 'gcc failed to build m6b_test.node'
+        } else {
+            Set-TestEnv @{
+                AGAVE_HOST_TEST_API = '1'
+                AGAVE_APP_NO_DIALOG = '1'
+                AGAVE_HOST_PATHS_ROOT = $pathsRoot
+            } $saved
+            $report = Join-Path $runDir 'report.jsonl'
+            $proc = Start-NativeFixtureProcess $appCopy $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+            $exited = Wait-ProcessExit $proc 10
+            $lines = @(Read-JsonLines $report)
+            $res = $lines | Where-Object { $_.tag -eq 'm6b-native-result' } | Select-Object -First 1
+            $view = $lines | Where-Object { $_.tag -eq 'm6b-native-view' } | Select-Object -First 1
+            $viewRaw = $lines | Where-Object { $_.tag -eq 'm6b-native-view-raw' } | Select-Object -First 1
+            $okNative = [bool]$res -and ($res.data.unlisted -eq 'E_NATIVE_DENIED') -and
+                ($res.data.traversal -eq 'E_NATIVE_DENIED') -and ($res.data.badExt -eq 'E_NATIVE_DENIED') -and
+                ($res.data.loaded -eq $true) -and ($res.data.value -eq 'native-ok') -and ($res.data.ping -eq 'pong')
+            if ($okNative) { Write-Pass 'native-m6b host.native whitelist/path checks and load callback' }
+            else { Write-Fail 'native-m6b host.native main result' ($res | ConvertTo-Json -Depth 5 -Compress) }
+            $okView = [bool]$view -and [bool]$viewRaw -and
+                ($view.data.nativeType -eq 'undefined') -and ($view.data.tasksType -eq 'undefined') -and
+                ($viewRaw.data.code -eq 'E_NATIVE_DENIED')
+            if ($okView) { Write-Pass 'native-m6b View has no host.native/host.tasks projection and raw native call is denied' }
+            else { Write-Fail 'native-m6b View projection' ("view={0} raw={1}" -f ($view | ConvertTo-Json -Depth 4 -Compress), ($viewRaw | ConvertTo-Json -Depth 4 -Compress)) }
+            if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6b native fixture exits cleanly' }
+            else { Write-Fail 'native-m6b native exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+        }
+
+        # 2) host.tasks: run/register/wait/list, coalesced progress, quit cancel + wait
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6b-tasks'
+        $runDir = New-RunDir 'native-m6b-tasks'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 10
+        $lines = @(Read-JsonLines $report)
+        $basic = $lines | Where-Object { $_.tag -eq 'm6b-tasks-basic' } | Select-Object -First 1
+        $missing = $lines | Where-Object { $_.tag -eq 'm6b-tasks-wait-missing' } | Select-Object -First 1
+        $beforeQuit = $lines | Where-Object { $_.tag -eq 'm6b-task-before-quit' } | Select-Object -First 1
+        $aborted = $lines | Where-Object { $_.tag -eq 'm6b-task-aborted' } | Select-Object -First 1
+        $cleanup = $lines | Where-Object { $_.tag -eq 'm6b-task-cleanup-done' } | Select-Object -First 1
+        $waitRej = $lines | Where-Object { $_.tag -eq 'm6b-task-wait-rejected' } | Select-Object -First 1
+        $view = $lines | Where-Object { $_.tag -eq 'm6b-tasks-view' } | Select-Object -First 1
+        $quickEv = if ($basic) { @($basic.data.quickEvents) } else { @() }
+        $manualEv = if ($basic) { @($basic.data.manualEvents) } else { @() }
+        $statuses = if ($basic) { @($basic.data.statuses) } else { @() }
+        $okBasic = [bool]$basic -and ($basic.data.quickValue -eq 42) -and ($basic.data.manualValue -eq 'manual-result') -and
+            ($quickEv.Count -ge 1) -and ($quickEv.Count -le 2) -and ($quickEv[-1] -eq 'c') -and ($quickEv -notcontains 'a') -and
+            ($manualEv.Count -eq 1) -and ($manualEv[0].step -eq 1) -and
+            ($statuses -contains 'quick-task:done') -and ($statuses -contains 'manual-task:done') -and
+            [bool]$missing -and ($missing.data.code -eq 'E_BAD_ARG')
+        if ($okBasic) { Write-Pass 'native-m6b host.tasks run/register/wait/list and coalesced progress' }
+        else { Write-Fail 'native-m6b tasks basic' ("basic={0} missing={1}" -f ($basic | ConvertTo-Json -Depth 6 -Compress), ($missing | ConvertTo-Json -Depth 4 -Compress)) }
+        $okViewTasks = [bool]$view -and ($view.data.tasksType -eq 'undefined')
+        if ($okViewTasks) { Write-Pass 'native-m6b View has no host.tasks projection' }
+        else { Write-Fail 'native-m6b View tasks projection' ($view | ConvertTo-Json -Depth 4 -Compress) }
+
+        $abEv = if ($aborted) { @($aborted.data.events) } else { @() }
+        $okQuitTask = [bool]$beforeQuit -and ($beforeQuit.data.status -eq 'running') -and
+            [bool]$aborted -and ($aborted.data.aborted -eq $true) -and
+            ($abEv.Count -eq 2) -and ($abEv[0] -eq 3) -and ($abEv[1] -eq 4) -and
+            [bool]$cleanup -and ([int64]$cleanup.data.elapsedMs -gt 450) -and
+            [bool]$waitRej -and ($waitRej.data.status -eq 'cancelled') -and ($waitRej.data.code -eq 'E_CANCELLED')
+        if ($okQuitTask) { Write-Pass 'native-m6b running task receives abort on quit and finishes cleanup before exit' }
+        else { Write-Fail 'native-m6b task quit coordination' ("before={0} aborted={1} cleanup={2} waitRej={3}" -f ($beforeQuit | ConvertTo-Json -Depth 5 -Compress), ($aborted | ConvertTo-Json -Depth 5 -Compress), ($cleanup | ConvertTo-Json -Depth 5 -Compress), ($waitRej | ConvertTo-Json -Depth 5 -Compress)) }
+        $logPath = Join-Path (Join-Path $pathsRoot 'native-m6b-tasks') 'logs\host.log'
+        $log = if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Raw } else { '' }
+        $idxCancel = $log.IndexOf('[lifecycle] waiting-tasks cancel requested active=1')
+        $idxEnd = $log.IndexOf('[task] end id=t3 status=cancelled')
+        $idxDestroy = $log.IndexOf('[lifecycle] state waiting-tasks->destroying')
+        $okOrder = ($idxCancel -ge 0) -and ($idxEnd -gt $idxCancel) -and ($idxDestroy -gt $idxEnd) -and
+            ($log -notmatch 'warn task wait timeout')
+        if ($okOrder) { Write-Pass 'native-m6b lifecycle waits for task end without timeout warn and logs order' }
+        else { Write-Fail 'native-m6b task lifecycle log order' ("cancel={0} end={1} destroy={2}" -f $idxCancel, $idxEnd, $idxDestroy) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6b tasks fixture exits cleanly' }
+        else { Write-Fail 'native-m6b tasks exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 3) host.tasks timeout: handler ignores abort; warn after quitTimeoutMs then exit
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6b-task-timeout'
+        $runDir = New-RunDir 'native-m6b-task-timeout'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 8
+        $sw.Stop()
+        $lines = @(Read-JsonLines $report)
+        $started = $lines | Where-Object { $_.tag -eq 'm6b-timeout-started' } | Select-Object -First 1
+        $logPath = Join-Path (Join-Path $pathsRoot 'native-m6b-task-timeout') 'logs\host.log'
+        $log = if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Raw } else { '' }
+        $okTimeout = [bool]$started -and ($sw.ElapsedMilliseconds -lt 4000) -and
+            ($log -match '\[lifecycle\] waiting-tasks cancel requested active=1') -and
+            ($log -match '\[lifecycle\] warn task wait timeout after 350ms active=1; continuing quit') -and
+            ($log -match '\[lifecycle\] state waiting-tasks->destroying')
+        if ($okTimeout) { Write-Pass 'native-m6b stubborn task times out with warn and continues quit' "elapsedMs=$($sw.ElapsedMilliseconds)" }
+        else { Write-Fail 'native-m6b task timeout' ("started={0} elapsed={1} logTail={2}" -f [bool]$started, $sw.ElapsedMilliseconds, $log.Substring([Math]::Max(0, $log.Length - 800))) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6b task-timeout fixture exits cleanly' }
+        else { Write-Fail 'native-m6b task-timeout exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 4) host.log: writes <logs>/<appId>.log, levels, View lines, rotation, host.log untouched
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6b-log'
+        $runDir = New-RunDir 'native-m6b-log'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 10
+        $lines = @(Read-JsonLines $report)
+        $levels = $lines | Where-Object { $_.tag -eq 'm6b-log-levels-done' } | Select-Object -First 1
+        $batch = $lines | Where-Object { $_.tag -eq 'm6b-log-batch-done' } | Select-Object -First 1
+        $logPathRes = $lines | Where-Object { $_.tag -eq 'm6b-log-path' } | Select-Object -First 1
+        $viewDone = $lines | Where-Object { $_.tag -eq 'm6b-log-view-done' } | Select-Object -First 1
+        $logsDir = Join-Path (Join-Path $pathsRoot 'native-m6b-log') 'logs'
+        $expectedLogs = $logsDir.TrimEnd('\')
+        $actualLogs = if ($logPathRes) { ([string]$logPathRes.data.logs).TrimEnd('\') } else { '' }
+        $appLog = Join-Path $logsDir 'native-m6b-log.log'
+        $appLog1 = Join-Path $logsDir 'native-m6b-log.log.1'
+        $hostLog = Join-Path $logsDir 'host.log'
+        $okPath = [bool]$levels -and [bool]$batch -and ($batch.data.count -eq 70) -and [bool]$viewDone -and
+            $actualLogs.ToLowerInvariant() -eq $expectedLogs.ToLowerInvariant()
+        if ($okPath) { Write-Pass 'native-m6b host.log writes to host.paths.logs and accepts app/view lines' }
+        else { Write-Fail 'native-m6b host.log levels/path' ("levels={0} batch={1} view={2} path={3} expected={4}" -f [bool]$levels, [bool]$batch, [bool]$viewDone, $actualLogs, $expectedLogs) }
+        $allApp = ''
+        if (Test-Path -LiteralPath $appLog) { $allApp += (Get-Content -LiteralPath $appLog -Raw -Encoding utf8) }
+        if (Test-Path -LiteralPath $appLog1) { $allApp += (Get-Content -LiteralPath $appLog1 -Raw -Encoding utf8) }
+        $rotated = (Test-Path -LiteralPath $appLog) -and (Test-Path -LiteralPath $appLog1) -and
+            ((Get-Item -LiteralPath $appLog1).Length -gt 200000)
+        $okContent = $rotated -and
+            ($allApp -match '\[INFO\] app hello-info') -and
+            ($allApp -match '\[WARN\] app hello-warn') -and
+            ($allApp -match '\[ERROR\] app hello-error') -and
+            ($allApp -match '\[INFO\] view #1 view-log-line') -and
+            ($allApp -match '\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \[(INFO|WARN|ERROR)\] (app|view #\d+) ')
+        if ($okContent) { Write-Pass 'native-m6b host.log levels/view tags and rotation backup .log.1 created' }
+        else {
+            $tail = $allApp.Substring([Math]::Max(0, $allApp.Length - 800))
+            Write-Fail 'native-m6b host.log content/rotation' ("rotated={0} hasInfo={1} hasView={2} tail={3}" -f $rotated, ($allApp -match 'hello-info'), ($allApp -match 'view-log-line'), $tail)
+        }
+        $hostLogText = if (Test-Path -LiteralPath $hostLog) { Get-Content -LiteralPath $hostLog -Raw } else { '' }
+        $okHostLog = ($hostLogText -match 'host window created id=') -and ($hostLogText -notmatch 'hello-info')
+        if ($okHostLog) { Write-Pass 'native-m6b host.log stays separate from existing host.log' }
+        else { Write-Fail 'native-m6b host.log separation' ('hostLogExists=' + (Test-Path -LiteralPath $hostLog)) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6b log fixture exits cleanly' }
+        else { Write-Fail 'native-m6b log exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 5) undeclared tasks/log/native capabilities are denied (including raw broker calls)
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6b-deny'
+        $runDir = New-RunDir 'native-m6b-deny'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 8
+        $lines = @(Read-JsonLines $report)
+        $deny = $lines | Where-Object { $_.tag -eq 'm6b-deny-result' } | Select-Object -First 1
+        $okDeny = [bool]$deny -and ($deny.data.tasks -eq 'E_CAPABILITY') -and ($deny.data.log -eq 'E_CAPABILITY') -and
+            ($deny.data.native -eq 'E_NATIVE_DENIED') -and ($deny.data.rawTasks -eq 'E_CAPABILITY') -and
+            ($deny.data.rawLog -eq 'E_CAPABILITY')
+        if ($okDeny) { Write-Pass 'native-m6b undeclared tasks/log/native capabilities are denied on app and raw broker paths' }
+        else { Write-Fail 'native-m6b deny result' ($deny | ConvertTo-Json -Depth 5 -Compress) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6b deny fixture exits cleanly' }
+        else { Write-Fail 'native-m6b deny exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1-M6b native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
 } else {
@@ -1410,6 +1623,7 @@ if ($EngineGateOnly) {
         Invoke-NativeMainM4Test
         Invoke-NativeM5Test
         Invoke-NativeM6aTest
+        Invoke-NativeM6bTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }

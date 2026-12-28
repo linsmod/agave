@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M6b Native</title></head>
+<body>
+<script>
+(function () {
+  function rep(tag, data) {
+    try { host.__test.report(tag, data || {}); } catch (e) {}
+  }
+  rep('m6b-native-view', {
+    nativeType: typeof host.native,
+    tasksType: typeof host.tasks
+  });
+  try {
+    host.__test.rawCall('native', 'load', ['m6b_test.node']).then(function () {
+      rep('m6b-native-view-raw', { code: 'loaded' });
+    }, function (e) {
+      rep('m6b-native-view-raw', { code: (e && e.code) ? e.code : String(e) });
+    });
+  } catch (e2) {
+    rep('m6b-native-view-raw', { code: 'throw:' + String(e2) });
+  }
+})();
+</script>
+</body>
+</html>

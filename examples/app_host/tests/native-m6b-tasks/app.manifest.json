@@ -1,0 +1,19 @@
+{
+  "id": "native-m6b-tasks",
+  "name": "Native M6b Tasks",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "quitTimeoutMs": 3000,
+  "window": {
+    "entry": "index.html",
+    "title": "Native M6b Tasks",
+    "size": [480, 320]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "tasks": true,
+    "log": true
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "native-m6b-deny",
+  "name": "Native M6b Deny",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "index.html",
+    "title": "Native M6b Deny",
+    "size": [480, 320]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true
+  }
+}

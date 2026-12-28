@@ -1,0 +1,19 @@
+{
+  "id": "native-m6b-native",
+  "name": "Native M6b Native",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "index.html",
+    "title": "Native M6b Native",
+    "size": [480, 320]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "native": ["m6b_test.node"],
+    "tasks": true,
+    "log": true
+  }
+}

@@ -71,7 +71,7 @@
 - `window.entry`：必须是应用资源根内相对路径。
 - `singleInstance`：可选布尔，`true` 时通过 named mutex + 消息窗 `WM_COPYDATA` 唤醒首实例，第二次启动转发 `{args, cwd}` 后退出 0。
 - `quitTimeoutMs`：可选整数 1..60000，默认 5000；约束 `before-quit` 与任务等待的总超时，超时写 warn 后继续退出。
-- `capabilities`：按服务 / 方法声明；`true` 表示该服务 v1 全部方法；数组为白名单；未声明即未授权。
+- `capabilities`：按服务 / 方法声明；`true` 表示该服务 v1 全部方法；数组为白名单；未声明即未授权。`capabilities.native` 必须为文件白名单数组（相对 `.node` 路径），`true` 不授予原生加载权限。
 - 解析必须使用递归 JSON 解析器并带行列定位，禁止继续用扁平 key 扫描。
 
 ## 3. Realm 与全局对象
@@ -110,7 +110,8 @@
 | `E_TIMEOUT` | 带 `timeoutMs` 的调用在期限内未完成 |
 | `E_SERVICE_NOT_FOUND` | 应用私有服务不存在或已 dispose |
 | `E_SERVICE_EXISTS` | 应用私有服务重名 `provide` |
-| `E_NATIVE_DENIED` | 原生模块未声明、不在应用目录或加载被拒 |
+| `E_NATIVE_DENIED` | 原生模块未声明、不在应用目录或路径/扩展名校验被拒 |
+| `E_NATIVE_LOAD` | 原生模块已放行但系统加载/初始化失败 |
 | `E_SECRET_DECRYPT` | 密钥缺失/损坏或密文认证失败（失败关闭，保留现场） |
 | `E_IO` | 文件/系统 IO 失败 |
 | `E_BUSY` | 资源忙（如模态对话框重入） |
@@ -128,9 +129,9 @@
 | `host.fs` | `root(name)`；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change` |
 | `host.services` | `provide(name, impl)`（仅 App Realm）、`<name>.<method>`、`.on(event, fn)`、`dispose` | 应用私有模块（§7） |
 | `host.lifecycle` | `on('before-quit')`、`on('second-instance')` | 退出准备、等待、阻止；第二实例 argv/cwd |
-| `host.tasks` | `run/register/list/cancel/wait/on('progress')` | 后台长任务登记、可取消、可等待；退出时统一取消/等待 |
-| `host.log` | `info/warn/error` | 写 `<logs>/<appId>.log`，带轮转；不自动 dump 敏感参数 |
-| `host.native` | `load(name)`（仅 App Realm） | manifest `native` 白名单且位于应用目录内 |
+| `host.tasks` | `run/register/list/cancel/wait/on('progress')`（仅 App Realm） | 后台长任务登记、可取消、可等待；进度按任务合并最新值；退出时统一取消/等待 |
+| `host.log` | `info/warn/error` | 写 `<logs>/<appId>.log`，256KiB 轮转保留 3 份；不自动 dump 敏感参数 |
+| `host.native` | `load(name)`（仅 App Realm） | 返回 Promise<addon exports>；manifest `native` 文件白名单且位于应用目录内，路径/扩展名校验 |
 | `host.shell` | `openExternal(url)` | 仅白名单 scheme（http/https 等）；被拦外链的唯一出口 |
 
 说明：`host.http` 明确不做（D11）；`clipboard/notification/system` 等按 M7 真实样例需要再加入，每个方法必须有 capability 与拒绝测试。
@@ -164,18 +165,23 @@
 
 ```js
 // main.js（可选）
-const addon = host.native.load('lanpreview.node');
-const records = host.services.provide('records', {
-  query: async ({ date }, { signal }) => addon.queryRecords(date, signal),
-  events: ['progress'],
-});
-records.emit('progress', { done: 3, total: 10 });
-records.dispose();
+async function start() {
+  const addon = await host.native.load('lanpreview.node');
+  const records = host.services.provide('records', {
+    query: async ({ date }, { signal }) => addon.queryRecords(date, signal),
+    events: ['progress'],
+  });
+  records.emit('progress', { done: 3, total: 10 });
+  records.dispose();
+}
+start();
 
 // view
 const rows = await host.services.records.query({ date: '2026-12-28' });
 const off = host.services.records.on('progress', (p) => { /* ... */ });
 ```
+
+- `host.native.load(name)`：仅 App Realm 可用，且只对 App Realm 投影（View 上 `host.native` 为 `undefined`）；`name` 必须是 manifest `capabilities.native` 数组中的相对 `.node` 文件（允许子目录），不得是绝对路径、盘符或含 `..`；宿主做白名单、规范路径真实落在应用目录内及扩展名校验，通过后返回 `{path}` 由 App Realm 加载并返回 addon exports。未声明/越界/非法扩展名返回 `E_NATIVE_DENIED`，系统加载或初始化失败返回 `E_NATIVE_LOAD`。
 
 - main 入口先于初始窗口加载执行；启动时已 `provide` 的服务可直接调用；动态 `provide` 之前调用返回 `E_SERVICE_NOT_FOUND`。
 - `provide(name, impl)` 仅 App Realm 可调用；服务名须标识符形式，方法名须为函数，空服务/非法方法返回 `E_BAD_ARG`；重名 `provide` 返回 `E_SERVICE_EXISTS`；`emit(event, payload)` 只允许声明在 `events` 数组中的事件，否则 `E_BAD_ARG`。
@@ -196,7 +202,14 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
 `host.lifecycle.on('second-instance', (payload) => ...)` / `host.app.on('second-instance', ...)`：需 manifest `capabilities.lifecycle` 声明；payload `{ args, cwd }` 来自第二次启动；`singleInstance: false` 不建锁。注册 `lifecycle` 事件未声明能力时抛 `E_CAPABILITY`。
 
-`host.tasks`：后台长任务必须登记，任务命名、可取消（`AbortSignal`）、可等待完成；退出时统一取消/等待（M6b 接线）。
+`host.tasks`（仅 App Realm 投影，`capabilities.tasks` 为 `true` 或非空数组）：
+- `run(name, fn, opts?)`：同步返回任务句柄 `{ id, name, status, signal, progress(v), wait(), cancel(reason?) }`；在微任务中调用 `fn({ signal, progress, task })`。`signal` 为 `AbortSignal`；返回的 Promise 完成时任务结束（被取消后即使 handler 正常返回也记为 `cancelled`）。`wait()` resolve 结果或 reject（取消 `E_CANCELLED`，失败为 handler 错误）。
+- `register(name, opts?)`：返回手动任务句柄，额外有 `complete(value)` / `fail(err)`；`cancel()` 立即以 `E_CANCELLED` 结束。
+- `list()`：同步返回 `{ id, name, status, progress }` 快照数组；`wait(target?)`：`target` 可为句柄/任务 id/任务名，省略时等待当前所有运行中任务；不存在返回 `E_BAD_ARG`；`cancel(target, reason?)` 返回 boolean。
+- `on('progress', fn)` 返回取消订阅函数；同一任务的进度在同一微任务内合并为最新值，事件 payload `{ id, name, progress }`；只支持唯一事件名 `progress`。
+- 退出协调：进入 `waiting-tasks` 时宿主向 App Realm 发送 `lifecycle.tasks-cancel` 事件，取消所有运行中任务（`AbortSignal` abort）；宿主等待任务通过 broker `tasks.end` 标记结束，全部结束后才进入 `destroying`；超过 `quitTimeoutMs` 仍 active 时写 `[lifecycle] warn task wait timeout after <N>ms active=<n>; continuing quit` 后继续退出。
+
+`host.log`：`info/warn/error(msg)` 返回 Promise；写入 `<logs>/<appId>.log`（`host.paths.logs()` 同一目录），行格式为 `YYYY-MM-DD HH:MM:SS.mmm [LEVEL] app <msg>` 或 `[LEVEL] view #<id> <msg>`；单行消息截到 12000 字节并替换换行；超过 256KiB 轮转为 `.log.1`..`.log.3`；与宿主自身 `host.log` 分离，不自动记录调用参数。
 
 宿主显式状态机：
 

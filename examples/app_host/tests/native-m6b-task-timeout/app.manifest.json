@@ -1,0 +1,19 @@
+{
+  "id": "native-m6b-task-timeout",
+  "name": "Native M6b Task Timeout",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "quitTimeoutMs": 350,
+  "window": {
+    "entry": "index.html",
+    "title": "Native M6b Task Timeout",
+    "size": [480, 320]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "tasks": true,
+    "log": true
+  }
+}

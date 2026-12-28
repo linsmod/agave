@@ -62,6 +62,8 @@
   }
 
   function capabilityAllows(moduleName, methodName) {
+    if (moduleName === 'native' && methodName === 'load')
+      return true; /* host enforces the manifest native file whitelist */
     if (capabilityDeclared(moduleName, methodName))
       return true;
     if (moduleName === 'fs' && methodName === 'unwatch')
@@ -360,6 +362,10 @@
       }
       if (msg.name === 'lifecycle.before-quit') {
         handleBeforeQuit(payload || {});
+        return;
+      }
+      if (msg.name === 'lifecycle.tasks-cancel') {
+        cancelAllTasks((payload && payload.reason) ? String(payload.reason) : 'quit');
         return;
       }
       dispatchEvent(msg.name, payload);
@@ -913,9 +919,290 @@
     error: function (msg) { return req('log', 'error', [String(msg)]); }
   };
 
-  host.native = {
-    load: function (name) { return req('native', 'load', [String(name)]); }
-  };
+  var isAppRealm = (CFG.realm === 'app');
+
+  if (isAppRealm) {
+    host.native = {
+      load: function (name) {
+        return req('native', 'load', [String(name)]).then(function (res) {
+          var p = (res && typeof res.path === 'string') ? res.path : '';
+          if (!p)
+            throw new HostError('E_NATIVE_LOAD', 'native module path unavailable');
+          var appCfg = G.__agaveAppConfig;
+          if (typeof appCfg === 'string') {
+            try { appCfg = JSON.parse(appCfg); } catch (e) { appCfg = null; }
+          }
+          if (!appCfg || !appCfg.mainPath)
+            throw new HostError('E_NATIVE_LOAD', 'App Realm main path unavailable');
+          var Module = process.getBuiltinModule('module');
+          var anchor = String(appCfg.mainPath).replace(/\\/g, '/');
+          var localRequire = Module.createRequire(anchor);
+          try {
+            return localRequire(p);
+          } catch (err) {
+            throw new HostError('E_NATIVE_LOAD',
+              (err && err.message) ? String(err.message) : String(err));
+          }
+        });
+      }
+    };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* host.tasks (App Realm only)                                            */
+  /* ----------------------------------------------------------------------- */
+
+  function tasksCapabilityDeclared() {
+    if (!Object.prototype.hasOwnProperty.call(capabilities, 'tasks'))
+      return false;
+    var v = capabilities.tasks;
+    return v === true || (Array.isArray(v) && v.length > 0);
+  }
+
+  function requireTasksCapability() {
+    if (!tasksCapabilityDeclared())
+      throw new HostError('E_CAPABILITY', 'capability not declared: tasks');
+  }
+
+  var taskRecords = [];
+  var taskById = Object.create(null);
+  var taskSeq = 1;
+
+  function flushTaskProgress(t) {
+    t.flushScheduled = false;
+    if (!t || !t.dirty)
+      return;
+    t.dirty = false;
+    dispatchEvent('tasks.progress', {
+      id: t.id,
+      name: t.name,
+      progress: t.progress
+    });
+  }
+
+  function setTaskProgress(t, value) {
+    if (!t || t.status !== 'running')
+      return;
+    t.progress = value;
+    t.hasProgress = true;
+    t.dirty = true;
+    if (!t.flushScheduled) {
+      t.flushScheduled = true;
+      Promise.resolve().then(function () { flushTaskProgress(t); });
+    }
+  }
+
+  function cleanupTaskExternalSignal(t) {
+    if (t.externalSignal && t.onExternalAbort) {
+      try { t.externalSignal.removeEventListener('abort', t.onExternalAbort); } catch (e) {}
+    }
+    t.externalSignal = null;
+    t.onExternalAbort = null;
+  }
+
+  function finishTask(t, status, value, error) {
+    if (!t || t.finished)
+      return;
+    if (t.dirty)
+      flushTaskProgress(t);
+    t.finished = true;
+    t.status = status;
+    if (t.handle)
+      t.handle.status = status;
+    cleanupTaskExternalSignal(t);
+    if (status === 'done') {
+      t.resolve(value);
+    } else if (status === 'cancelled') {
+      t.reject(error instanceof Error ? error
+        : new HostError('E_CANCELLED', 'task cancelled: ' + t.name));
+    } else {
+      t.reject(error instanceof Error ? error
+        : new HostError('E_TASK', 'task failed: ' + t.name, error));
+    }
+    try {
+      invoke('tasks', 'end', [t.id, status], { skipLocalCapability: true }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function cancelTask(t, reason) {
+    if (!t || t.status !== 'running')
+      return false;
+    t.cancelReason = reason ? String(reason) : 'cancelled';
+    try { t.controller.abort(); } catch (e) {}
+    /* Manual tasks have no handler promise observing the signal; settle them
+     * immediately. run() tasks settle when their handler observes abort. */
+    if (t.manual)
+      finishTask(t, 'cancelled', undefined,
+        new HostError('E_CANCELLED', 'task cancelled: ' + t.name));
+    return true;
+  }
+
+  function cancelAllTasks(reason) {
+    for (var i = 0; i < taskRecords.length; ++i) {
+      if (taskRecords[i].status === 'running')
+        cancelTask(taskRecords[i], reason);
+    }
+  }
+
+  function resolveTaskTarget(target) {
+    if (!target)
+      return null;
+    if (target._task)
+      return target._task;
+    if (typeof target === 'string') {
+      if (taskById[target])
+        return taskById[target];
+      var byName = null;
+      for (var i = 0; i < taskRecords.length; ++i) {
+        if (taskRecords[i].name === target) {
+          if (!byName || taskRecords[i].status === 'running')
+            byName = taskRecords[i];
+        }
+      }
+      return byName;
+    }
+    return null;
+  }
+
+  function newTrackedTask(name, manual, opts) {
+    requireTasksCapability();
+    if (typeof name !== 'string' || !name)
+      throw new HostError('E_BAD_ARG', 'task name must be a non-empty string');
+    opts = opts || {};
+    var id = 't' + (taskSeq++);
+    var ac = new AbortController();
+    var t = {
+      id: id,
+      name: name,
+      status: 'running',
+      progress: undefined,
+      hasProgress: false,
+      dirty: false,
+      flushScheduled: false,
+      manual: !!manual,
+      finished: false,
+      controller: ac,
+      resolve: null,
+      reject: null,
+      externalSignal: null,
+      onExternalAbort: null,
+      handle: null
+    };
+    var p = new Promise(function (resolve, reject) {
+      t.resolve = resolve;
+      t.reject = reject;
+    });
+    p.catch(function () {});
+    t.promise = p;
+
+    var handle = {
+      id: id,
+      name: name,
+      status: 'running',
+      signal: ac.signal,
+      _task: t,
+      wait: function () { return t.promise; },
+      cancel: function (reason) { return cancelTask(t, reason); },
+      progress: function (value) { setTaskProgress(t, value); return handle; }
+    };
+    if (manual) {
+      handle.complete = function (value) { finishTask(t, 'done', value); return handle; };
+      handle.fail = function (err) { finishTask(t, 'failed', undefined, err); return handle; };
+    }
+    t.handle = handle;
+    taskRecords.push(t);
+    taskById[id] = t;
+
+    try {
+      invoke('tasks', 'register', [id, name], { skipLocalCapability: true }).catch(function () {});
+    } catch (e) {}
+
+    if (opts.signal) {
+      t.externalSignal = opts.signal;
+      if (opts.signal.aborted) {
+        cancelTask(t, 'external-abort');
+      } else {
+        t.onExternalAbort = function () { cancelTask(t, 'external-abort'); };
+        try { opts.signal.addEventListener('abort', t.onExternalAbort); } catch (e2) {}
+      }
+    }
+    return t;
+  }
+
+  if (isAppRealm) {
+    host.tasks = {
+      run: function (name, fn, opts) {
+        if (typeof fn !== 'function')
+          throw new HostError('E_BAD_ARG', 'host.tasks.run expects a handler function');
+        var t = newTrackedTask(String(name), false, opts || {});
+        Promise.resolve().then(function () {
+          return fn({
+            signal: t.handle.signal,
+            progress: t.handle.progress,
+            task: t.handle
+          });
+        }).then(function (value) {
+          if (t.status === 'running')
+            finishTask(t, t.controller.signal.aborted ? 'cancelled' : 'done', value);
+        }, function (err) {
+          if (t.status === 'running') {
+            finishTask(t, t.controller.signal.aborted ? 'cancelled' : 'failed',
+                       undefined, err);
+          }
+        });
+        return t.handle;
+      },
+      register: function (name, opts) {
+        var t = newTrackedTask(String(name), true, opts || {});
+        return t.handle;
+      },
+      list: function () {
+        requireTasksCapability();
+        var out = [];
+        for (var i = 0; i < taskRecords.length; ++i) {
+          var t = taskRecords[i];
+          out.push({
+            id: t.id,
+            name: t.name,
+            status: t.status,
+            progress: t.hasProgress ? t.progress : null
+          });
+        }
+        return out;
+      },
+      cancel: function (target, reason) {
+        requireTasksCapability();
+        var t = resolveTaskTarget(target);
+        if (!t)
+          return false;
+        return cancelTask(t, reason ? String(reason) : 'cancelled');
+      },
+      wait: function (target) {
+        try { requireTasksCapability(); } catch (e) { return Promise.reject(e); }
+        if (target === undefined || target === null) {
+          var active = [];
+          for (var i = 0; i < taskRecords.length; ++i) {
+            if (taskRecords[i].status === 'running')
+              active.push(taskRecords[i].promise);
+          }
+          if (!active.length)
+            return Promise.resolve([]);
+          return Promise.all(active);
+        }
+        var t = resolveTaskTarget(target);
+        if (!t)
+          return Promise.reject(new HostError('E_BAD_ARG',
+            'unknown task: ' + String(target)));
+        return t.promise;
+      },
+      on: function (name, fn) {
+        requireTasksCapability();
+        if (String(name) !== 'progress')
+          throw new HostError('E_BAD_ARG', 'host.tasks.on supports only "progress"');
+        return addListener('tasks.progress', fn);
+      }
+    };
+  }
 
   host.shell = {
     openExternal: function (url, opts) {

@@ -1043,6 +1043,14 @@ struct AppState {
     int nextServiceCallId = 1;
     std::vector<PendingServiceEvent> pendingServiceEvents;
 
+    struct HostTaskRecord {
+        std::string id;
+        std::string name;
+        std::string status;
+    };
+    std::vector<HostTaskRecord> hostTasks;
+    bool quitTasksCancelSent = false;
+
     AntbEngine* appEngine = NULL;
     std::vector<AppWindow*> windows;
     int nextWindowId = 1;
@@ -1642,6 +1650,7 @@ static void requestQuit(const char* reason)
     appLog("[lifecycle] state running->quitting reason=%s", g.quitReason.c_str());
     g.quitState = QuitQuitting;
     g.quitPendingSources.clear();
+    g.quitTasksCancelSent = false;
     g.quitRequestId++;
     g.quitDeadline = GetTickCount() + (DWORD)quitTimeoutMs();
 
@@ -1663,6 +1672,16 @@ static void requestQuit(const char* reason)
     }
 }
 
+static int activeHostTaskCount()
+{
+    int n = 0;
+    for (size_t i = 0; i < g.hostTasks.size(); ++i) {
+        if (g.hostTasks[i].status == "running")
+            ++n;
+    }
+    return n;
+}
+
 static void advanceQuitState()
 {
     if (!g.newStyle)
@@ -1679,13 +1698,33 @@ static void advanceQuitState()
         }
         appLog("[lifecycle] state quitting->waiting-tasks");
         g.quitState = QuitWaitingTasks;
+        g.quitTasksCancelSent = false;
         g.quitDeadline = GetTickCount() + (DWORD)quitTimeoutMs();
     }
 
     if (g.quitState == QuitWaitingTasks) {
-        /* M6b hooks the background task registry into this state. */
+        int active = activeHostTaskCount();
+        if (!g.quitTasksCancelSent) {
+            g.quitTasksCancelSent = true;
+            if (active > 0) {
+                apphost::Json payload = apphost::Json::makeObject();
+                payload.set("reason", apphost::Json::makeString(g.quitReason));
+                payload.set("timeoutMs", apphost::Json::makeNumber(quitTimeoutMs()));
+                queueHostEvent(true, 0, "lifecycle.tasks-cancel", payload.dump());
+                appLog("[lifecycle] waiting-tasks cancel requested active=%d", active);
+            } else {
+                appLog("[lifecycle] waiting-tasks active=0");
+            }
+        }
+        if (active > 0) {
+            if ((LONG)(now - g.quitDeadline) < 0)
+                return;
+            appLog("[lifecycle] warn task wait timeout after %dms active=%d; continuing quit",
+                   quitTimeoutMs(), active);
+        }
         appLog("[lifecycle] state waiting-tasks->destroying");
         g.quitState = QuitDestroying;
+        g.quitTasksCancelSent = false;
     }
 
     if (g.quitState == QuitDestroying) {
@@ -6224,6 +6263,349 @@ static void handleServiceDispose(const apphost::Json& env)
     }
 }
 
+static bool normalizeNativeName(const std::string& input, std::string* normOut,
+                                std::string* why)
+{
+    std::string s = input;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\')
+            s[i] = '/';
+    }
+    if (s.empty()) {
+        if (why) *why = "native module name is empty";
+        return false;
+    }
+    if (s[0] == '/') {
+        if (why) *why = "native module path must be relative";
+        return false;
+    }
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' ||
+            c < 0x20) {
+            if (why) *why = "native module name contains an invalid character";
+            return false;
+        }
+    }
+    std::string norm;
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t slash = s.find('/', start);
+        std::string seg = slash == std::string::npos ? s.substr(start)
+                                                     : s.substr(start, slash - start);
+        if (seg.empty()) {
+            if (why) *why = "native module path has an empty segment";
+            return false;
+        }
+        if (seg == "." || seg == "..") {
+            if (why) *why = "native module path escape ('..' / '.') is not allowed";
+            return false;
+        }
+        if (!norm.empty())
+            norm.push_back('/');
+        norm += seg;
+        if (slash == std::string::npos)
+            break;
+        start = slash + 1;
+    }
+    if (norm.size() < 6 ||
+        norm.compare(norm.size() - 5, 5, ".node") != 0) {
+        if (why) *why = "native module must have a .node extension";
+        return false;
+    }
+    *normOut = norm;
+    return true;
+}
+
+static void handleNativeRequest(const BrokerInboxItem& src, int id, const std::string& method,
+                                const apphost::Json* arg0)
+{
+    using apphost::Json;
+
+    if (method != "load") {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "unknown native method: " + method);
+        return;
+    }
+    if (!src.appRealm) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_NATIVE_DENIED",
+                         "host.native is only available in the App Realm");
+        return;
+    }
+    if (!arg0 || !arg0->isString()) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "native.load expects a module file name");
+        return;
+    }
+    std::string norm, why;
+    if (!normalizeNativeName(arg0->string, &norm, &why)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_NATIVE_DENIED", why);
+        return;
+    }
+
+    bool listed = false;
+    const Json* nativeCaps = g.manifest.capabilities.raw.find("native");
+    if (nativeCaps && nativeCaps->isArray()) {
+        for (size_t i = 0; i < nativeCaps->items.size(); ++i) {
+            if (!nativeCaps->items[i].isString())
+                continue;
+            std::string entryNorm, entryWhy;
+            if (!normalizeNativeName(nativeCaps->items[i].string, &entryNorm, &entryWhy))
+                continue;
+            if (entryNorm == norm) {
+                listed = true;
+                break;
+            }
+        }
+    }
+    if (!listed) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_NATIVE_DENIED",
+                         "native module is not declared in manifest native whitelist: " + norm);
+        return;
+    }
+
+    std::string appCanon;
+    if (!fsCanonicalExisting(g.appDir, &appCanon)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_NATIVE_DENIED",
+                         "cannot resolve application directory");
+        return;
+    }
+    std::string relWin = norm;
+    for (size_t i = 0; i < relWin.size(); ++i) {
+        if (relWin[i] == '/')
+            relWin[i] = '\\';
+    }
+    std::string full = joinPath(g.appDir, relWin);
+    DWORD attr = GetFileAttributesW(utf8ToWide(full).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_NATIVE_DENIED",
+                         "native module not found in application directory: " + norm);
+        return;
+    }
+    std::string targetCanon;
+    if (!fsCanonicalExisting(full, &targetCanon) ||
+        !fsPathWithinRoot(targetCanon, appCanon, false)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_NATIVE_DENIED",
+                         "native module resolves outside the application directory: " + norm);
+        return;
+    }
+    wchar_t absBuf[4096];
+    DWORD absLen = GetFullPathNameW(utf8ToWide(full).c_str(), 4096, absBuf, NULL);
+    if (absLen == 0 || absLen >= 4096) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_NATIVE_DENIED",
+                         "cannot resolve native module path: " + norm);
+        return;
+    }
+    std::string absPath = wideToUtf8(std::wstring(absBuf, absLen));
+    Json result = Json::makeObject();
+    result.set("path", Json::makeString(absPath));
+    appLog("[native] allowed %s -> %s", norm.c_str(), absPath.c_str());
+    respondBrokerOk(src.appRealm, src.windowId, id, result);
+}
+
+static std::string safeAppLogFileId()
+{
+    std::string s = g.manifest.id;
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        out.push_back(ok ? (char)c : '_');
+    }
+    if (out.empty() || out == "." || out == "..")
+        out = "app";
+    return out;
+}
+
+static bool appLogFileSize(const std::string& path, unsigned long long* sizeOut)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(utf8ToWide(path).c_str(), GetFileExInfoStandard, &fad))
+        return false;
+    *sizeOut = ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    return true;
+}
+
+static bool appendAppLog(const std::string& level, bool appRealm, int windowId,
+                        const std::string& msgIn, std::string* err)
+{
+    static const unsigned long long kMaxBytes = 256ULL * 1024ULL;
+    static const int kBackups = 3;
+
+    if (!g.pathsReady) {
+        std::string perr;
+        if (!prepareAppPaths(&perr)) {
+            if (err) *err = perr;
+            return false;
+        }
+    }
+    std::string logsDir = appPathFor("logs");
+    if (logsDir.empty()) {
+        if (err) *err = "logs directory is unavailable";
+        return false;
+    }
+    if (!ensureDirExists(logsDir)) {
+        if (err) *err = "cannot create logs directory";
+        return false;
+    }
+    std::string path = joinPath(logsDir, safeAppLogFileId() + ".log");
+
+    std::string msg = msgIn;
+    if (msg.size() > 12000)
+        msg.resize(12000);
+    for (size_t i = 0; i < msg.size(); ++i) {
+        if (msg[i] == '\r' || msg[i] == '\n' || msg[i] == '\0')
+            msg[i] = ' ';
+    }
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char prefix[128];
+    _snprintf(prefix, sizeof(prefix) - 1, "%04d-%02d-%02d %02d:%02d:%02d.%03d [%s] %s ",
+              (int)st.wYear, (int)st.wMonth, (int)st.wDay,
+              (int)st.wHour, (int)st.wMinute, (int)st.wSecond, (int)st.wMilliseconds,
+              level.c_str(), appRealm ? "app" : "view");
+    prefix[sizeof(prefix) - 1] = 0;
+    std::string line = std::string(prefix);
+    if (!appRealm) {
+        char vw[48];
+        _snprintf(vw, sizeof(vw) - 1, "#%d ", windowId);
+        vw[sizeof(vw) - 1] = 0;
+        line += vw;
+    }
+    line += msg;
+    line.push_back('\n');
+
+    unsigned long long size = 0;
+    if (appLogFileSize(path, &size) && size + line.size() > kMaxBytes) {
+        for (int i = kBackups; i >= 1; --i) {
+            std::string src = (i == 1) ? path : (path + "." + std::to_string(i - 1));
+            std::string dst = path + "." + std::to_string(i);
+            MoveFileExW(utf8ToWide(src).c_str(), utf8ToWide(dst).c_str(),
+                        MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+
+    HANDLE f = CreateFileW(utf8ToWide(path).c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        if (err) *err = "cannot open application log file";
+        return false;
+    }
+    size_t off = 0;
+    bool ok = true;
+    while (off < line.size()) {
+        DWORD wrote = 0;
+        DWORD chunk = (DWORD)((line.size() - off) > 65536 ? 65536 : (line.size() - off));
+        if (!WriteFile(f, line.data() + off, chunk, &wrote, NULL) || wrote == 0) {
+            ok = false;
+            break;
+        }
+        off += wrote;
+    }
+    CloseHandle(f);
+    if (!ok && err)
+        *err = "cannot write application log file";
+    return ok;
+}
+
+static void handleLogRequest(const BrokerInboxItem& src, int id, const std::string& method,
+                             const apphost::Json* arg0)
+{
+    if (method != "info" && method != "warn" && method != "error") {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "unknown log method: " + method);
+        return;
+    }
+    if (!arg0 || !arg0->isString()) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "host.log expects a message string");
+        return;
+    }
+    std::string level = method == "info" ? "INFO" : (method == "warn" ? "WARN" : "ERROR");
+    std::string err;
+    if (!appendAppLog(level, src.appRealm, src.windowId, arg0->string, &err)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", err);
+        return;
+    }
+    respondBrokerOk(src.appRealm, src.windowId, id, apphost::Json::makeBool(true));
+}
+
+static void handleTasksRequest(const BrokerInboxItem& src, int id, const std::string& method,
+                               const apphost::Json* arg0, const apphost::Json* arg1)
+{
+    using apphost::Json;
+
+    if (!src.appRealm) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "host.tasks is only available in the App Realm");
+        return;
+    }
+    const Json* tv = g.manifest.capabilities.raw.find("tasks");
+    bool declared = tv && ((tv->isBool() && tv->boolean) ||
+                           (tv->isArray() && !tv->items.empty()));
+    if (!declared) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "capability not declared: tasks");
+        return;
+    }
+    if (method == "register") {
+        if (!arg0 || !arg0->isString() || arg0->string.empty() ||
+            !arg1 || !arg1->isString() || arg1->string.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "tasks.register expects [id, name]");
+            return;
+        }
+        bool found = false;
+        for (size_t i = 0; i < g.hostTasks.size(); ++i) {
+            if (g.hostTasks[i].id == arg0->string) {
+                g.hostTasks[i].name = arg1->string;
+                g.hostTasks[i].status = "running";
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            AppState::HostTaskRecord rec;
+            rec.id = arg0->string;
+            rec.name = arg1->string;
+            rec.status = "running";
+            g.hostTasks.push_back(rec);
+        }
+        appLog("[task] active id=%s name=%s", arg0->string.c_str(), arg1->string.c_str());
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+    if (method == "end") {
+        if (!arg0 || !arg0->isString() || arg0->string.empty() ||
+            !arg1 || !arg1->isString() || arg1->string.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "tasks.end expects [id, status]");
+            return;
+        }
+        bool found = false;
+        for (size_t i = 0; i < g.hostTasks.size(); ++i) {
+            if (g.hostTasks[i].id == arg0->string) {
+                g.hostTasks[i].status = arg1->string;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "unknown task id: " + arg0->string);
+            return;
+        }
+        appLog("[task] end id=%s status=%s", arg0->string.c_str(), arg1->string.c_str());
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+    respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                     "unknown tasks method: " + method);
+}
+
 static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json& env)
 {
     using apphost::Json;
@@ -6290,6 +6672,20 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
      * in capabilities.services (true, ["service"], or ["service.method"]). */
     if (module == "services") {
         handleServicesRequest(src, id, method, arg0, arg1, env.find("timeoutMs"));
+        return;
+    }
+
+    /* Native modules are authorized by the manifest `native` file whitelist
+     * (not by a `native.load` method entry), and are App Realm only. */
+    if (module == "native") {
+        handleNativeRequest(src, id, method, arg0);
+        return;
+    }
+
+    /* Background task registry is App Realm only and gated by `tasks`
+     * (true or a non-empty method list). */
+    if (module == "tasks") {
+        handleTasksRequest(src, id, method, arg0, arg1);
         return;
     }
 
@@ -6562,6 +6958,11 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
 
     if (module == "fs") {
         handleFsRequest(src, id, method, arg0, arg1, arg2);
+        return;
+    }
+
+    if (module == "log") {
+        handleLogRequest(src, id, method, arg0);
         return;
     }
 
