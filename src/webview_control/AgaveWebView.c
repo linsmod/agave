@@ -867,7 +867,10 @@ static void agwOnInvalidate(MaCrossView* view, const MC_RECT* rect)
         item->invalidateSeq++;
         if (rect)
             agwNoteDamage(item, rect->x, rect->y, rect->w, rect->h);
-        agwRequestWindowPaint(item);
+        /* Repaint is requested after the frame is painted; see the engine loop.
+         * An immediate PostMessage here wakes the control while the DIB still
+         * holds the old frame, so the new pixels (hover/tooltip changes are the
+         * common case) are not presented until some later invalidation. */
     }
 }
 
@@ -1037,7 +1040,9 @@ static void agwOnUpdateNow(MaCrossView* view)
     if (item) {
         item->invalidateSeq++;
         agwNoteDamage(item, 0, 0, 0, 0);
-        agwRequestWindowPaint(item);
+        /* The engine loop posts the window repaint after this frame has been
+         * painted into the DIB (see agwEngineThread). Posting it here would
+         * let the control blit the previous frame before paintView() runs. */
     }
 }
 
@@ -2826,7 +2831,6 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
 
             for (i = 0; i < count; ++i) {
                 AgaveWebView* item = batch[i];
-                unsigned invalidateBefore = item->invalidateSeq;
                 int forcedFullPaint = 0;
 
                 if (!item->destroyed) {
@@ -2893,24 +2897,31 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
                         if (localPaint) {
                             if (item->bits && item->width > 0 && item->height > 0
                                 && (forcedFullPaint || hadWantedFrame
-                                    || invalidateBefore != item->presentedSeq
+                                    || item->invalidateSeq != item->presentedSeq
                                     || !item->mirrorValid)) {
                                 item->lastMirrorMs = GetTickCount();
                                 item->mirrorValid = 1;
                                 item->mirrorW = item->width;
                                 item->mirrorH = item->height;
-                                item->presentedSeq = invalidateBefore;
+                                item->presentedSeq = item->invalidateSeq;
                                 localCopied = 1;
                             }
                             agwPixUnlock();
 
-                            if (localCopied)
+                            if (localCopied) {
                                 agwRequestDamage(item);
+                                /* Present only after update() has painted the new
+                                 * pixels into the DIB; an invalidation issued from
+                                 * inside repaint() would blit the previous frame
+                                 * and leave the final frame on screen stale. */
+                                agwRequestWindowPaint(item);
+                            }
                         } else {
                             /* A backend that keeps its canvas in shared memory
                              * hands out the frame here; the local backend has
                              * none and already painted into item->bits. */
-                            agwCopyRemoteFrame(item);
+                            if (agwCopyRemoteFrame(item))
+                                agwRequestWindowPaint(item);
                         }
 
                         /* The greedy frame is delivered; a second one would undo
@@ -3117,8 +3128,13 @@ static void agwPaint(AgaveWebView* item, HDC hdc)
         ch = client.bottom;
     }
 
-    if (!agwPixTryLock())
-        return;                 /* engine is painting a frame; it invalidates after */
+    if (!agwPixTryLock()) {
+        /* Engine is painting a frame. Re-post the repaint instead of dropping
+         * this WM_PAINT: Windows clears the update region when we return, so
+         * without a retry the frame painted next would never reach the screen. */
+        agwRequestWindowPaint(item);
+        return;
+    }
 
     /* The window must never show whatever pixels happened to be under it.
      * - a new tab paints before its DIB exists (mirrorW/H are 0);
