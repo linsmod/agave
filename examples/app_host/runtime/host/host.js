@@ -48,7 +48,7 @@
     return new HostError(e.code || 'E_SERVICE', e.message || 'host call failed', e.detail);
   }
 
-  function capabilityAllows(moduleName, methodName) {
+  function capabilityDeclared(moduleName, methodName) {
     if (!Object.prototype.hasOwnProperty.call(capabilities, moduleName))
       return false;
     var v = capabilities[moduleName];
@@ -56,6 +56,20 @@
       return true;
     if (Array.isArray(v))
       return v.indexOf(methodName) !== -1;
+    return false;
+  }
+
+  function capabilityAllows(moduleName, methodName) {
+    if (capabilityDeclared(moduleName, methodName))
+      return true;
+    if (moduleName === 'fs' && methodName === 'unwatch')
+      return capabilityDeclared('fs', 'watch');
+    if (moduleName === 'fs' && methodName === 'close') {
+      return capabilityDeclared('fs', 'readText') || capabilityDeclared('fs', 'readBytes') ||
+        capabilityDeclared('fs', 'write') || capabilityDeclared('fs', 'append') ||
+        capabilityDeclared('fs', 'list') || capabilityDeclared('fs', 'stat') ||
+        capabilityDeclared('fs', 'watch') || capabilityDeclared('fs', 'root');
+    }
     return false;
   }
 
@@ -359,9 +373,214 @@
   };
 
   host.dialog = {
-    openFile: function (opts) { return req('dialog', 'openFile', [opts || {}]); },
-    openFolder: function (opts) { return req('dialog', 'openFolder', [opts || {}]); },
-    saveFile: function (opts) { return req('dialog', 'saveFile', [opts || {}]); }
+    openFile: function (opts) {
+      return req('dialog', 'openFile', [opts || {}]).then(wrapDialogResult);
+    },
+    openFolder: function (opts) {
+      return req('dialog', 'openFolder', [opts || {}]).then(wrapDialogResult);
+    },
+    saveFile: function (opts) {
+      return req('dialog', 'saveFile', [opts || {}]).then(wrapDialogResult);
+    }
+  };
+
+  var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+  function bytesToBase64(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i += 3) {
+      var b0 = bytes[i];
+      var b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      var b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += B64_CHARS[(b0 >> 2) & 63];
+      out += B64_CHARS[((b0 & 3) << 4) | ((b1 >> 4) & 15)];
+      out += i + 1 < bytes.length ? B64_CHARS[((b1 & 15) << 2) | ((b2 >> 6) & 3)] : '=';
+      out += i + 2 < bytes.length ? B64_CHARS[b2 & 63] : '=';
+    }
+    return out;
+  }
+
+  function base64ToBytes(text) {
+    var clean = String(text || '').replace(/[^A-Za-z0-9+/]/g, '');
+    var out = [];
+    for (var i = 0; i < clean.length; i += 4) {
+      var c0 = B64_CHARS.indexOf(clean[i]);
+      var c1 = i + 1 < clean.length ? B64_CHARS.indexOf(clean[i + 1]) : 0;
+      var c2 = i + 2 < clean.length ? B64_CHARS.indexOf(clean[i + 2]) : 0;
+      var c3 = i + 3 < clean.length ? B64_CHARS.indexOf(clean[i + 3]) : 0;
+      if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0)
+        throw new HostError('E_IO', 'invalid base64 data from host');
+      out.push((c0 << 2) | (c1 >> 4));
+      if (i + 2 < clean.length) out.push(((c1 & 15) << 4) | (c2 >> 2));
+      if (i + 3 < clean.length) out.push(((c2 & 3) << 6) | c3);
+    }
+    return new Uint8Array(out);
+  }
+
+  function encodeWriteData(data) {
+    if (typeof data === 'string')
+      return { value: data, encoding: 'utf8' };
+    var bytes = null;
+    if (data instanceof Uint8Array)
+      bytes = data;
+    else if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer)
+      bytes = new Uint8Array(data);
+    else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(data))
+      bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (!bytes)
+      throw new HostError('E_BAD_ARG', 'fs write data must be a string or binary');
+    return { value: bytesToBase64(bytes), encoding: 'base64' };
+  }
+
+  function makeFsHandle(info) {
+    info = info || {};
+    var handleId = info.id;
+    var kind = info.kind || 'file';
+    var closed = false;
+    var watchListeners = [];
+    var serverWatching = false;
+
+    function fsCall(method, args, opts) {
+      if (closed)
+        return Promise.reject(new HostError('E_HANDLE_CLOSED', 'handle is closed'));
+      opts = opts || {};
+      return req('fs', method, args, { signal: opts.signal || null });
+    }
+    function relArg(relPath) {
+      return (relPath === undefined || relPath === null) ? null : String(relPath);
+    }
+    function closeHandle() {
+      if (closed)
+        return Promise.reject(new HostError('E_HANDLE_CLOSED', 'handle is closed'));
+      return fsCall('close', [handleId]).then(function () {
+        closed = true;
+        watchListeners.length = 0;
+        serverWatching = false;
+        return true;
+      });
+    }
+
+    var handle = {};
+    Object.defineProperty(handle, 'id', { value: handleId, enumerable: true });
+    Object.defineProperty(handle, 'kind', { value: kind, enumerable: true });
+    Object.defineProperty(handle, 'path', {
+      value: typeof info.path === 'string' ? info.path : '',
+      enumerable: true
+    });
+    Object.defineProperty(handle, 'name', {
+      value: typeof info.name === 'string' ? info.name : '',
+      enumerable: true
+    });
+    handle.close = closeHandle;
+
+    if (kind === 'file') {
+      handle.readText = function (opts) {
+        return fsCall('readText', [handleId, null], opts);
+      };
+      handle.readBytes = function (opts) {
+        return fsCall('readBytes', [handleId, null], opts).then(base64ToBytes);
+      };
+      handle.write = function (data, opts) {
+        var encoded;
+        try { encoded = encodeWriteData(data); } catch (e) { return Promise.reject(makeError(e)); }
+        return fsCall('write', [handleId, null, encoded], opts);
+      };
+      handle.append = function (data, opts) {
+        var encoded;
+        try { encoded = encodeWriteData(data); } catch (e) { return Promise.reject(makeError(e)); }
+        return fsCall('append', [handleId, null, encoded], opts);
+      };
+      handle.stat = function () {
+        return fsCall('stat', [handleId, null]);
+      };
+    } else {
+      handle.list = function (relPath) {
+        return fsCall('list', [handleId, relArg(relPath)]);
+      };
+      handle.stat = function (relPath) {
+        return fsCall('stat', [handleId, relArg(relPath)]);
+      };
+      handle.readText = function (relPath, opts) {
+        if (typeof relPath !== 'string' || !relPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle readText expects a relative path'));
+        return fsCall('readText', [handleId, relPath], opts);
+      };
+      handle.readBytes = function (relPath, opts) {
+        if (typeof relPath !== 'string' || !relPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle readBytes expects a relative path'));
+        return fsCall('readBytes', [handleId, relPath], opts).then(base64ToBytes);
+      };
+      handle.write = function (relPath, data, opts) {
+        var encoded;
+        if (typeof relPath !== 'string' || !relPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle write expects a relative path'));
+        try { encoded = encodeWriteData(data); } catch (e) { return Promise.reject(makeError(e)); }
+        return fsCall('write', [handleId, relPath, encoded], opts);
+      };
+      handle.append = function (relPath, data, opts) {
+        var encoded;
+        if (typeof relPath !== 'string' || !relPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle append expects a relative path'));
+        try { encoded = encodeWriteData(data); } catch (e) { return Promise.reject(makeError(e)); }
+        return fsCall('append', [handleId, relPath, encoded], opts);
+      };
+      handle.watch = function (cb, opts) {
+        if (typeof cb !== 'function')
+          return Promise.reject(new HostError('E_BAD_ARG', 'fs.watch expects a callback'));
+        if (closed)
+          return Promise.reject(new HostError('E_HANDLE_CLOSED', 'handle is closed'));
+        var listener = function (payload) {
+          if (!payload || payload.handleId !== handleId)
+            return;
+          try { cb(payload); } catch (e) {}
+        };
+        var offEvt = addListener('fs.change', listener);
+        watchListeners.push(offEvt);
+        var start = serverWatching
+          ? Promise.resolve(true)
+          : fsCall('watch', [handleId], opts).then(function () {
+              serverWatching = true;
+              return true;
+            });
+        return start.then(function () {
+          var removed = false;
+          return function () {
+            if (removed)
+              return;
+            removed = true;
+            try { offEvt(); } catch (e) {}
+            var idx = watchListeners.indexOf(offEvt);
+            if (idx !== -1) watchListeners.splice(idx, 1);
+            if (!closed && watchListeners.length === 0 && serverWatching) {
+              serverWatching = false;
+              try { req('fs', 'unwatch', [handleId]).catch(function () {}); } catch (e2) {}
+            }
+          };
+        }, function (e) {
+          try { offEvt(); } catch (e2) {}
+          var idx = watchListeners.indexOf(offEvt);
+          if (idx !== -1) watchListeners.splice(idx, 1);
+          throw e;
+        });
+      };
+    }
+    return handle;
+  }
+
+  function wrapDialogResult(res) {
+    if (!res || typeof res !== 'object')
+      return res;
+    if (res.canceled)
+      return { canceled: true };
+    if (res.handle)
+      return { canceled: false, handle: makeFsHandle(res.handle) };
+    return res;
+  }
+
+  host.fs = {
+    root: function (name) {
+      return req('fs', 'root', [String(name)]).then(makeFsHandle);
+    }
   };
 
   host.log = {

@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Native M4 DialogCancel</title></head>
+<body>
+<h1>native-m4-cancel</h1>
+<script>
+(function () {
+  var R = {
+    realm: host.realm,
+    hasDialog: !!(host.dialog && typeof host.dialog.openFile === 'function'),
+    openFile: null,
+    openFolder: null,
+    saveFile: null,
+    errors: []
+  };
+  function norm(v) { return (v && typeof v === 'object') ? { canceled: v.canceled === true, keys: Object.keys(v).sort() } : v; }
+  function errCode(e) { return (e && e.code) ? e.code : String(e); }
+  Promise.resolve()
+    .then(function () {
+      return host.dialog.openFile({ title: 'Open' }).then(function (v) { R.openFile = norm(v); },
+        function (e) { R.errors.push('openFile:' + errCode(e)); R.openFile = 'error'; });
+    })
+    .then(function () {
+      return host.dialog.openFolder().then(function (v) { R.openFolder = norm(v); },
+        function (e) { R.errors.push('openFolder:' + errCode(e)); R.openFolder = 'error'; });
+    })
+    .then(function () {
+      return host.dialog.saveFile({ defaultPath: 'x.txt' }).then(function (v) { R.saveFile = norm(v); },
+        function (e) { R.errors.push('saveFile:' + errCode(e)); R.saveFile = 'error'; });
+    })
+    .then(function () { return host.__test.report('native-m4-cancel', R); })
+    .then(function () { window.close(); }, function () { window.close(); });
+})();
+</script>
+</body>
+</html>

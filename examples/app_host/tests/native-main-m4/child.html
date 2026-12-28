@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M4 Child</title></head>
+<body>
+<h1>native-main-m4 child</h1>
+<script>
+(function () {
+  var R = { realm: host.realm, handleId: null, kind: null, watchStarted: false, error: null };
+  var folder = null;
+  Promise.resolve().then(function () {
+    return host.dialog.openFolder({ title: 'Child Folder' });
+  }).then(function (res) {
+    if (!res || !res.handle) throw new Error('no folder handle');
+    folder = res.handle;
+    R.handleId = folder.id;
+    R.kind = folder.kind;
+    return folder.watch(function () {});
+  }).then(function (off) {
+    R.watchStarted = true;
+    window.__m4WatchOff = off;
+    return host.fs.root('data');
+  }).then(function (root) {
+    return root.write('child-handle.txt', String(R.handleId));
+  }).then(function () {
+    return host.__test.report('m4-child', R);
+  }, function (e) {
+    R.error = (e && e.code) ? e.code : String(e);
+    return host.__test.report('m4-child', R);
+  }).then(function () {
+    setTimeout(function () { window.close(); }, 120);
+  }, function () {
+    setTimeout(function () { window.close(); }, 120);
+  });
+})();
+</script>
+</body>
+</html>

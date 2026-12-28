@@ -407,6 +407,12 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
   * watch 事件可取消，窗口关闭后无回调和句柄泄漏。
 
+> **进展（2026-12-28）**：M4 已落地并通过 `tools/run_app_host_api_tests.ps1` 全量 54 项（含 M4 新增 15 项、M0/M0.5/M1/M2/M3、file-manager、Argus，0 失败）。实现：
+> - `host.dialog`：宿主用 `IFileDialog`（`openFile`/`openFolder` 的 `FOS_PICKFOLDERS`/`saveFile`）提供系统原生对话框，归属请求来源窗口（App Realm 取当前可见窗口）；支持 `title`/`filters`/`defaultPath`；取消统一返回 `{canceled:true}` 不抛错；成功返回 `{canceled:false, handle}`；同一时刻仅一个对话框，重入返回 `E_BUSY`；测试环境（仅 `AGAVE_HOST_TEST_API=1`）可用 `AGAVE_HOST_TEST_DIALOG=<dir>`/`cancel` 确定性替换模态 UI。
+> - `host.fs`：`host.fs.root('data'|'cache'|'logs'|'temp'|'resources')` 以及 dialog 返回的句柄；文件句柄提供 `readText/readBytes/write/append/stat/close`（`path/kind/name` 为只读属性），目录句柄提供 `list/stat/watch/close` 及相对路径版本 `readText/readBytes/write/append`；目录句柄的每次解析（包括根目录自身）都做 canonical path 校验：拒绝 `..`、绝对路径、盘符/ADS，拒绝经 junction/symlink/重解析点逃出授权根；写操作在打开后再次用 `GetFinalPathNameByHandleW` 验证句柄实际落点仍在根内。
+> - 长读写：`readText/readBytes/write/append` 在宿主泵中按 64KB 分块异步推进，支持 `AbortSignal` 透传取消（`E_CANCELLED`），取消/失败时停止写入并把文件截回原大小；目录 watch 以 300ms 轮询快照产生 `fs.change` 事件（按句柄绑定 realm/window），`watch()` 返回取消函数并发送 `unwatch`；窗口销毁时宿主自动关闭该窗口全部句柄、取消 watch 并清理挂起读写；已关闭/随窗口销毁的句柄统一返回 `E_HANDLE_CLOSED`，跨 realm/window 冒用返回 `E_CAPABILITY`。
+> - 测试夹具：`native-m4`（dialog 打开文件/文件夹/保存，文件/目录句柄全方法、`fs.root(data)`、`..`/反斜杠/绝对路径/junction 逃逸拒绝、`AbortSignal` 排队与中途取消、watch 触发与退订停止、磁盘结果与根目录外无写入）、`native-m4-cancel`（三个 dialog 方法取消均返回 `{canceled:true}`）、`native-main-m4`（App Realm 打开子窗，子窗 dialog 取目录句柄并 watch，子窗关闭后宿主使句柄失效返回 `E_HANDLE_CLOSED`，App Realm 自身句柄仍可用）。
+
 ### M5 `host.services`
 
 

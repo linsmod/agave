@@ -1,0 +1,14 @@
+{
+  "id": "native-main-m4",
+  "name": "Native Main M4",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "paths": true,
+    "dialog": true,
+    "fs": true
+  }
+}

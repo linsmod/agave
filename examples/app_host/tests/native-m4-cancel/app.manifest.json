@@ -1,0 +1,16 @@
+{
+  "id": "native-m4-cancel",
+  "name": "Native M4 DialogCancel",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M4 DialogCancel",
+    "size": [480, 300]
+  },
+  "capabilities": {
+    "app": true,
+    "dialog": true,
+    "fs": true
+  }
+}

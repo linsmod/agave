@@ -119,8 +119,8 @@
 | `host.window` | `current`（id/title/state、事件 `focus/blur/resize/minimize/maximize/enter-fullscreen/leave-fullscreen/closing`、`close/minimize/maximize/focus/setTitle`）；`open({entry,title,size,capabilities})` | 子窗口能力必须为 manifest 子集；`closing` 可异步确认/阻止/延迟 |
 | `host.paths` | `data/cache/logs/temp/resources` | 按 app id 隔离的私有目录，启动时创建并验可写 |
 | `host.secrets` | `get/set/delete/has/clear` | 字符串值；缺失 `get` 返回 `null`；解密失败 `E_SECRET_DECRYPT` |
-| `host.dialog` | `openFile/openFolder/saveFile` | 取消 `{canceled:true}`；成功返回 handle |
-| `host.fs` | 文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close` | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸 |
+| `host.dialog` | `openFile/openFolder/saveFile` | 取消 `{canceled:true}`；成功 `{canceled:false, handle}`；同一时刻仅一个模态对话框，重入 `E_BUSY` |
+| `host.fs` | `root(name)`；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change` |
 | `host.services` | `provide(name, impl)`（仅 App Realm）、`<name>.<method>`、`.on(event, fn)`、`dispose` | 应用私有模块（§7） |
 | `host.lifecycle` | `on('before-quit')`、`on('second-instance')` | 退出准备、等待、阻止；第二实例 argv/cwd |
 | `host.tasks` | `run/register/list/cancel/wait/on('progress')` | 后台长任务登记、可取消、可等待；退出时统一取消/等待 |

@@ -13,6 +13,9 @@
 #     child capability subset.
 #
 # M3: host.secrets (DPAPI per-app key + AES-256-GCM store, fail-closed).
+# M4: host.dialog (openFile/openFolder/saveFile, cancel/E_BUSY) + host.fs
+#     handles (file/dir methods, sandboxed relative paths, reparse checks,
+#     watch, AbortSignal cancellation, lifetime/ownership errors).
 #
 # Usage:
 #   pwsh -File tools/run_app_host_api_tests.ps1
@@ -650,9 +653,10 @@ function Invoke-NativeMainM2Test {
     }
 }
 
-function Start-NativeFixtureProcess([string]$appDir, [string]$reportPath, [string]$outPath, [string]$errPath) {
+function Start-NativeFixtureProcess([string]$appDir, [string]$reportPath, [string]$outPath, [string]$errPath, [string[]]$ExtraArgs = @()) {
     Set-Item Env:AGAVE_HOST_TEST_REPORT $reportPath
-    $p = Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f $appDir)) `
+    $argList = @(('"{0}"' -f $appDir)) + $ExtraArgs
+    $p = Start-Process -FilePath $exe -ArgumentList $argList `
         -WorkingDirectory $root -PassThru -RedirectStandardOutput $outPath -RedirectStandardError $errPath
     $deadline = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
@@ -818,7 +822,214 @@ function Invoke-NativeSecretsTest {
     }
 }
 
-Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2/M3 native API)"
+# ---------------------------------------------------------------------------
+# M4: host.dialog + host.fs handles
+# ---------------------------------------------------------------------------
+function Invoke-NativeM4Test {
+    $mainDir = Join-Path $root 'examples\app_host\tests\native-m4'
+    $cancelDir = Join-Path $root 'examples\app_host\tests\native-m4-cancel'
+    $runDir = New-RunDir 'native-m4'
+    $pathsRoot = Join-Path $runDir 'paths'
+    $dlgDir = Join-Path $runDir 'dlg'
+    $picked = Join-Path $dlgDir 'picked'
+    $outsideDir = Join-Path $runDir 'outside'
+    $dataDir = Join-Path $pathsRoot 'native-m4\data'
+    $saved = @{}
+    $proc = $null
+    try {
+        New-Item -ItemType Directory -Force -Path $dlgDir, $picked, (Join-Path $picked 'sub'), $outsideDir, $dataDir | Out-Null
+        $utf8NoBom = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText((Join-Path $dlgDir 'selected.txt'), 'hello-selected-v1', $utf8NoBom)
+        $configText = '{"ok":true,"name":"m4"}'
+        [IO.File]::WriteAllText((Join-Path $picked 'sub\config.json'), $configText, $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $picked 'cancel-target.txt'), 'original-cancel-data', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $dataDir 'cancel-target.txt'), 'original-cancel-data', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $dataDir 'cancel-mid.txt'), 'original-mid-data', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $outsideDir 'outside.txt'), 'outside-secret', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $dataDir 'sample.txt'), 'sample-data-v1', $utf8NoBom)
+        $junction = Join-Path $picked 'escape'
+        New-Item -ItemType Junction -Path $junction -Target $outsideDir | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $dlgDir /setintegritylevel '(OI)(CI)Low' | Out-Null
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+            AGAVE_HOST_TEST_DIALOG = $dlgDir
+        } $saved
+
+        # 1) normal dialog + fs handle flow
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $mainDir $report (Join-Path $runDir 'out1.txt') (Join-Path $runDir 'err1.txt') @('--outside=' + $outsideDir)
+        $r = @(Read-JsonLines $report) | Where-Object { $_.tag -eq 'native-m4' } | Select-Object -First 1
+        if (-not $r) {
+            Write-Fail 'native-m4 report' "missing report (exited=$($proc.HasExited))"
+        } else {
+            $d = $r.data
+            $errs = @($d.errors)
+            if (($d.hasDialog -eq $true) -and ($d.hasFsRoot -eq $true) -and ($d.realm -eq 'view')) {
+                Write-Pass 'native-m4 dialog + fs global surfaces'
+            } else { Write-Fail 'native-m4 surfaces' ($r | ConvertTo-Json -Depth 6 -Compress) }
+
+            $f = $d.file
+            $fileOk = ($f.canceled -eq $false) -and ($f.kind -eq 'file') -and
+                ($f.path -ieq (Join-Path $dlgDir 'selected.txt')) -and ($f.pathReadOnly -eq $true) -and
+                ($f.noList -eq $true) -and ($f.noWatch -eq $true) -and
+                ($f.initialText -eq 'hello-selected-v1') -and ($f.bytesOk -eq $true) -and
+                ($f.statKind -eq 'file') -and ($f.statSize -eq 17) -and
+                ($f.appendOk -eq $true) -and ($f.textAfterAppend -eq 'hello-selected-v1-tail') -and
+                ($f.writeOk -eq $true) -and ($f.textAfterWrite -eq 'file-final-v3') -and
+                ($f.binOk -eq $true) -and ($f.closeOk -eq $true) -and
+                ($f.afterCloseCode -eq 'E_HANDLE_CLOSED') -and ($f.secondCloseCode -eq 'E_HANDLE_CLOSED')
+            if ($fileOk) { Write-Pass 'native-m4 file handle select/readText/readBytes/stat/append/write/close' }
+            else { Write-Fail 'native-m4 file handle' (($f | ConvertTo-Json -Depth 6 -Compress)) }
+
+            $fo = $d.folder
+            $subNames = @($fo.listNames)
+            $folderOk = ($fo.canceled -eq $false) -and ($fo.kind -eq 'directory') -and
+                ($fo.path -ieq $picked) -and ($fo.pathReadOnly -eq $true) -and
+                ($subNames -contains 'sub') -and ($subNames -contains 'escape') -and
+                ($fo.subKind -eq 'directory') -and ($fo.subConfig -eq '{"ok":true,"name":"m4"}') -and
+                ($fo.createdOk -eq $true) -and ($fo.textAfterAppend -eq 'dir-write-ok+app') -and
+                ($fo.closeOk -eq $true) -and ($fo.afterCloseCode -eq 'E_HANDLE_CLOSED')
+            if ($folderOk) { Write-Pass 'native-m4 folder handle list/stat/relative read+write+append/close' }
+            else { Write-Fail 'native-m4 folder handle' (($fo | ConvertTo-Json -Depth 6 -Compress)) }
+
+            $escOk = ($fo.missingWriteCode -eq 'E_IO') -and ($fo.dotDotCode -eq 'E_CAPABILITY') -and
+                ($fo.backslashDotDotCode -eq 'E_CAPABILITY') -and ($fo.absCode -eq 'E_CAPABILITY') -and
+                ($fo.junctionReadCode -eq 'E_CAPABILITY') -and
+                ($fo.junctionWriteCode -eq 'E_CAPABILITY') -and
+                ($fo.junctionListCode -eq 'E_CAPABILITY') -and
+                ($fo.junctionStatCode -eq 'E_CAPABILITY')
+            if ($escOk) { Write-Pass 'native-m4 escape guards: .., absolute, drive, junction read/write/list/stat rejected' }
+            else { Write-Fail 'native-m4 escape guards' ($fo | ConvertTo-Json -Depth 6 -Compress) }
+
+            $dr = $d.dataRoot
+            $dataOk = ($dr.kind -eq 'directory') -and ($dr.path -ieq $dataDir) -and
+                ($dr.sampleText -eq 'sample-data-v1') -and ($dr.writeOk -eq $true) -and
+                ($dr.statKind -eq 'file') -and ($dr.listHas -eq $true)
+            if ($dataOk) { Write-Pass 'native-m4 fs.root(data) sandboxed list/stat/read/write' }
+            else { Write-Fail 'native-m4 fs.root(data)' ($dr | ConvertTo-Json -Depth 6 -Compress) }
+
+            $cancelOk = ($dr.hasAbort -eq $true) -and ($dr.cancelCode -eq 'E_CANCELLED') -and
+                ($dr.cancelText -eq 'original-cancel-data') -and
+                ($dr.midCancelCode -eq 'E_CANCELLED') -and ($dr.midCancelSize -eq 17)
+            if ($cancelOk) { Write-Pass 'native-m4 AbortSignal cancels queued and in-flight writes, stops writing' }
+            else { Write-Fail 'native-m4 write cancellation' ($dr | ConvertTo-Json -Depth 6 -Compress) }
+
+            $watchOk = ($dr.watchCount -ge 1) -and ($dr.watchOffOk -eq $true) -and
+                ($null -ne $dr.watchOffCount) -and ($dr.watchCount -eq $dr.watchOffCount) -and
+                ($dr.lastWatchId -is [double] -or $dr.lastWatchId -is [int] -or $dr.lastWatchId -is [long])
+            if ($watchOk) { Write-Pass 'native-m4 directory watch emits change, unsubscribe stops events' }
+            else { Write-Fail 'native-m4 watch' ($dr | ConvertTo-Json -Depth 6 -Compress) }
+
+            $sv = $d.save
+            $saveOk = ($sv.canceled -eq $false) -and ($sv.kind -eq 'file') -and
+                ($sv.path -ieq (Join-Path $dlgDir 'saved.txt')) -and ($sv.pathReadOnly -eq $true) -and
+                ($sv.writeOk -eq $true) -and ($sv.text -eq 'saved-by-dialog')
+            if ($saveOk) { Write-Pass 'native-m4 saveFile handle creates/writes new file' }
+            else { Write-Fail 'native-m4 saveFile' ($sv | ConvertTo-Json -Depth 6 -Compress) }
+
+            if ($errs.Count -eq 0) { Write-Pass 'native-m4 no unexpected step errors' }
+            else { Write-Fail 'native-m4 step errors' ($errs -join ';') }
+
+            # on-disk results
+            $diskDetail = @()
+            if ([IO.File]::ReadAllText((Join-Path $dlgDir 'selected.txt'), $utf8NoBom) -ne 'file-final-v3') { $diskDetail += 'selected.txt' }
+            if ([IO.File]::ReadAllText((Join-Path $picked 'created-by-dir.txt'), $utf8NoBom) -ne 'dir-write-ok+app') { $diskDetail += 'created-by-dir.txt' }
+            if ([IO.File]::ReadAllText((Join-Path $dlgDir 'saved.txt'), $utf8NoBom) -ne 'saved-by-dialog') { $diskDetail += 'saved.txt' }
+            if ([IO.File]::ReadAllText((Join-Path $dataDir 'from-app.txt'), $utf8NoBom) -ne 'root-write-ok') { $diskDetail += 'from-app.txt' }
+            if ([IO.File]::ReadAllText((Join-Path $dataDir 'cancel-target.txt'), $utf8NoBom) -ne 'original-cancel-data') { $diskDetail += 'cancel-target.txt' }
+            if ((Get-Item -LiteralPath (Join-Path $dataDir 'cancel-mid.txt')).Length -ne 17) { $diskDetail += 'cancel-mid-size' }
+            if (-not (Test-Path -LiteralPath (Join-Path $dataDir 'watch-file.txt'))) { $diskDetail += 'watch-file.txt' }
+            if (-not (Test-Path -LiteralPath (Join-Path $dataDir 'watch-after-off.txt'))) { $diskDetail += 'watch-after-off.txt' }
+            if (Test-Path -LiteralPath (Join-Path $outsideDir 'evil.txt')) { $diskDetail += 'outside-evil' }
+            if ([IO.File]::ReadAllText((Join-Path $outsideDir 'outside.txt'), $utf8NoBom) -ne 'outside-secret') { $diskDetail += 'outside.txt' }
+            if ($diskDetail.Count -eq 0) { Write-Pass 'native-m4 disk results match and outside root untouched' }
+            else { Write-Fail 'native-m4 disk results' ($diskDetail -join ',') }
+        }
+        $exited1 = Wait-ProcessExit $proc 8
+        if ($exited1 -and $proc.ExitCode -eq 0) { Write-Pass 'native-m4 exits cleanly' }
+        else { Write-Fail 'native-m4 exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 2) dialog cancel returns {canceled:true} without throwing for all three methods
+        $cancelReport = Join-Path $runDir 'cancel.jsonl'
+        Set-Item Env:AGAVE_HOST_TEST_DIALOG 'cancel'
+        $proc = Start-NativeFixtureProcess $cancelDir $cancelReport (Join-Path $runDir 'out2.txt') (Join-Path $runDir 'err2.txt')
+        $cr = @(Read-JsonLines $cancelReport) | Where-Object { $_.tag -eq 'native-m4-cancel' } | Select-Object -First 1
+        $cd = if ($cr) { $cr.data } else { $null }
+        $cancelAll = $cd -and ($cd.hasDialog -eq $true) -and (@($cd.errors).Count -eq 0) -and
+            ($cd.openFile.canceled -eq $true) -and (@($cd.openFile.keys) -join ',' -eq 'canceled') -and
+            ($cd.openFolder.canceled -eq $true) -and (@($cd.openFolder.keys) -join ',' -eq 'canceled') -and
+            ($cd.saveFile.canceled -eq $true) -and (@($cd.saveFile.keys) -join ',' -eq 'canceled')
+        if ($cancelAll) { Write-Pass 'native-m4 dialog cancel returns {canceled:true} for openFile/openFolder/saveFile' }
+        else { Write-Fail 'native-m4 dialog cancel' (($cr | ConvertTo-Json -Depth 6 -Compress)) }
+        if (Wait-ProcessExit $proc 8) {} else { Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+function Invoke-NativeMainM4Test {
+    $appDir = Join-Path $root 'examples\app_host\tests\native-main-m4'
+    $runDir = New-RunDir 'native-main-m4'
+    $pathsRoot = Join-Path $runDir 'paths'
+    $dlgDir = Join-Path $runDir 'dlg'
+    $picked = Join-Path $dlgDir 'picked'
+    $saved = @{}
+    $proc = $null
+    try {
+        New-Item -ItemType Directory -Force -Path $picked | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $dlgDir /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+            AGAVE_HOST_TEST_DIALOG = $dlgDir
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $appDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            if (@(Read-JsonLines $report) | Where-Object { $_.tag -eq 'native-main-m4' }) { Start-Sleep -Milliseconds 250; break }
+            Start-Sleep -Milliseconds 150
+        }
+        $lines = @(Read-JsonLines $report)
+        $main = $lines | Where-Object { $_.tag -eq 'native-main-m4' } | Select-Object -First 1
+        $child = $lines | Where-Object { $_.tag -eq 'm4-child' } | Select-Object -First 1
+        if (-not $main -or -not $child) {
+            Write-Fail 'native-main-m4 reports' ("main={0} child={1}" -f [bool]$main, [bool]$child)
+        } else {
+            $md = $main.data
+            $cd = $child.data
+            $okChild = ($cd.realm -eq 'view') -and ($cd.kind -eq 'directory') -and
+                ($cd.watchStarted -eq $true) -and ($null -eq $cd.error)
+            if ($okChild) { Write-Pass 'native-main-m4 child dialog folder handle + watch started' }
+            else { Write-Fail 'native-main-m4 child report' ($child | ConvertTo-Json -Depth 6 -Compress) }
+
+            $okInvalid = ($md.realm -eq 'app') -and ($md.currentIsNull -eq $true) -and
+                ($md.opened -eq $true) -and ($md.childClosed -eq $true) -and
+                ($md.listCode -eq 'E_HANDLE_CLOSED') -and ($md.parentListOk -eq $true) -and
+                (@($md.errors).Count -eq 0) -and ($md.childHandleId -eq $cd.handleId)
+            if ($okInvalid) { Write-Pass 'native-main-m4 child window close invalidates its handles, parent handle stays valid' }
+            else { Write-Fail 'native-main-m4 invalidation' ($main | ConvertTo-Json -Depth 6 -Compress) }
+        }
+        $exited = Wait-ProcessExit $proc 10
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-main-m4 exits cleanly' }
+        else { Write-Fail 'native-main-m4 exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2/M3/M4 native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
 } else {
@@ -831,6 +1042,8 @@ if ($EngineGateOnly) {
         Invoke-NativeM2Test
         Invoke-NativeMainM2Test
         Invoke-NativeSecretsTest
+        Invoke-NativeM4Test
+        Invoke-NativeMainM4Test
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }

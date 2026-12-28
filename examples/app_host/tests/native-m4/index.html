@@ -1,0 +1,322 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Native M4 DialogFs</title></head>
+<body>
+<h1>native-m4</h1>
+<script>
+(function () {
+  var R = {
+    realm: host.realm,
+    hasDialog: !!(host.dialog && typeof host.dialog.openFile === 'function' &&
+                  typeof host.dialog.openFolder === 'function' &&
+                  typeof host.dialog.saveFile === 'function'),
+    hasFsRoot: !!(host.fs && typeof host.fs.root === 'function'),
+    file: {
+      canceled: null, kind: null, path: null, pathReadOnly: false,
+      noList: false, noWatch: false, initialText: null, bytesOk: false,
+      statKind: null, statSize: 0, appendOk: false, textAfterAppend: null,
+      writeOk: false, textAfterWrite: null, binOk: false, closeOk: false,
+      afterCloseCode: null, secondCloseCode: null
+    },
+    folder: {
+      canceled: null, kind: null, path: null, pathReadOnly: false,
+      listNames: [], subKind: null, subConfig: null, createdOk: false,
+      textAfterAppend: null, missingWriteCode: null, dotDotCode: null,
+      backslashDotDotCode: null, absCode: null, junctionReadCode: null,
+      junctionWriteCode: null, junctionListCode: null, junctionStatCode: null,
+      closeOk: false, afterCloseCode: null
+    },
+    dataRoot: {
+      kind: null, path: null, sampleText: null, writeOk: false,
+      statKind: null, listHas: false, hasAbort: false, cancelCode: null,
+      cancelText: null, midCancelCode: null, midCancelSize: null,
+      watchCount: 0, lastWatchId: null, watchOffOk: false,
+      watchOffCount: null
+    },
+    save: {
+      canceled: null, kind: null, path: null, pathReadOnly: false,
+      writeOk: false, text: null
+    },
+    errors: []
+  };
+
+  var outsideDir = '';
+  for (var ai = 0; ai < host.app.args.length; ++ai) {
+    var a = host.app.args[ai];
+    if (a.indexOf('--outside=') === 0) outsideDir = a.substring('--outside='.length);
+  }
+
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function record(step, e) { R.errors.push(step + ':' + codeOf(e)); }
+  function codeResult(p) {
+    return p.then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function pollUntil(pred, timeoutMs, stepMs) {
+    var deadline = Date.now() + timeoutMs;
+    return new Promise(function (resolve) {
+      function tick() {
+        if (pred()) { resolve(true); return; }
+        if (Date.now() >= deadline) { resolve(false); return; }
+        setTimeout(tick, stepMs || 50);
+      }
+      tick();
+    });
+  }
+  function pathDescReadOnly(h) {
+    try {
+      var d = Object.getOwnPropertyDescriptor(h, 'path');
+      return !!(d && d.writable === false && d.configurable === false);
+    } catch (e) { return false; }
+  }
+  function bytesEqual(actual, expected) {
+    if (!actual || actual.length !== expected.length) return false;
+    for (var i = 0; i < expected.length; ++i)
+      if (actual[i] !== expected[i]) return false;
+    return true;
+  }
+  function errBytes(text) {
+    var a = [];
+    for (var i = 0; i < text.length; ++i) a.push(text.charCodeAt(i) & 255);
+    return a;
+  }
+
+  var fileHandle = null;
+  var folderHandle = null;
+  var dataRoot = null;
+  var steps = [];
+
+  steps.push(function () {
+    return host.dialog.openFile({ title: 'M4 Open', filters: [{ name: 'Text', extensions: ['txt'] }] }).then(function (res) {
+      R.file.canceled = !!(res && res.canceled);
+      if (!res || !res.handle) { record('openFile', 'no handle'); return; }
+      fileHandle = res.handle;
+      R.file.kind = fileHandle.kind;
+      R.file.path = fileHandle.path;
+      R.file.pathReadOnly = pathDescReadOnly(fileHandle);
+      R.file.noList = (typeof fileHandle.list === 'undefined');
+      R.file.noWatch = (typeof fileHandle.watch === 'undefined');
+      return fileHandle.readText().then(function (t) { R.file.initialText = t; });
+    }, function (e) { record('openFile', e); });
+  });
+  steps.push(function () {
+    if (!fileHandle) return;
+    return fileHandle.readBytes().then(function (b) {
+      R.file.bytesOk = bytesEqual(b, errBytes(R.file.initialText || ''));
+    }, function (e) { record('readBytes', e); });
+  });
+  steps.push(function () {
+    if (!fileHandle) return;
+    return fileHandle.stat().then(function (st) {
+      R.file.statKind = st && st.kind;
+      R.file.statSize = st && st.size;
+    }, function (e) { record('fileStat', e); });
+  });
+  steps.push(function () {
+    if (!fileHandle) return;
+    return fileHandle.append('-tail').then(function (v) {
+      R.file.appendOk = v === true;
+      return fileHandle.readText();
+    }).then(function (t) {
+      R.file.textAfterAppend = t;
+    }, function (e) { record('append', e); });
+  });
+  steps.push(function () {
+    if (!fileHandle) return;
+    return fileHandle.write('file-final-v3').then(function (v) {
+      R.file.writeOk = v === true;
+      return fileHandle.readText();
+    }).then(function (t) {
+      R.file.textAfterWrite = t;
+    }, function (e) { record('write', e); });
+  });
+  steps.push(function () {
+    if (!fileHandle) return;
+    var bin = new Uint8Array([0, 1, 2, 255, 254, 65]);
+    return fileHandle.write(bin).then(function () {
+      return fileHandle.readBytes();
+    }).then(function (got) {
+      R.file.binOk = bytesEqual(got, [0, 1, 2, 255, 254, 65]);
+      return fileHandle.write('file-final-v3');
+    }, function (e) { record('binaryWrite', e); });
+  });
+  steps.push(function () {
+    if (!fileHandle) return;
+    return fileHandle.close().then(function (v) {
+      R.file.closeOk = v === true;
+      return codeResult(fileHandle.readText());
+    }).then(function (code) {
+      R.file.afterCloseCode = code;
+      return codeResult(fileHandle.close());
+    }).then(function (code) {
+      R.file.secondCloseCode = code;
+    }, function (e) { record('fileClose', e); });
+  });
+
+  steps.push(function () {
+    return host.dialog.openFolder({ title: 'M4 Folder' }).then(function (res) {
+      R.folder.canceled = !!(res && res.canceled);
+      if (!res || !res.handle) { record('openFolder', 'no handle'); return; }
+      folderHandle = res.handle;
+      R.folder.kind = folderHandle.kind;
+      R.folder.path = folderHandle.path;
+      R.folder.pathReadOnly = pathDescReadOnly(folderHandle);
+      return folderHandle.list().then(function (entries) {
+        R.folder.listNames = (entries || []).map(function (e) { return e.name; });
+        return folderHandle.stat('sub');
+      }).then(function (st) {
+        R.folder.subKind = st && st.kind;
+        return folderHandle.readText('sub/config.json');
+      }).then(function (t) {
+        R.folder.subConfig = t;
+        return folderHandle.write('created-by-dir.txt', 'dir-write-ok');
+      }).then(function (v) {
+        R.folder.createdOk = v === true;
+        return folderHandle.append('created-by-dir.txt', '+app');
+      }).then(function () {
+        return folderHandle.readText('created-by-dir.txt');
+      }).then(function (t) {
+        R.folder.textAfterAppend = t;
+      }, function (e) { record('folderBasic', e); });
+    }, function (e) { record('openFolder', e); });
+  });
+  steps.push(function () {
+    if (!folderHandle) return;
+    return codeResult(folderHandle.write('missing/x.txt', 'x')).then(function (code) {
+      R.folder.missingWriteCode = code;
+      return codeResult(folderHandle.readText('../outside/outside.txt'));
+    }).then(function (code) {
+      R.folder.dotDotCode = code;
+      return codeResult(folderHandle.readText('..\\outside\\outside.txt'));
+    }).then(function (code) {
+      R.folder.backslashDotDotCode = code;
+      return codeResult(folderHandle.readText(outsideDir + '\\outside.txt'));
+    }).then(function (code) {
+      R.folder.absCode = code;
+      return codeResult(folderHandle.readText('escape/outside.txt'));
+    }).then(function (code) {
+      R.folder.junctionReadCode = code;
+      return codeResult(folderHandle.write('escape/evil.txt', 'bad'));
+    }).then(function (code) {
+      R.folder.junctionWriteCode = code;
+      return codeResult(folderHandle.list('escape'));
+    }).then(function (code) {
+      R.folder.junctionListCode = code;
+      return codeResult(folderHandle.stat('escape/outside.txt'));
+    }).then(function (code) {
+      R.folder.junctionStatCode = code;
+    }, function (e) { record('folderEscape', e); });
+  });
+  steps.push(function () {
+    if (!folderHandle) return;
+    return folderHandle.close().then(function (v) {
+      R.folder.closeOk = v === true;
+      return codeResult(folderHandle.list());
+    }).then(function (code) {
+      R.folder.afterCloseCode = code;
+    }, function (e) { record('folderClose', e); });
+  });
+
+  steps.push(function () {
+    return host.fs.root('data').then(function (root) {
+      dataRoot = root;
+      R.dataRoot.kind = root.kind;
+      R.dataRoot.path = root.path;
+      return root.readText('sample.txt');
+    }).then(function (t) {
+      R.dataRoot.sampleText = t;
+      return dataRoot.write('from-app.txt', 'root-write-ok');
+    }).then(function (v) {
+      R.dataRoot.writeOk = v === true;
+      return dataRoot.stat('from-app.txt');
+    }).then(function (st) {
+      R.dataRoot.statKind = st && st.kind;
+      return dataRoot.list();
+    }).then(function (entries) {
+      var names = (entries || []).map(function (e) { return e.name; });
+      R.dataRoot.listHas = names.indexOf('from-app.txt') !== -1;
+    }, function (e) { record('dataRoot', e); });
+  });
+  steps.push(function () {
+    if (!dataRoot) return;
+    R.dataRoot.hasAbort = (typeof AbortController === 'function');
+    if (!R.dataRoot.hasAbort) return;
+    var ac = new AbortController();
+    var big = new Array(1024 * 1024 + 1).join('x');
+    var p = dataRoot.write('cancel-target.txt', big, { signal: ac.signal });
+    ac.abort();
+    return codeResult(p).then(function (code) {
+      R.dataRoot.cancelCode = code;
+      return sleep(180);
+    }).then(function () {
+      return dataRoot.readText('cancel-target.txt');
+    }).then(function (t) {
+      R.dataRoot.cancelText = t;
+    }, function (e) { record('cancelWrite', e); });
+  });
+  steps.push(function () {
+    if (!dataRoot || !R.dataRoot.hasAbort) return;
+    var ac = new AbortController();
+    var big = new Array(3 * 1024 * 1024 + 1).join('y');
+    var p = dataRoot.write('cancel-mid.txt', big, { signal: ac.signal });
+    setTimeout(function () { ac.abort(); }, 90);
+    return codeResult(p).then(function (code) {
+      R.dataRoot.midCancelCode = code;
+      return dataRoot.stat('cancel-mid.txt');
+    }).then(function (st) {
+      R.dataRoot.midCancelSize = st && st.size;
+    }, function (e) { record('cancelMidWrite', e); });
+  });
+  steps.push(function () {
+    if (!dataRoot) return;
+    return dataRoot.watch(function (payload) {
+      R.dataRoot.watchCount += 1;
+      R.dataRoot.lastWatchId = payload && payload.handleId;
+    }).then(function (off) {
+      R.dataRoot.watchOffOk = (typeof off === 'function');
+      return dataRoot.write('watch-file.txt', 'w1').then(function () {
+        return pollUntil(function () { return R.dataRoot.watchCount > 0; }, 3000, 50);
+      }).then(function () {
+        var before = R.dataRoot.watchCount;
+        off();
+        return dataRoot.write('watch-after-off.txt', 'w2').then(function () {
+          return sleep(800);
+        }).then(function () {
+          R.dataRoot.watchOffCount = before;
+        });
+      });
+    }, function (e) { record('watch', e); });
+  });
+
+  steps.push(function () {
+    return host.dialog.saveFile({ title: 'M4 Save', defaultPath: 'saved.txt' }).then(function (res) {
+      R.save.canceled = !!(res && res.canceled);
+      if (!res || !res.handle) { record('saveFile', 'no handle'); return; }
+      var h = res.handle;
+      R.save.kind = h.kind;
+      R.save.path = h.path;
+      R.save.pathReadOnly = pathDescReadOnly(h);
+      return h.write('saved-by-dialog').then(function (v) {
+        R.save.writeOk = v === true;
+        return h.readText();
+      }).then(function (t) {
+        R.save.text = t;
+        return h.close();
+      });
+    }, function (e) { record('saveFile', e); });
+  });
+
+  function finish() {
+    return host.__test.report('native-m4', R);
+  }
+  var p = Promise.resolve();
+  for (var i = 0; i < steps.length; ++i)
+    p = p.then(steps[i]);
+  p.then(finish, function (e) {
+    R.errors.push('fatal:' + codeOf(e));
+    return finish();
+  }).then(function () { window.close(); }, function () { window.close(); });
+})();
+</script>
+</body>
+</html>

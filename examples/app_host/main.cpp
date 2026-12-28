@@ -27,6 +27,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <psapi.h>
@@ -958,6 +959,35 @@ struct HostEvent {
     std::string payloadJson;
 };
 
+struct FsHandle {
+    int id = 0;
+    bool appRealm = false;
+    int windowId = 0;
+    std::string kind;         /* "file" | "directory" */
+    std::string rootCanon;    /* canonical \\?\ path used for escape checks */
+    std::string displayPath;  /* user-facing absolute path */
+    std::string name;
+    bool closed = false;
+    bool watching = false;
+    bool watchPrimed = false;
+    DWORD lastWatchTick = 0;
+    std::string watchSnapshot;
+};
+
+struct PendingFsOp {
+    bool appRealm = false;
+    int windowId = 0;
+    int id = 0;
+    std::string op;           /* readText | readBytes | write | append */
+    int handleId = 0;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    std::string data;         /* read accumulator / write payload */
+    size_t offset = 0;
+    LONGLONG originalSize = 0;
+    bool truncateOnCancel = false;
+    bool failed = false;
+};
+
 struct AppState {
     HINSTANCE instance = NULL;
     std::string exeDir;
@@ -979,6 +1009,10 @@ struct AppState {
     std::string pathsRoot;
     bool pathsReady = false;
     std::vector<std::string> launchArgs;
+    std::vector<FsHandle> fsHandles;
+    int nextFsHandleId = 1;
+    std::vector<PendingFsOp> pendingFsOps;
+    bool dialogActive = false;
 
     AntbEngine* appEngine = NULL;
     std::vector<AppWindow*> windows;
@@ -997,6 +1031,8 @@ struct AppState {
 
 static AppState g;
 
+static void invalidateWindowFsResources(int windowId);
+
 static AppWindow* findWindow(int id)
 {
     for (size_t i = 0; i < g.windows.size(); ++i) {
@@ -1004,6 +1040,31 @@ static AppWindow* findWindow(int id)
             return g.windows[i];
     }
     return NULL;
+}
+
+static void invalidateWindowFsResources(int windowId)
+{
+    for (size_t i = 0; i < g.fsHandles.size(); ++i) {
+        FsHandle& h = g.fsHandles[i];
+        if (!h.appRealm && h.windowId == windowId) {
+            h.closed = true;
+            h.watching = false;
+            h.watchPrimed = false;
+            h.watchSnapshot.clear();
+        }
+    }
+    for (size_t i = 0; i < g.pendingFsOps.size();) {
+        PendingFsOp& op = g.pendingFsOps[i];
+        if (!op.appRealm && op.windowId == windowId) {
+            if (op.file != INVALID_HANDLE_VALUE) {
+                CloseHandle(op.file);
+                op.file = INVALID_HANDLE_VALUE;
+            }
+            g.pendingFsOps.erase(g.pendingFsOps.begin() + (long)i);
+        } else {
+            ++i;
+        }
+    }
 }
 
 static int windowDpi(HWND hwnd)
@@ -1786,6 +1847,7 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 DestroyIcon(w->hIcon);
                 w->hIcon = NULL;
             }
+            invalidateWindowFsResources(w->id);
             queueWindowEvent(w, "closed");
             g.lastWindowClosedTick = GetTickCount();
         }
@@ -2506,6 +2568,589 @@ static bool verifySecretsStoreEntries(const apphost::Json& store, bool keyExists
         }
     }
     return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* host.dialog + host.fs (M4): native dialogs, sandboxed handles, watchers   */
+/* ------------------------------------------------------------------------- */
+
+static std::string fsLowerAscii(std::string s)
+{
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '/')
+            s[i] = '\\';
+        if (s[i] >= 'A' && s[i] <= 'Z')
+            s[i] = (char)(s[i] - 'A' + 'a');
+    }
+    return s;
+}
+
+static bool fsPathWithinRoot(const std::string& canonTarget, const std::string& canonRoot,
+                             bool allowEqual)
+{
+    std::string t = fsLowerAscii(canonTarget);
+    std::string r = fsLowerAscii(canonRoot);
+    while (r.size() > 1 && r[r.size() - 1] == '\\' && r.size() > 4)
+        r.erase(r.size() - 1);
+    if (t == r)
+        return allowEqual;
+    if (r.empty())
+        return false;
+    if (r[r.size() - 1] == '\\')
+        return t.compare(0, r.size(), r) == 0;
+    if (t.size() <= r.size())
+        return false;
+    return t.compare(0, r.size(), r) == 0 && t[r.size()] == '\\';
+}
+
+static bool fsFinalPathFromHandle(HANDLE h, std::string* out)
+{
+    std::wstring buf(1024, L'\0');
+    for (;;) {
+        DWORD n = GetFinalPathNameByHandleW(h, &buf[0], (DWORD)buf.size(),
+                                            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (n == 0)
+            return false;
+        if (n < buf.size()) {
+            buf.resize(n);
+            *out = wideToUtf8(buf);
+            return true;
+        }
+        if (n > 32768)
+            return false;
+        buf.resize((size_t)n + 1);
+    }
+}
+
+static bool fsCanonicalExisting(const std::string& path, std::string* canonOut)
+{
+    HANDLE h = CreateFileW(utf8ToWide(path).c_str(), FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    bool ok = fsFinalPathFromHandle(h, canonOut);
+    CloseHandle(h);
+    return ok;
+}
+
+static bool fsSplitParentLeaf(const std::string& path, std::string* parent, std::string* leaf)
+{
+    size_t pos = path.find_last_of("\\/");
+    if (pos == std::string::npos || pos == 0)
+        return false;
+    std::string p = path.substr(0, pos);
+    std::string l = path.substr(pos + 1);
+    if (p.empty() || l.empty() || l == "." || l == "..")
+        return false;
+    *parent = p;
+    *leaf = l;
+    return true;
+}
+
+static bool fsCanonicalLoose(const std::string& path, std::string* canonOut)
+{
+    DWORD attr = GetFileAttributesW(utf8ToWide(path).c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES)
+        return fsCanonicalExisting(path, canonOut);
+    std::string parent, leaf;
+    if (!fsSplitParentLeaf(path, &parent, &leaf))
+        return false;
+    std::string pcanon;
+    if (!fsCanonicalExisting(parent, &pcanon))
+        return false;
+    if (!pcanon.empty() && pcanon[pcanon.size() - 1] == '\\')
+        *canonOut = pcanon + leaf;
+    else
+        *canonOut = pcanon + "\\" + leaf;
+    return true;
+}
+
+static FsHandle* findFsHandle(int id)
+{
+    for (size_t i = 0; i < g.fsHandles.size(); ++i) {
+        if (g.fsHandles[i].id == id)
+            return &g.fsHandles[i];
+    }
+    return NULL;
+}
+
+static FsHandle* fsAddHandle(bool appRealm, int windowId, const std::string& kind,
+                             const std::string& displayPath, const std::string& rootCanon,
+                             const std::string& name)
+{
+    FsHandle h;
+    h.id = g.nextFsHandleId++;
+    h.appRealm = appRealm;
+    h.windowId = windowId;
+    h.kind = kind;
+    h.displayPath = displayPath;
+    h.rootCanon = rootCanon;
+    h.name = name;
+    g.fsHandles.push_back(h);
+    return &g.fsHandles.back();
+}
+
+static apphost::Json fsHandleDescriptor(const FsHandle& h)
+{
+    using apphost::Json;
+    Json d = Json::makeObject();
+    d.set("id", Json::makeNumber(h.id));
+    d.set("kind", Json::makeString(h.kind));
+    d.set("path", Json::makeString(h.displayPath));
+    d.set("name", Json::makeString(h.name));
+    return d;
+}
+
+enum FsResolveStatus {
+    FS_RESOLVE_OK = 0,
+    FS_RESOLVE_BAD_ARG,
+    FS_RESOLVE_CAPABILITY,
+    FS_RESOLVE_IO
+};
+
+/* Resolves an optional relative path against a handle root. For a file handle
+ * only the handle's own path is allowed. For a directory handle every resolved
+ * target (including through junctions/symlinks) must stay inside the handle's
+ * canonical root; ".." and absolute/drive paths are rejected before IO. */
+static FsResolveStatus fsResolveTarget(const FsHandle& h, const apphost::Json* relArg,
+                                       bool forWrite, std::string* displayOut,
+                                       std::string* canonOut, std::string* relNormOut,
+                                       std::string* errMsg)
+{
+    using apphost::Json;
+    std::string rel;
+    if (relArg && !relArg->isNull()) {
+        if (!relArg->isString()) {
+            if (errMsg) *errMsg = "relative path must be a string";
+            return FS_RESOLVE_BAD_ARG;
+        }
+        rel = relArg->string;
+    }
+    if (relNormOut)
+        relNormOut->clear();
+
+    if (h.kind == "file") {
+        if (!rel.empty()) {
+            if (errMsg) *errMsg = "file handle does not accept a relative path";
+            return FS_RESOLVE_BAD_ARG;
+        }
+        *displayOut = h.displayPath;
+        *canonOut = h.rootCanon;
+        return FS_RESOLVE_OK;
+    }
+
+    std::string relNorm;
+    std::string segs;
+    size_t start = 0;
+    if (!rel.empty()) {
+        if (rel[0] == '/' || rel[0] == '\\') {
+            if (errMsg) *errMsg = "absolute path is not allowed";
+            return FS_RESOLVE_CAPABILITY;
+        }
+    }
+    while (start <= rel.size()) {
+        size_t slash = rel.find_first_of("/\\", start);
+        std::string seg = slash == std::string::npos ? rel.substr(start)
+                                                     : rel.substr(start, slash - start);
+        if (seg.find(':') != std::string::npos || seg.find('\0') != std::string::npos) {
+            if (errMsg) *errMsg = "drive/stream paths are not allowed";
+            return FS_RESOLVE_CAPABILITY;
+        }
+        if (seg == "..") {
+            if (errMsg) *errMsg = "path escape ('..') is not allowed";
+            return FS_RESOLVE_CAPABILITY;
+        }
+        if (!seg.empty() && seg != ".") {
+            if (!relNorm.empty()) {
+                relNorm.push_back('/');
+                segs.push_back('\\');
+            }
+            relNorm += seg;
+            segs += seg;
+        }
+        if (slash == std::string::npos)
+            break;
+        start = slash + 1;
+    }
+
+    if (relNorm.empty()) {
+        /* Re-verify the root itself so swapping the selected directory for a
+         * junction/symlink after the handle was issued cannot redirect IO. */
+        std::string curRoot;
+        if (!fsCanonicalExisting(h.displayPath, &curRoot) ||
+            fsLowerAscii(curRoot) != fsLowerAscii(h.rootCanon)) {
+            if (errMsg) *errMsg = "authorized root changed or is no longer accessible";
+            return FS_RESOLVE_CAPABILITY;
+        }
+        *displayOut = h.displayPath;
+        *canonOut = h.rootCanon;
+        return FS_RESOLVE_OK;
+    }
+
+    std::string display = joinPath(h.displayPath, segs);
+    DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        std::string canon;
+        if (!fsCanonicalExisting(display, &canon)) {
+            if (errMsg) *errMsg = "cannot resolve path: " + relNorm;
+            return FS_RESOLVE_IO;
+        }
+        if (!fsPathWithinRoot(canon, h.rootCanon, true)) {
+            if (errMsg) *errMsg = "path escapes authorized root: " + relNorm;
+            return FS_RESOLVE_CAPABILITY;
+        }
+        *displayOut = display;
+        *canonOut = canon;
+        if (relNormOut) *relNormOut = relNorm;
+        return FS_RESOLVE_OK;
+    }
+
+    if (!forWrite) {
+        if (errMsg) *errMsg = "file not found: " + relNorm;
+        return FS_RESOLVE_IO;
+    }
+
+    std::string parent, leaf;
+    if (!fsSplitParentLeaf(display, &parent, &leaf)) {
+        if (errMsg) *errMsg = "invalid target path: " + relNorm;
+        return FS_RESOLVE_IO;
+    }
+    std::string pcanon;
+    if (!fsCanonicalExisting(parent, &pcanon)) {
+        if (errMsg) *errMsg = "parent directory not found: " + relNorm;
+        return FS_RESOLVE_IO;
+    }
+    if (!fsPathWithinRoot(pcanon, h.rootCanon, true)) {
+        if (errMsg) *errMsg = "path escapes authorized root: " + relNorm;
+        return FS_RESOLVE_CAPABILITY;
+    }
+    std::string canon = (!pcanon.empty() && pcanon[pcanon.size() - 1] == '\\')
+        ? (pcanon + leaf) : (pcanon + "\\" + leaf);
+    *displayOut = display;
+    *canonOut = canon;
+    if (relNormOut) *relNormOut = relNorm;
+    return FS_RESOLVE_OK;
+}
+
+static bool fsOpenHandleStaysInRoot(HANDLE f, const FsHandle& h, std::string* errMsg)
+{
+    std::string finalPath;
+    if (!fsFinalPathFromHandle(f, &finalPath)) {
+        if (errMsg) *errMsg = "cannot verify opened file path";
+        return false;
+    }
+    bool ok = (h.kind == "file")
+        ? (fsLowerAscii(finalPath) == fsLowerAscii(h.rootCanon))
+        : fsPathWithinRoot(finalPath, h.rootCanon, true);
+    if (!ok && errMsg)
+        *errMsg = "resolved path escapes authorized root";
+    return ok;
+}
+
+static bool fsStatJson(const std::string& displayPath, apphost::Json* out, std::string* errMsg)
+{
+    using apphost::Json;
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    memset(&data, 0, sizeof(data));
+    if (!GetFileAttributesExW(utf8ToWide(displayPath).c_str(), GetFileExInfoStandard, &data)) {
+        if (errMsg) *errMsg = "cannot stat path";
+        return false;
+    }
+    bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    ULONGLONG size = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+    ULONGLONG ft = ((ULONGLONG)data.ftLastWriteTime.dwHighDateTime << 32) |
+                   data.ftLastWriteTime.dwLowDateTime;
+    long long mtimeMs = (long long)(ft / 10000ULL) - 11644473600000LL;
+    Json j = Json::makeObject();
+    j.set("kind", Json::makeString(isDir ? "directory" : "file"));
+    j.set("size", Json::makeNumber((double)size));
+    j.set("mtimeMs", Json::makeNumber((double)mtimeMs));
+    *out = j;
+    return true;
+}
+
+static long long fsFiletimeToMs(const FILETIME& ft)
+{
+    ULONGLONG v = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    return (long long)(v / 10000ULL) - 11644473600000LL;
+}
+
+static bool fsListDirJson(const std::string& displayDir, const std::string& relNorm,
+                          apphost::Json* out, std::string* errMsg)
+{
+    using apphost::Json;
+    struct Ent {
+        std::string name;
+        bool isDir;
+        double size;
+        double mtime;
+    };
+    std::vector<Ent> rows;
+    WIN32_FIND_DATAW fd;
+    std::string pattern = joinPath(displayDir, "*");
+    HANDLE find = FindFirstFileW(utf8ToWide(pattern).c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        if (errMsg) *errMsg = "cannot list directory";
+        return false;
+    }
+    do {
+        std::wstring wn(fd.cFileName);
+        if (wn == L"." || wn == L"..")
+            continue;
+        Ent e;
+        e.name = wideToUtf8(wn);
+        e.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        e.size = (double)(((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
+        e.mtime = (double)fsFiletimeToMs(fd.ftLastWriteTime);
+        rows.push_back(e);
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+
+    std::sort(rows.begin(), rows.end(), [](const Ent& a, const Ent& b) {
+        return fsLowerAscii(a.name) < fsLowerAscii(b.name);
+    });
+
+    Json arr = Json::makeArray();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        Json e = Json::makeObject();
+        std::string relPath = relNorm.empty() ? rows[i].name : relNorm + "/" + rows[i].name;
+        e.set("name", Json::makeString(rows[i].name));
+        e.set("path", Json::makeString(relPath));
+        e.set("kind", Json::makeString(rows[i].isDir ? "directory" : "file"));
+        e.set("size", Json::makeNumber(rows[i].size));
+        e.set("mtimeMs", Json::makeNumber(rows[i].mtime));
+        arr.push(e);
+    }
+    *out = arr;
+    return true;
+}
+
+static std::string fsDirSnapshot(const std::string& canonDir)
+{
+    struct Line {
+        std::string name;
+        std::string meta;
+    };
+    std::vector<Line> rows;
+    WIN32_FIND_DATAW fd;
+    std::string pattern = joinPath(canonDir, "*");
+    HANDLE find = FindFirstFileW(utf8ToWide(pattern).c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE)
+        return std::string("<missing>");
+    do {
+        std::wstring wn(fd.cFileName);
+        if (wn == L"." || wn == L"..")
+            continue;
+        Line l;
+        l.name = wideToUtf8(wn);
+        char buf[128];
+        snprintf(buf, sizeof(buf), "|%08lx%08lx|%08lx%08lx|%08lx",
+                 (unsigned long)fd.nFileSizeHigh, (unsigned long)fd.nFileSizeLow,
+                 (unsigned long)fd.ftLastWriteTime.dwHighDateTime,
+                 (unsigned long)fd.ftLastWriteTime.dwLowDateTime,
+                 (unsigned long)fd.dwFileAttributes);
+        l.meta = buf;
+        rows.push_back(l);
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    std::sort(rows.begin(), rows.end(), [](const Line& a, const Line& b) {
+        return a.name < b.name;
+    });
+    std::string snap;
+    for (size_t i = 0; i < rows.size(); ++i)
+        snap += rows[i].name + rows[i].meta + "\n";
+    return snap;
+}
+
+static bool fsDecodeWriteData(const apphost::Json* arg, std::string* out, std::string* errMsg)
+{
+    using apphost::Json;
+    if (!arg || !arg->isObject()) {
+        if (errMsg) *errMsg = "write expects encoded data {value, encoding}";
+        return false;
+    }
+    const Json* val = arg->find("value");
+    const Json* enc = arg->find("encoding");
+    if (!val || !val->isString()) {
+        if (errMsg) *errMsg = "write data.value must be a string";
+        return false;
+    }
+    std::string encoding = (enc && enc->isString()) ? enc->string : "utf8";
+    if (encoding == "utf8") {
+        *out = val->string;
+    } else if (encoding == "base64") {
+        std::vector<unsigned char> bytes;
+        if (!bytesFromBase64(val->string, &bytes)) {
+            if (errMsg) *errMsg = "write data.value is not valid base64";
+            return false;
+        }
+        out->assign(bytes.begin(), bytes.end());
+    } else {
+        if (errMsg) *errMsg = "write encoding must be utf8 or base64";
+        return false;
+    }
+    if (out->size() > 32u * 1024u * 1024u) {
+        if (errMsg) *errMsg = "write payload exceeds 32MB limit";
+        return false;
+    }
+    return true;
+}
+
+/* Native file/folder/save dialogs via IFileDialog (Explorer-style, owned by
+ * the requesting window). In test-API runs AGAVE_HOST_TEST_DIALOG selects a
+ * deterministic path (a directory, or "cancel") so contract tests do not need
+ * to drive a modal UI. */
+static bool showHostDialog(HWND owner, const std::string& method, const apphost::Json* opts,
+                           std::string* outPath, bool* canceled, std::string* errMsg)
+{
+    using apphost::Json;
+    *canceled = false;
+    const char* testSpec = g.hostTestApi ? getenv("AGAVE_HOST_TEST_DIALOG") : NULL;
+    if (testSpec && testSpec[0]) {
+        if (strcmp(testSpec, "cancel") == 0) {
+            *canceled = true;
+            return true;
+        }
+        std::string base = testSpec;
+        std::string p;
+        if (method == "openFile")
+            p = joinPath(base, "selected.txt");
+        else if (method == "openFolder")
+            p = joinPath(base, "picked");
+        else
+            p = joinPath(base, "saved.txt");
+        if (method != "saveFile") {
+            DWORD attr = GetFileAttributesW(utf8ToWide(p).c_str());
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                if (errMsg) *errMsg = "test dialog target does not exist: " + p;
+                return false;
+            }
+        }
+        *outPath = p;
+        return true;
+    }
+
+    bool save = (method == "saveFile");
+    bool folder = (method == "openFolder");
+    IFileDialog* dlg = NULL;
+    HRESULT hr = CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog,
+                                  NULL, CLSCTX_INPROC_SERVER, IID_IFileDialog,
+                                  (void**)&dlg);
+    if (FAILED(hr) || !dlg) {
+        if (errMsg) *errMsg = "cannot create system file dialog";
+        return false;
+    }
+
+    bool ok = false;
+    DWORD cookieOptions = 0;
+    if (SUCCEEDED(dlg->GetOptions(&cookieOptions))) {
+        cookieOptions |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if (folder)
+            cookieOptions |= FOS_PICKFOLDERS;
+        else if (save)
+            cookieOptions |= FOS_OVERWRITEPROMPT;
+        else
+            cookieOptions |= FOS_FILEMUSTEXIST;
+        dlg->SetOptions(cookieOptions);
+    }
+
+    std::vector<std::wstring> filterNames;
+    std::vector<std::wstring> filterSpecs;
+    std::vector<COMDLG_FILTERSPEC> filterStructs;
+    if (opts && opts->isObject()) {
+        if (const Json* tv = opts->find("title")) {
+            if (tv->isString() && !tv->string.empty())
+                dlg->SetTitle(utf8ToWide(tv->string).c_str());
+        }
+        if (const Json* fv = opts->find("filters")) {
+            if (fv->isArray() && !folder) {
+                for (size_t i = 0; i < fv->items.size(); ++i) {
+                    const Json& f = fv->items[i];
+                    if (!f.isObject()) continue;
+                    const Json* namev = f.find("name");
+                    const Json* exts = f.find("extensions");
+                    if (!namev || !namev->isString() || !exts || !exts->isArray())
+                        continue;
+                    std::string spec;
+                    for (size_t k = 0; k < exts->items.size(); ++k) {
+                        if (!exts->items[k].isString()) continue;
+                        std::string ext = exts->items[k].string;
+                        while (!ext.empty() && ext[0] == '.')
+                            ext.erase(0, 1);
+                        if (ext.empty()) continue;
+                        if (!spec.empty()) spec += ";";
+                        spec += "*." + ext;
+                    }
+                    if (spec.empty()) spec = "*.*";
+                    filterNames.push_back(utf8ToWide(namev->string));
+                    filterSpecs.push_back(utf8ToWide(spec));
+                }
+            }
+        }
+        std::string defaultPath;
+        if (const Json* dv = opts->find("defaultPath")) {
+            if (dv->isString()) defaultPath = dv->string;
+        }
+        if (!defaultPath.empty()) {
+            std::wstring dw = utf8ToWide(defaultPath);
+            DWORD attr = GetFileAttributesW(dw.c_str());
+            std::wstring folderW;
+            std::wstring nameW;
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                folderW = dw;
+            } else {
+                size_t pos = dw.find_last_of(L"\\/");
+                if (pos != std::wstring::npos && pos > 0) {
+                    folderW = dw.substr(0, pos);
+                    nameW = dw.substr(pos + 1);
+                }
+            }
+            if (!folderW.empty()) {
+                IShellItem* folderItem = NULL;
+                if (SUCCEEDED(SHCreateItemFromParsingName(folderW.c_str(), NULL,
+                                                          IID_IShellItem, (void**)&folderItem)) &&
+                    folderItem) {
+                    dlg->SetFolder(folderItem);
+                    if (!folder && !nameW.empty())
+                        dlg->SetFileName(nameW.c_str());
+                    folderItem->Release();
+                }
+            }
+        }
+    }
+    filterStructs.reserve(filterNames.size());
+    for (size_t i = 0; i < filterNames.size(); ++i) {
+        COMDLG_FILTERSPEC fs;
+        fs.pszName = filterNames[i].c_str();
+        fs.pszSpec = filterSpecs[i].c_str();
+        filterStructs.push_back(fs);
+    }
+    if (!filterStructs.empty())
+        dlg->SetFileTypes((UINT)filterStructs.size(), &filterStructs[0]);
+
+    hr = dlg->Show(owner);
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        *canceled = true;
+        ok = true;
+    } else if (SUCCEEDED(hr)) {
+        IShellItem* item = NULL;
+        hr = dlg->GetResult(&item);
+        if (SUCCEEDED(hr) && item) {
+            PWSTR psz = NULL;
+            hr = item->GetDisplayName(SIGDN_FILESYSPATH, &psz);
+            if (SUCCEEDED(hr) && psz) {
+                *outPath = wideToUtf8(psz);
+                CoTaskMemFree(psz);
+                ok = true;
+            }
+            item->Release();
+        }
+    }
+    if (!ok && errMsg && !*canceled)
+        *errMsg = "system file dialog failed";
+    dlg->Release();
+    return ok;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4630,6 +5275,345 @@ static void handleSecretsRequest(const BrokerInboxItem& src, int id,
                      "service method not available: secrets." + method);
 }
 
+static void handleDialogRequest(const BrokerInboxItem& src, int id,
+                                const std::string& method, const apphost::Json* arg0)
+{
+    using apphost::Json;
+    if (method != "openFile" && method != "openFolder" && method != "saveFile") {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "service method not available: dialog." + method);
+        return;
+    }
+    if (arg0 && !arg0->isNull() && !arg0->isObject()) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "dialog options must be an object");
+        return;
+    }
+    if (g.dialogActive) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BUSY",
+                         "another system dialog is already open");
+        return;
+    }
+
+    HWND owner = NULL;
+    if (src.appRealm) {
+        for (size_t i = 0; i < g.windows.size(); ++i) {
+            AppWindow* w = g.windows[i];
+            if (w && w->hwnd && (w->shown || !owner)) {
+                owner = w->hwnd;
+                if (w->shown) break;
+            }
+        }
+    } else {
+        AppWindow* w = findWindow(src.windowId);
+        if (w) owner = w->hwnd;
+    }
+
+    std::string path, err;
+    bool canceled = false;
+    g.dialogActive = true;
+    bool ok = showHostDialog(owner, method, arg0, &path, &canceled, &err);
+    g.dialogActive = false;
+    if (!ok) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                         err.empty() ? "system dialog failed" : err);
+        return;
+    }
+    if (canceled) {
+        Json r = Json::makeObject();
+        r.set("canceled", Json::makeBool(true));
+        respondBrokerOk(src.appRealm, src.windowId, id, r);
+        return;
+    }
+
+    std::string canon;
+    if (!fsCanonicalLoose(path, &canon)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                         "cannot resolve selected path");
+        return;
+    }
+    bool isDir = (method == "openFolder");
+    if (isDir) {
+        DWORD attr = GetFileAttributesW(utf8ToWide(path).c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "selected folder is not accessible");
+            return;
+        }
+    }
+    std::string parent, leaf;
+    std::string name = fsSplitParentLeaf(path, &parent, &leaf) ? leaf : path;
+    FsHandle* h = fsAddHandle(src.appRealm, src.windowId, isDir ? "directory" : "file",
+                              path, canon, name);
+    Json r = Json::makeObject();
+    r.set("canceled", Json::makeBool(false));
+    r.set("handle", fsHandleDescriptor(*h));
+    respondBrokerOk(src.appRealm, src.windowId, id, r);
+}
+
+static void handleFsRequest(const BrokerInboxItem& src, int id, const std::string& method,
+                            const apphost::Json* arg0, const apphost::Json* arg1,
+                            const apphost::Json* arg2)
+{
+    using apphost::Json;
+
+    if (method == "root") {
+        if (!arg0 || !arg0->isString()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs.root expects a directory name");
+            return;
+        }
+        static const char* allowedNames[] = { "data", "cache", "logs", "temp", "resources" };
+        bool valid = false;
+        for (size_t i = 0; i < sizeof(allowedNames) / sizeof(allowedNames[0]); ++i) {
+            if (arg0->string == allowedNames[i]) valid = true;
+        }
+        if (!valid) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "fs.root only exposes declared host.paths directories");
+            return;
+        }
+        if (!g.pathsReady) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "host.paths is not ready");
+            return;
+        }
+        std::string display = appPathFor(arg0->string);
+        std::string canon;
+        if (!fsCanonicalExisting(display, &canon)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "cannot resolve root directory");
+            return;
+        }
+        FsHandle* h = fsAddHandle(src.appRealm, src.windowId, "directory", display, canon,
+                                  arg0->string);
+        respondBrokerOk(src.appRealm, src.windowId, id, fsHandleDescriptor(*h));
+        return;
+    }
+
+    if (!arg0 || !arg0->isNumber()) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "fs." + method + " expects a handle id");
+        return;
+    }
+    int handleId = (int)arg0->number;
+    FsHandle* h = findFsHandle(handleId);
+    if (!h) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_HANDLE_CLOSED",
+                         "handle is closed or unknown");
+        return;
+    }
+    if (h->closed) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_HANDLE_CLOSED",
+                         "handle is closed or window was destroyed");
+        return;
+    }
+    if (h->appRealm != src.appRealm ||
+        (!src.appRealm && h->windowId != src.windowId)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "handle is not owned by this realm/window");
+        return;
+    }
+
+    if (method == "close") {
+        h->closed = true;
+        h->watching = false;
+        h->watchPrimed = false;
+        h->watchSnapshot.clear();
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+    if (method == "watch") {
+        if (h->kind != "directory") {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs.watch is only valid on directory handles");
+            return;
+        }
+        h->watching = true;
+        h->watchPrimed = true;
+        h->lastWatchTick = GetTickCount();
+        h->watchSnapshot = fsDirSnapshot(h->rootCanon);
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+    if (method == "unwatch") {
+        h->watching = false;
+        h->watchPrimed = false;
+        h->watchSnapshot.clear();
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
+    if (method == "stat" || method == "list") {
+        if (method == "list" && h->kind != "directory") {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs.list is only valid on directory handles");
+            return;
+        }
+        std::string display, canon, relNorm, rerr;
+        FsResolveStatus rs = fsResolveTarget(*h, arg1, false, &display, &canon,
+                                             &relNorm, &rerr);
+        if (rs != FS_RESOLVE_OK) {
+            const char* code = (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
+                             : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
+            respondBrokerErr(src.appRealm, src.windowId, id, code, rerr);
+            return;
+        }
+        DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "path not found");
+            return;
+        }
+        if (method == "list") {
+            if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 "fs.list target is not a directory");
+                return;
+            }
+            Json arr;
+            if (!fsListDirJson(display, relNorm, &arr, &rerr)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", rerr);
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, arr);
+            return;
+        }
+        Json st;
+        if (!fsStatJson(display, &st, &rerr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", rerr);
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, st);
+        return;
+    }
+
+    if (method == "readText" || method == "readBytes") {
+        std::string display, canon, relNorm, msg;
+        FsResolveStatus rs = fsResolveTarget(*h, arg1, false, &display, &canon,
+                                             &relNorm, &msg);
+        if (rs != FS_RESOLVE_OK) {
+            const char* code = (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
+                             : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
+            respondBrokerErr(src.appRealm, src.windowId, id, code, msg);
+            return;
+        }
+        DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "file not found");
+            return;
+        }
+        if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "target is a directory");
+            return;
+        }
+        HANDLE f = CreateFileW(utf8ToWide(display).c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f == INVALID_HANDLE_VALUE) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "cannot open file for reading");
+            return;
+        }
+        if (!fsOpenHandleStaysInRoot(f, *h, &msg)) {
+            CloseHandle(f);
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY", msg);
+            return;
+        }
+        LARGE_INTEGER size;
+        if (!GetFileSizeEx(f, &size) || size.QuadPart < 0) {
+            CloseHandle(f);
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "cannot size file");
+            return;
+        }
+        if (size.QuadPart > 32LL * 1024 * 1024) {
+            CloseHandle(f);
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "file exceeds 32MB read limit");
+            return;
+        }
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        SetFilePointerEx(f, zero, NULL, FILE_BEGIN);
+        PendingFsOp op;
+        op.appRealm = src.appRealm;
+        op.windowId = src.windowId;
+        op.id = id;
+        op.op = method;
+        op.handleId = handleId;
+        op.file = f;
+        op.data.reserve((size_t)size.QuadPart);
+        g.pendingFsOps.push_back(op);
+        return;
+    }
+
+    if (method == "write" || method == "append") {
+        std::string display, canon, relNorm, msg;
+        FsResolveStatus rs = fsResolveTarget(*h, arg1, true, &display, &canon,
+                                             &relNorm, &msg);
+        if (rs != FS_RESOLVE_OK) {
+            const char* code = (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
+                             : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
+            respondBrokerErr(src.appRealm, src.windowId, id, code, msg);
+            return;
+        }
+        std::string payload;
+        if (!fsDecodeWriteData(arg2, &payload, &msg)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG", msg);
+            return;
+        }
+        DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "target is a directory");
+            return;
+        }
+        HANDLE f = CreateFileW(utf8ToWide(display).c_str(), GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f == INVALID_HANDLE_VALUE) {
+            DWORD e = GetLastError();
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             e == ERROR_ACCESS_DENIED ? "access denied writing file"
+                                                      : "cannot open file for writing");
+            return;
+        }
+        if (!fsOpenHandleStaysInRoot(f, *h, &msg)) {
+            CloseHandle(f);
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY", msg);
+            return;
+        }
+        LARGE_INTEGER orig;
+        if (!GetFileSizeEx(f, &orig) || orig.QuadPart < 0) {
+            CloseHandle(f);
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "cannot size file");
+            return;
+        }
+        LARGE_INTEGER pos;
+        pos.QuadPart = (method == "append") ? orig.QuadPart : 0;
+        if (!SetFilePointerEx(f, pos, NULL, FILE_BEGIN)) {
+            CloseHandle(f);
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "cannot seek file");
+            return;
+        }
+        PendingFsOp op;
+        op.appRealm = src.appRealm;
+        op.windowId = src.windowId;
+        op.id = id;
+        op.op = method;
+        op.handleId = handleId;
+        op.file = f;
+        op.data = payload;
+        op.originalSize = orig.QuadPart;
+        op.truncateOnCancel = true;
+        g.pendingFsOps.push_back(op);
+        return;
+    }
+
+    respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                     "service method not available: fs." + method);
+}
+
 static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json& env)
 {
     using apphost::Json;
@@ -4651,9 +5635,11 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
     const Json* argsv = env.find("args");
     const Json* arg0 = NULL;
     const Json* arg1 = NULL;
+    const Json* arg2 = NULL;
     if (argsv && argsv->isArray()) {
         if (argsv->items.size() > 0) arg0 = &argsv->items[0];
         if (argsv->items.size() > 1) arg1 = &argsv->items[1];
+        if (argsv->items.size() > 2) arg2 = &argsv->items[2];
     }
 
     /* __test is gated by an environment flag (automated tests only). */
@@ -4696,6 +5682,21 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
         bool allowed = src.appRealm
             ? g.manifest.capabilities.allows(module, method)
             : windowCapabilityAllows(findWindow(src.windowId), module, method);
+        if (!allowed && module == "fs" && (method == "close" || method == "unwatch")) {
+            auto capAllows = [&](const std::string& m) {
+                return src.appRealm
+                    ? g.manifest.capabilities.allows("fs", m)
+                    : windowCapabilityAllows(findWindow(src.windowId), "fs", m);
+            };
+            if (method == "unwatch") {
+                allowed = capAllows("watch");
+            } else {
+                allowed = capAllows("readText") || capAllows("readBytes") ||
+                          capAllows("write") || capAllows("append") ||
+                          capAllows("list") || capAllows("stat") ||
+                          capAllows("watch") || capAllows("root");
+            }
+        }
         if (!allowed) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
                              "capability not declared: " + module + "." + method);
@@ -4933,6 +5934,16 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
         return;
     }
 
+    if (module == "dialog") {
+        handleDialogRequest(src, id, method, arg0);
+        return;
+    }
+
+    if (module == "fs") {
+        handleFsRequest(src, id, method, arg0, arg1, arg2);
+        return;
+    }
+
     if (module == "shell" && method == "openExternal") {
         if (!arg0 || !arg0->isString()) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
@@ -4956,6 +5967,121 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
 
     respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
                      "service method not available: " + module + "." + method);
+}
+
+static void fsTruncateTo(HANDLE f, LONGLONG size)
+{
+    if (f == INVALID_HANDLE_VALUE || size < 0)
+        return;
+    LARGE_INTEGER off;
+    off.QuadPart = size;
+    SetFilePointerEx(f, off, NULL, FILE_BEGIN);
+    SetEndOfFile(f);
+}
+
+static void pumpFsOps(void)
+{
+    using apphost::Json;
+
+    for (size_t i = 0; i < g.pendingFsOps.size();) {
+        PendingFsOp& op = g.pendingFsOps[i];
+        bool eraseOp = false;
+        bool failed = false;
+        std::string err;
+
+        if (op.op == "readText" || op.op == "readBytes") {
+            char buf[65536];
+            DWORD got = 0;
+            if (!ReadFile(op.file, buf, sizeof(buf), &got, NULL)) {
+                failed = true;
+                err = "file read failed";
+            } else if (got == 0) {
+                Json result;
+                if (op.op == "readText") {
+                    result = Json::makeString(op.data);
+                } else {
+                    std::vector<unsigned char> bytes(op.data.begin(), op.data.end());
+                    result = Json::makeString(bytesToBase64(bytes));
+                }
+                respondBrokerOk(op.appRealm, op.windowId, op.id, result);
+                eraseOp = true;
+            } else {
+                op.data.append(buf, got);
+                if (op.data.size() > 32u * 1024u * 1024u) {
+                    failed = true;
+                    err = "file exceeds 32MB read limit";
+                }
+            }
+        } else {
+            size_t remain = op.data.size() - op.offset;
+            if (remain == 0) {
+                if (op.op == "write") {
+                    LARGE_INTEGER zero;
+                    zero.QuadPart = 0;
+                    SetFilePointerEx(op.file, zero, NULL, FILE_BEGIN);
+                    SetEndOfFile(op.file);
+                }
+                respondBrokerOk(op.appRealm, op.windowId, op.id, Json::makeBool(true));
+                eraseOp = true;
+            } else {
+                size_t chunk = remain > 65536 ? 65536 : remain;
+                DWORD wrote = 0;
+                if (!WriteFile(op.file, op.data.data() + op.offset, (DWORD)chunk,
+                               &wrote, NULL) || wrote == 0) {
+                    failed = true;
+                    err = "file write failed";
+                } else {
+                    op.offset += wrote;
+                    if (op.offset >= op.data.size()) {
+                        if (op.op == "write")
+                            SetEndOfFile(op.file);
+                        respondBrokerOk(op.appRealm, op.windowId, op.id,
+                                        Json::makeBool(true));
+                        eraseOp = true;
+                    }
+                }
+            }
+        }
+
+        if (failed) {
+            if (op.truncateOnCancel)
+                fsTruncateTo(op.file, op.originalSize);
+            respondBrokerErr(op.appRealm, op.windowId, op.id, "E_IO",
+                             err.empty() ? "file operation failed" : err);
+            eraseOp = true;
+        }
+        if (eraseOp) {
+            if (op.file != INVALID_HANDLE_VALUE) {
+                CloseHandle(op.file);
+                op.file = INVALID_HANDLE_VALUE;
+            }
+            g.pendingFsOps.erase(g.pendingFsOps.begin() + (long)i);
+        } else {
+            ++i;
+        }
+    }
+}
+
+static void pollFsWatchers(DWORD now)
+{
+    using apphost::Json;
+    for (size_t i = 0; i < g.fsHandles.size(); ++i) {
+        FsHandle& h = g.fsHandles[i];
+        if (!h.watching || h.closed || !h.watchPrimed)
+            continue;
+        if ((LONG)(now - h.lastWatchTick) < 300)
+            continue;
+        h.lastWatchTick = now;
+        std::string snap = fsDirSnapshot(h.rootCanon);
+        if (snap == h.watchSnapshot)
+            continue;
+        h.watchSnapshot = snap;
+        Json payload = Json::makeObject();
+        payload.set("handleId", Json::makeNumber(h.id));
+        payload.set("path", Json::makeString(""));
+        deliverHostBroker(h.appRealm, h.windowId,
+                          brokerEventJson("fs.change", payload.dump()));
+    }
 }
 
 static void pumpHostBroker(void)
@@ -5013,6 +6139,22 @@ static void pumpHostBroker(void)
                     break;
                 }
             }
+            if (!found) {
+                for (size_t i = 0; i < g.pendingFsOps.size(); ++i) {
+                    PendingFsOp& op = g.pendingFsOps[i];
+                    if (op.appRealm == src.appRealm && op.windowId == src.windowId &&
+                        op.id == id) {
+                        if (op.truncateOnCancel)
+                            fsTruncateTo(op.file, op.originalSize);
+                        if (op.file != INVALID_HANDLE_VALUE)
+                            CloseHandle(op.file);
+                        op.file = INVALID_HANDLE_VALUE;
+                        g.pendingFsOps.erase(g.pendingFsOps.begin() + (long)i);
+                        found = true;
+                        break;
+                    }
+                }
+            }
             if (found) {
                 respondBrokerErr(src.appRealm, src.windowId, id, "E_CANCELLED",
                                  "request cancelled");
@@ -5051,6 +6193,9 @@ static void pumpHostBroker(void)
                 DestroyWindow(w->hwnd);
         }
     }
+
+    pumpFsOps();
+    pollFsWatchers(now);
 }
 
 static void pumpApp(void)
