@@ -542,7 +542,8 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 > **进展（2026-12-28）**：M8 的 file-manager 新 API 入口已落地并通过测试（全量 113 项，0 失败）：
 > - `examples/app_host/file-manager/app.manifest.json` + `native/index.html` + `native/native-host.js`：无 main、无 preload、无 Electron 依赖；View 启动通过 `host.dialog.openFolder` 取得目录句柄，所有读写/变更走 `host.fs` 句柄（`list/stat/readText/write/mkdir/remove/rename/move/copy`），窗口按钮走 `host.window.current`（`getState/minimize/maximize/restore/close`），私有数据目录通过 `host.paths.data` + `host.fs.root('data')` 只用于上次选择展示与诊断日志；复用既有 WBKit 页面与 `HostFileModel`/`host-selftest` 15 项自检。
 > - 旧 `package.json` + `main.js` + `preload.js` Electron 入口保持原样；`tools/run_file_manager_example_test.ps1` 改为在临时副本上移除 `app.manifest.json` 后启动旧入口，旧回归继续通过。
-> - 新增 `Invoke-FileManagerNativeTest`（`--selftest` 启动真实 `agave_app.exe`，验证 15/15 自检、磁盘最终状态、宿主日志显示 view-only 无 main、`host.paths` 数据目录写入）。下一步：LanPreview 阶段 1 新 API 验收样例（在 `hikLanPreview` 新目录/分支，不改当前 `pc` v0.4.2）。
+> - 新增 `Invoke-FileManagerNativeTest`（`--selftest` 启动真实 `agave_app.exe`，验证 15/15 自检、磁盘最终状态、宿主日志显示 view-only 无 main、`host.paths` 数据目录写入）。
+> - LanPreview 阶段 1 新 API 验收样例已落地（`hikLanPreview/next`，commit `603d3a1`，不改 `pc/` v0.4.2）：`app.manifest.json` + `main.js`（`host.native.load('native/lanpreview.node')`、`host.services.provide('lp',...)`、`host.tasks.run('sadp-discover',...)`、`host.paths`/`host.log`）+ 无 preload 的 View（`native-bridge.js` 用 `host.window.current` / `host.secrets` / `host.services.lp` 适配既有界面）；`next/tools/run_selftest.ps1` 全部通过：vendor pin、源码一致性、agave_shell 虚拟探针、真实 `agave_app.exe --virtual-selftest`（34 项：实时预览主/子码流与分辨率、回放起播/暂停/定位/自动续播/重播）、`--hostselftest`（21 项：设备发现、登录记忆、录像查询、streamInfo 主/子分辨率、pbUrl、host.window、host.secrets 加密落盘无明文、host.log 诊断）。阶段 2 保持 `pc/` 稳定，待真机完整验收后切换默认入口并走发布流程。
 
 * 兼容层收敛：把旧 Electron 映射表登记进 `docs/arch-app-host-api.md`；能由原生服务实现的兼容 API（window/dialog/safeStorage 原语 /clipboard/getPath）逐步改为调用同一 broker，但旧应用外部可见行为与 `require('electron')` 形状不变；Argus 回归仍通过。
 
