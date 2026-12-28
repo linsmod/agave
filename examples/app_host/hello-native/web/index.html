@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hello Native</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: #f3f3f3;
+      color: #1f2328;
+      display: flex;
+      flex-direction: column;
+    }
+    .titlebar {
+      height: 40px;
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 0 0 14px;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e4e8;
+      -webkit-app-region: drag;
+      user-select: none;
+    }
+    .titlebar .brand { font-size: 13px; font-weight: 600; flex: 1; }
+    .titlebar button {
+      -webkit-app-region: no-drag;
+      width: 46px;
+      height: 40px;
+      border: 0;
+      background: transparent;
+      color: #3b424a;
+      font-size: 15px;
+      cursor: pointer;
+    }
+    .titlebar button:hover { background: #eef0f3; }
+    .titlebar button.close:hover { background: #d93025; color: #fff; }
+    main {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 28px;
+    }
+    .card {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 26px 28px;
+      background: #ffffff;
+      border: 1px solid #e2e4e8;
+      border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .lead { margin: 0 0 22px; color: #667085; font-size: 14px; }
+    dl { margin: 0; display: grid; grid-template-columns: 96px 1fr; gap: 10px 14px; font-size: 13px; }
+    dt { color: #667085; }
+    dd { margin: 0; word-break: break-all; font-family: Consolas, "Courier New", monospace; }
+    .actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .actions button {
+      padding: 8px 14px;
+      border: 1px solid #cfd5dd;
+      border-radius: 6px;
+      background: #fff;
+      color: #1f2328;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .actions button:hover { background: #f5f7fa; }
+    .hint { margin-top: 18px; color: #667085; font-size: 12px; line-height: 1.6; }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      padding: 8px 14px;
+      border-radius: 6px;
+      background: #1f2328;
+      color: #fff;
+      font-size: 13px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .18s ease;
+    }
+    .toast.show { opacity: 1; }
+    .warning {
+      display: none;
+      margin-bottom: 16px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: #fff4e5;
+      color: #8a4b00;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <header class="titlebar">
+    <span class="brand">Hello Native</span>
+    <button id="btn-min" title="最小化">─</button>
+    <button id="btn-max" title="最大化/还原">□</button>
+    <button id="btn-close" class="close" title="关闭">✕</button>
+  </header>
+
+  <main>
+    <section class="card">
+      <h1>Hello, app_host</h1>
+      <p class="lead">这是一个不依赖 Electron、preload、main.js 的最小原生应用。</p>
+      <div id="no-host" class="warning">未检测到全局 host：请使用 agave_app.exe 启动本目录，而不是直接用浏览器打开文件。</div>
+      <dl>
+        <dt>应用</dt><dd id="app-name">-</dd>
+        <dt>版本</dt><dd id="app-version">-</dd>
+        <dt>启动参数</dt><dd id="app-args">-</dd>
+        <dt>数据目录</dt><dd id="data-dir">-</dd>
+        <dt>日志目录</dt><dd id="logs-dir">-</dd>
+      </dl>
+      <div class="actions">
+        <button id="btn-copy">复制数据目录</button>
+        <button id="btn-refresh">刷新状态</button>
+      </div>
+      <p class="hint">
+        页面只调用全局 <code>host</code>；窗口是宿主统一管理的无边框窗口。
+        下一步可阅读 <code>docs/dev-app-host-new-app.md</code>，
+        或参考带 App Realm / host.services 的 <code>file-manager</code> 示例。
+      </p>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (function () {
+      var toastTimer = 0;
+      function toast(text) {
+        var el = document.getElementById('toast');
+        el.textContent = text;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { el.classList.remove('show'); }, 1600);
+      }
+      function text(id, value) {
+        document.getElementById(id).textContent = value == null ? '-' : String(value);
+      }
+
+      if (typeof host === 'undefined') {
+        document.getElementById('no-host').style.display = 'block';
+        return;
+      }
+
+      var win = host.window && host.window.current;
+      var dataDir = '';
+      var logsDir = '';
+
+      async function refresh() {
+        var info = await host.app.info();
+        text('app-name', info.name + ' (' + info.id + ')');
+        text('app-version', info.version + ' / api v' + info.apiVersion);
+        text('app-args', host.app.args.length ? host.app.args.join(' ') : '(none)');
+        var st = win ? await win.getState() : null;
+        document.getElementById('btn-max').textContent = (st && st.maximized) ? '❐' : '□';
+      }
+
+      async function init() {
+        try {
+          await refresh();
+          dataDir = await host.paths.data();
+          logsDir = await host.paths.logs();
+          text('data-dir', dataDir);
+          text('logs-dir', logsDir);
+        } catch (err) {
+          toast((err && err.code ? err.code + ': ' : '') + (err && err.message ? err.message : String(err)));
+        }
+      }
+
+      document.getElementById('btn-min').onclick = function () {
+        if (win) win.minimize().catch(function () {});
+      };
+      document.getElementById('btn-max').onclick = async function () {
+        if (!win) return;
+        try {
+          var st = await win.getState();
+          if (st.maximized) await win.restore(); else await win.maximize();
+          await refresh();
+        } catch (err) {
+          toast(String(err && err.message ? err.message : err));
+        }
+      };
+      document.getElementById('btn-close').onclick = function () {
+        if (win) win.close().catch(function () {});
+      };
+      document.getElementById('btn-copy').onclick = async function () {
+        if (!dataDir) return;
+        try {
+          await host.clipboard.writeText(dataDir);
+          toast('已复制数据目录');
+        } catch (err) {
+          toast(String(err && err.message ? err.message : err));
+        }
+      };
+      document.getElementById('btn-refresh').onclick = function () {
+        init().then(function () { toast('已刷新'); });
+      };
+
+      init();
+    })();
+  </script>
+</body>
+</html>

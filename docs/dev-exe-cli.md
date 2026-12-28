@@ -117,7 +117,7 @@
 `AGB_RENDER_TAG=<token>`、`AGB_PROBE_CRASH_PAGE=<path>`、`AGB_PROBE_CRASH_EVAL=1`、`AGB_PROBE_RESPAWN=1`、
 `AGB_IPC_STATS=1`、`AGB_IPC_STALE_EPOCH=1`、`AGB_DIAG_DIR`、`AGB_CLIPBOARD_FILE`。
 
-## 2. agave_app.exe —— Electron 风格应用宿主
+## 2. agave_app.exe —— 应用宿主（原生 app_host API / 旧 Electron 兼容）
 
 ```text
 agave_app.exe [appDir]
@@ -125,12 +125,14 @@ agave_app.exe [appDir]
 
 | 参数 / 行为 | 说明 |
 |---|---|
-| `[appDir]` | 应用目录（含 `package.json`，读 `main`、`version`）。以 `-` 开头的参数被忽略；第一个非 `-` 参数生效 |
-| 无参数 | 先在 exe 旁找 `resources\app`、`resource\app`、`app`（要求有 `package.json`），再在 cwd 下按同样顺序找；都没有则弹窗报错退出 1 |
-| 运行资源 | 从 `<exeDir>\agave\`（organized dist，存在即权威）或 exe 旁取；必须存在 `prelude.js`、`polyfills.js`、`app_runtime\{bootstrap,electron,view_bridge}.js`，缺失弹窗报错退出 1 |
-| 日志 | `%TEMP%\agave_app.log`（打不开则 exe 旁 `agave_app.log`） |
+| `[appDir]` | 应用目录。优先读 `app.manifest.json`（原生 `host.*` API，见 [dev-app-host-new-app.md](dev-app-host-new-app.md)）；没有 manifest 时按 `package.json` 走旧 Electron 兼容路径。以 `-` 开头的参数被忽略；第一个非 `-` 参数生效 |
+| 无参数 | 先在 exe 旁找 `resources\app`、`resource\app`、`app`（含 `app.manifest.json` 或 `package.json`），再在 cwd 下按同样顺序找；都没有则报错退出 1 |
+| 运行资源 | 从 `<exeDir>\agave\`（organized dist，存在即权威）或 exe 旁取；必须存在 `prelude.js`、`polyfills.js`、`app_runtime\` 运行时脚本，缺失报错退出 1 |
+| 新式日志 / 数据 | 默认根 `%LOCALAPPDATA%\AgaveApps\<appId>\`（`data/cache/logs/temp/resources`），宿主日志 `<logs>\host.log`；`AGAVE_HOST_PATHS_ROOT` 可覆盖根（开发/测试） |
+| 旧式日志 | `%TEMP%\agave_app.log`（打不开则 exe 旁 `agave_app.log`） |
+| 测试环境变量 | `AGAVE_HOST_TEST_API=1` 注入 `host.__test`；`AGAVE_APP_NO_DIALOG=1` 禁止错误弹窗；`AGAVE_HOST_TEST_REPORT` 指定夹具报告路径 |
 
-没有其它命令行开关。
+除第一个非 `-` 参数外，其余参数保存在 `host.app.args`（新式）或旧 `process.argv`；应用不要依赖 exe 内置开关。
 
 ## 3. agave_view_host.exe —— 无窗口内存渲染宿主
 

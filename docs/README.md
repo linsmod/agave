@@ -41,6 +41,7 @@
 | [design-css-background-layers.md](design-css-background-layers.md) | **CSS 多背景层 + 逐层渐变**（设计记录）：渐变从 `RenderStyle` 单值迁到 `BackgroundLayer`、`background` 简写 `<box>` 语义、圆角渐变填充、box-shadow spread、textarea 占位符；只做百度输入框可用的标准子集 | 改背景绘制 / 渐变 / box-shadow / 控件占位符 |
 | [design-hidpi.md](design-hidpi.md) | **显示 DPI：页面按 devicePixelRatio 渲染**（设计记录）：`pageZoomFactor = pageZoom × deviceScale`、布局 px = 设备 px、为什么不加绘制变换、各层改动、`--device-scale`、已知边界 | 改 DPI/缩放/`devicePixelRatio`/`@media` 断点/`--shot-rect` 换算 |
 | [dev-onboarding.md](dev-onboarding.md) | 代码在哪、**我要改 X 去哪**、症状→先查哪 | 第一次改代码，或换子系统 |
+| [dev-app-host-new-app.md](dev-app-host-new-app.md) | **从零新建 app_host 应用**：hello-native 模板、manifest/能力、View-only 与 App Realm 形态、窗口/路径约定、调试与发布清单 | 新建桌面应用 / 写最小 host 页面 / 自查配置 |
 | [dev-build-and-run.md](dev-build-and-run.md) | 工具链、构建路径、改什么重编什么、产物拓扑、环境坑 | 编不动 / 跑不起来 |
 | [dev-exe-cli.md](dev-exe-cli.md) | **各 exe 命令行参考**：`agave_shell` / `agave_app` / `agave_view_host` / `agave_render_host` / `agave_multiview_probe` / `agave` 启动器 / 辅助探针的参数、退出码、环境变量速查 | 想查某个 exe 支持哪些参数 |
 | [dev-debugging.md](dev-debugging.md) | 无头探针、日志、环境变量全表、cdb、噪音对照、A/B、Chrome 对拍 | 页面不对、崩了、卡住、想查 Chrome 怎么算 |
@@ -62,6 +63,7 @@
 ## 常见路径
 
 - **新人**：`AGENTS.md` → [arch-overview.md](arch-overview.md) → [dev-onboarding.md](dev-onboarding.md) → [arch-status.md](arch-status.md)。
+- **新建 app_host 应用**：[dev-app-host-new-app.md](dev-app-host-new-app.md) → `examples/app_host/hello-native/` → [arch-app-host-api.md](arch-app-host-api.md)。
 - **改代码**：[dev-onboarding.md](dev-onboarding.md) §3 → [arch-rendering.md](arch-rendering.md)（布局/绘制）→ [ref-code-index.md](ref-code-index.md) → [dev-build-and-run.md](dev-build-and-run.md)。
 - **查 bug**：[dev-debugging.md](dev-debugging.md) → [arch-capability-gaps.md](arch-capability-gaps.md) → [hist-lessons.md](hist-lessons.md)（布局问题先看 [arch-rendering.md](arch-rendering.md) §7）。
 - **查内存**：[arch-memory-baseline.md](arch-memory-baseline.md) → [dev-debugging.md](dev-debugging.md) §3（诊断开关与坑）→ `tools/measure_app_memory.ps1`（场景测量脚本）。

@@ -284,4 +284,5 @@ running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) �
 
 - 引擎门控与契约测试：`tools/run_app_host_api_tests.ps1`（含 M0.5 夹具；M6a 退出夹具）
 - 旧兼容回归：legacy 夹具、`tools/run_file_manager_example_test.ps1`、Argus 启动链（可用时）
+- 从零新建应用与最小模板：[dev-app-host-new-app.md](dev-app-host-new-app.md) / `examples/app_host/hello-native/`
 - 设计依据与阶段划分：[plan-app-host-api.md](plan-app-host-api.md)
