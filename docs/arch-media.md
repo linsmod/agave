@@ -185,6 +185,21 @@ paused:       true --play()--> false --pause()--> true
   `tools/run_media_live_tests.ps1` 覆盖元数据、实时出帧、暂停、seek 忽略、断链 error、重连恢复，
   以及 `streamMode="finite"` 的节流时钟/暂停恢复/自然 `ended`（23 项）。
 
+### 4.1.2 ffmpeg / ffprobe 查找顺序（随包优先）
+
+`MediaDecoder.cpp` 的 `findTool(envName, exeName, out)` 按以下顺序选工具，命中的二进制只依赖 exe 所在目录，
+安装后的应用不依赖全局 ffmpeg / PATH：
+
+1. 环境变量覆盖：`AGB_FFMPEG` / `AGB_FFPROBE`（测试或用户强制指定）；
+2. **exe 同目录随包工具**（Windows，`GetModuleFileNameW` 取目录）：
+   `<exeDir>\ffmpeg\bin\` → `<exeDir>\ffmpeg\` → `<exeDir>\agave\ffmpeg\bin\` → `<exeDir>\agave\ffmpeg\`；
+3. 本机固定安装目录：`C:\ProgramData\chocolatey\bin\`、`C:\Program Files\ffmpeg\bin\`、`C:\ffmpeg\bin\`；
+4. `PATH` 中的裸名（仍要求文件真实存在，才判定可用）。
+
+`AGB_MEDIA_DEBUG=1` 时 `ffprobeAvailable()` / `ffmpegAvailable()` 打印
+`[media] ffprobe found path=...` / `[media] ffmpeg found path=...`，可直接确认最终选中的路径。
+发布约定：应用安装目录放 `ffmpeg\bin\{ffmpeg.exe,ffprobe.exe}` 即可自带解码工具。
+
 ## 5. `canPlayType()`
 
 按扩展名/`Content-Type` 给答案，与 Chrome 对 `<video src="x.mp4">` 的观感一致：

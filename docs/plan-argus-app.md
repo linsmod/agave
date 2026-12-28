@@ -27,9 +27,12 @@ agave_app.exe [appDir]
 ├─ AppWindow：无边框窗口 + 单 AgaveWebView（WM_NCCALCSIZE / WM_NCHITTEST 拖动区命中）
 ├─ AppHost / Broker（C++，进程内）
 │    ├─ services & channels（线程安全队列；sample 用 latest(1) 合并）
-│    ├─ PlatformServices：fileIcon / clipboard / reveal / openExternal / version
+│    ├─ PlatformServices：fileIcon / clipboard / reveal / openExternal / version / safeStorage（DPAPI，当前用户作用域）
 │    ├─ preload 注入、window.open 拒绝策略、资源根（file://）
 ├─ App Realm：无 DOM 的 Ant engine，跑 main.js（require('agave') + require('./native/argus.node')）
+├─ safeStorage 平台服务（main.cpp + runtime/electron.js）：isEncryptionAvailable / encryptString -> base64 /
+│  decryptString；底层 CryptProtectData/CryptUnprotectData（当前 Windows 用户作用域 + 固定 entropy）；
+│  key/内容/落盘归应用，agave 不写应用凭据文件
 └─ View Realm：libagave / AgaveWebView（AntRuntime + preload shim + WebCore 渲染）
 ```
 

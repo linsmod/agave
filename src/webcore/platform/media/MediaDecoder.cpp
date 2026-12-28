@@ -44,6 +44,30 @@ static bool fileIsExecutable(const std::string& path)
     DWORD attrs = GetFileAttributesA(path.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
+
+static std::string executableDirUtf8()
+{
+    wchar_t path[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH * 4);
+
+    if (n == 0 || n >= MAX_PATH * 4)
+        return std::string();
+
+    std::wstring w(path, n);
+    size_t slash = w.find_last_of(L"\\/");
+
+    if (slash != std::wstring::npos)
+        w.resize(slash);
+
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), NULL, 0, NULL, NULL);
+
+    if (bytes <= 0)
+        return std::string();
+
+    std::string out((size_t)bytes, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &out[0], bytes, NULL, NULL);
+    return out;
+}
 #else
 static bool fileIsExecutable(const std::string& path)
 {
@@ -66,6 +90,32 @@ static bool findTool(const char* envName, const char* exeName, std::string& out)
             return true;
         }
     }
+
+    #if PLATFORM(WIN32)
+    /* App-bundled tools win over machine-wide installs: an app distribution
+     * ships ffmpeg\bin\{ffmpeg,ffprobe}.exe next to its executable so it runs
+     * without any global ffmpeg / PATH dependency. */
+    {
+        static const char* const bundled[] = {
+            "\\ffmpeg\\bin\\",
+            "\\ffmpeg\\",
+            "\\agave\\ffmpeg\\bin\\",
+            "\\agave\\ffmpeg\\"
+        };
+        std::string exeDir = executableDirUtf8();
+
+        if (!exeDir.empty()) {
+            for (size_t i = 0; i < sizeof(bundled) / sizeof(bundled[0]); ++i) {
+                std::string path = exeDir + bundled[i] + exeName;
+
+                if (fileIsExecutable(path)) {
+                    out = path;
+                    return true;
+                }
+            }
+        }
+    }
+#endif
 
     /* Install locations this machine actually has (chocolatey ships ffmpeg
      * there); keep the list short - PATH lookup is the general answer. */
@@ -136,7 +186,12 @@ bool ffprobeAvailable()
 bool ffmpegAvailable()
 {
     std::string path;
-    return findTool("AGB_FFMPEG", "ffmpeg.exe", path);
+    bool found = findTool("AGB_FFMPEG", "ffmpeg.exe", path);
+
+    if (getenv("AGB_MEDIA_DEBUG"))
+        fprintf(stderr, "[media] ffmpeg %s path=%s\n", found ? "found" : "missing",
+                found ? path.c_str() : "-");
+    return found;
 }
 
 bool ffprobeExecutable(std::string& out)

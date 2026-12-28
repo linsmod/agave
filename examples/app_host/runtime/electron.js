@@ -495,6 +495,31 @@ var shell = {
   }
 };
 
+/* ---------- safeStorage (DPAPI, current Windows user) ---------- */
+
+var safeStorage = {
+  isEncryptionAvailable: function () {
+    var r = {};
+    try {
+      r = hostCall('safeStorage.isAvailable', {});
+    } catch (err) {}
+    return !!(r && r.available);
+  },
+  encryptString: function (plainText) {
+    var r = hostCall('safeStorage.encrypt', { text: String(plainText == null ? '' : plainText) });
+    if (!r || !r.ok)
+      throw new Error((r && r.error) || 'safeStorage.encryptString failed');
+    return r.data;
+  },
+  decryptString: function (encrypted) {
+    var data = typeof encrypted === 'string' ? encrypted : String(encrypted == null ? '' : encrypted);
+    var r = hostCall('safeStorage.decrypt', { data: data });
+    if (!r || !r.ok)
+      throw new Error((r && r.error) || 'safeStorage.decryptString failed');
+    return r.text;
+  }
+};
+
 /* ---------- host -> app dispatch ---------- */
 
 function handleViewMessage(raw) {
@@ -602,6 +627,7 @@ module.exports = {
   BrowserWindow: BrowserWindow,
   ipcMain: ipcMain,
   clipboard: clipboard,
+  safeStorage: safeStorage,
   shell: shell,
   __handleViewMessage: handleViewMessage,
   __handleWindowEvent: handleWindowEvent

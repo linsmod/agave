@@ -21,6 +21,7 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <wincrypt.h>
 #include <tlhelp32.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -484,6 +485,96 @@ static std::string base64Encode(const unsigned char* data, size_t len)
     }
 
     return out;
+}
+
+static bool base64Decode(const std::string& in, std::string* out)
+{
+    static signed char table[256];
+    static bool ready = false;
+
+    if (!ready) {
+        memset(table, -1, sizeof(table));
+        const char* tab = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; ++i)
+            table[(unsigned char)tab[i]] = (signed char)i;
+        ready = true;
+    }
+
+    out->clear();
+    int val = 0, bits = 0;
+
+    for (unsigned char c : in) {
+        if (c == '=')
+            break;
+        if (c == ' ' || c == '\r' || c == '\n' || c == '\t')
+            continue;
+        signed char d = table[c];
+        if (d < 0)
+            return false;
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out->push_back((char)((val >> bits) & 0xFF));
+        }
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* safeStorage (Electron-compatible, Windows DPAPI current-user scope)       */
+/* ------------------------------------------------------------------------- */
+
+static const char* kSafeStorageEntropy = "agave.app_host.safeStorage.v1";
+
+static bool dpapiProtect(const std::string& plain, std::string* outB64, std::string* error)
+{
+    DATA_BLOB input;
+    DATA_BLOB entropy;
+    DATA_BLOB output;
+    input.pbData = (BYTE*)plain.data();
+    input.cbData = (DWORD)plain.size();
+    entropy.pbData = (BYTE*)kSafeStorageEntropy;
+    entropy.cbData = (DWORD)strlen(kSafeStorageEntropy);
+
+    if (!CryptProtectData(&input, L"agave_app", &entropy, NULL, NULL,
+                          CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+        if (error)
+            *error = "CryptProtectData failed (" + std::to_string((unsigned long)GetLastError()) + ")";
+        return false;
+    }
+    *outB64 = base64Encode((const unsigned char*)output.pbData, (size_t)output.cbData);
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    return true;
+}
+
+static bool dpapiUnprotect(const std::string& b64, std::string* plain, std::string* error)
+{
+    std::string raw;
+    if (!base64Decode(b64, &raw)) {
+        if (error)
+            *error = "ciphertext is not valid base64";
+        return false;
+    }
+    DATA_BLOB input;
+    DATA_BLOB entropy;
+    DATA_BLOB output;
+    input.pbData = (BYTE*)raw.data();
+    input.cbData = (DWORD)raw.size();
+    entropy.pbData = (BYTE*)kSafeStorageEntropy;
+    entropy.cbData = (DWORD)strlen(kSafeStorageEntropy);
+
+    if (!CryptUnprotectData(&input, NULL, &entropy, NULL, NULL,
+                            CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+        if (error)
+            *error = "CryptUnprotectData failed (" + std::to_string((unsigned long)GetLastError()) + ")";
+        return false;
+    }
+    plain->assign((const char*)output.pbData, (size_t)output.cbData);
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    return true;
 }
 
 class IconCache {
@@ -1860,6 +1951,48 @@ static std::string nativeHandle(const std::string& op, const std::string& arg)
 
         std::string out = "{\"path\":";
         appendJsonEscaped(&out, p);
+        out += "}";
+        return out;
+    }
+
+    if (op == "safeStorage.isAvailable") {
+        return "{\"available\":true}";
+    }
+
+    if (op == "safeStorage.encrypt") {
+        std::string text;
+        std::string data;
+        std::string err;
+
+        if (!jsonString(arg, "text", &text))
+            return "{\"ok\":false,\"error\":\"missing text\"}";
+        if (!dpapiProtect(text, &data, &err)) {
+            std::string out = "{\"ok\":false,\"error\":";
+            appendJsonEscaped(&out, err);
+            out += "}";
+            return out;
+        }
+        std::string out = "{\"ok\":true,\"data\":\"";
+        out += data;
+        out += "\"}";
+        return out;
+    }
+
+    if (op == "safeStorage.decrypt") {
+        std::string data;
+        std::string text;
+        std::string err;
+
+        if (!jsonString(arg, "data", &data))
+            return "{\"ok\":false,\"error\":\"missing data\"}";
+        if (!dpapiUnprotect(data, &text, &err)) {
+            std::string out = "{\"ok\":false,\"error\":";
+            appendJsonEscaped(&out, err);
+            out += "}";
+            return out;
+        }
+        std::string out = "{\"ok\":true,\"text\":";
+        appendJsonEscaped(&out, text);
         out += "}";
         return out;
     }
