@@ -1,0 +1,5 @@
+{
+  "id": "../escape",
+  "apiVersion": 1,
+  "main": "../outside.js"
+}

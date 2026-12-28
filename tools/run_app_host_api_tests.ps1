@@ -5,6 +5,9 @@
 #     file-manager regression and optional Argus launch smoke.
 # M0.5: engine gate fixtures (per-view injection, source identity, navigation
 #     policy, async popup decision, no-main probe) are added below as they land.
+# M1: native manifest discovery/validation, no-main window startup, App Realm
+#     global host, broker capability enforcement, window.open/shell allowlist,
+#     cancellation and tick progress, invalid manifest error exit.
 #
 # Usage:
 #   pwsh -File tools/run_app_host_api_tests.ps1
@@ -14,6 +17,7 @@
 param(
     [string]$BuildDir = 'build-zig-native',
     [switch]$SkipLegacy,
+    [switch]$SkipNative,
     [switch]$SkipFileManager,
     [switch]$SkipArgus,
     [switch]$SkipEngineGate,
@@ -303,12 +307,183 @@ function Invoke-EngineGate {
     }
 }
 
-Write-Host "app_host API tests (exe=$exe, M0 legacy baseline + engine gate)"
+# ---------------------------------------------------------------------------
+# M1: native app_host API fixtures
+# ---------------------------------------------------------------------------
+function Read-JsonLines([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    $items = @()
+    foreach ($line in @(Get-Content -LiteralPath $path -Encoding utf8)) {
+        $t = $line.Trim()
+        if (-not $t) { continue }
+        try { $items += ($t | ConvertFrom-Json) } catch {}
+    }
+    return $items
+}
+
+function Set-TestEnv([hashtable]$values, [hashtable]$saved) {
+    foreach ($n in $values.Keys) {
+        $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process')
+        $v = $values[$n]
+        if ($null -eq $v) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+        else { Set-Item "Env:$n" $v }
+    }
+}
+
+function Restore-TestEnv([hashtable]$saved) {
+    foreach ($n in $saved.Keys) {
+        if ($null -eq $saved[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+        else { Set-Item "Env:$n" $saved[$n] }
+    }
+}
+
+function Invoke-NativeMinTest {
+    $appDir = Join-Path $root 'examples\app_host\tests\native-min'
+    $runDir = New-RunDir 'native-min'
+    $report = Join-Path $runDir 'report.jsonl'
+    $stdout = Join-Path $runDir 'out.txt'
+    $stderr = Join-Path $runDir 'err.txt'
+    $saved = @{}
+    $proc = $null
+    try {
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_HOST_TEST_REPORT = $report
+            AGAVE_APP_NO_DIALOG = '1'
+        } $saved
+        $proc = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $appDir) -WorkingDirectory $root `
+            -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $report) -and -not $proc.HasExited) {
+            Start-Sleep -Milliseconds 120
+        }
+        $lines = @(Read-JsonLines $report)
+        $r = $lines | Where-Object { $_.tag -eq 'native-min' } | Select-Object -First 1
+        if (-not $r) {
+            Write-Fail 'native-min report' "missing report (exited=$($proc.HasExited))"
+            return
+        }
+        $d = $r.data
+        $ok = ($d.host -eq $true) -and ($d.realm -eq 'view') -and
+              ($d.info.id -eq 'native-min') -and ($d.info.name -eq 'Native Min') -and
+              ($d.info.version -eq '1.2.3') -and ($d.info.apiVersion -eq 1) -and
+              ($d.undeclaredLocal -eq 'E_CAPABILITY') -and ($d.undeclaredRaw -eq 'E_CAPABILITY') -and
+              ($d.shellLocal -eq 'E_CAPABILITY') -and ($d.shellRaw -eq 'E_CAPABILITY') -and
+              ($d.shellBadScheme -eq 'E_CAPABILITY') -and
+              ($d.traversal -eq 'E_CAPABILITY') -and ($d.missingEntry -eq 'E_BAD_ARG') -and
+              ($d.cancel -eq 'E_CANCELLED') -and
+              ($d.ticksAtCancel -gt $d.ticksBeforeAbort) -and
+              ($d.ticksAfterCancel -gt $d.ticksAtCancel)
+        if ($ok) { Write-Pass 'native-min view host/broker/capability/cancel/tick' }
+        else { Write-Fail 'native-min report values' ($r | ConvertTo-Json -Depth 6 -Compress) }
+
+        $errText = if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Raw -Encoding utf8 } else { '' }
+        if ($errText -notmatch '\[nav\] rejected by host') {
+            Write-Pass 'native-min navigation stays inside app root'
+        } else {
+            Write-Fail 'native-min navigation stays inside app root' 'host rejected an inside-root load'
+        }
+
+        $exited = Wait-ProcessExit $proc 8
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-min no-main closes after last window (exit 0)' }
+        else { Write-Fail 'native-min no-main exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+function Invoke-NativeMainMinTest {
+    $appDir = Join-Path $root 'examples\app_host\tests\native-main-min'
+    $runDir = New-RunDir 'native-main-min'
+    $report = Join-Path $runDir 'report.jsonl'
+    $stdout = Join-Path $runDir 'out.txt'
+    $stderr = Join-Path $runDir 'err.txt'
+    $saved = @{}
+    $proc = $null
+    try {
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_HOST_TEST_REPORT = $report
+            AGAVE_APP_NO_DIALOG = '1'
+        } $saved
+        $proc = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $appDir) -WorkingDirectory $root `
+            -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            $cur = @(Read-JsonLines $report)
+            if (($cur | Where-Object { $_.tag -eq 'native-main' }).Count -gt 0 -and
+                ($cur | Where-Object { $_.tag -eq 'native-main-child' }).Count -gt 0) { break }
+            Start-Sleep -Milliseconds 120
+        }
+        $lines = @(Read-JsonLines $report)
+        $main = $lines | Where-Object { $_.tag -eq 'native-main' } | Select-Object -First 1
+        $child = $lines | Where-Object { $_.tag -eq 'native-main-child' } | Select-Object -First 1
+        if (-not $main -or -not $child) {
+            Write-Fail 'native-main-min reports' ("main={0} child={1}" -f [bool]$main, [bool]$child)
+            return
+        }
+        $dm = $main.data
+        $okMain = ($dm.host -eq $true) -and ($dm.realm -eq 'app') -and
+                  ($dm.info.id -eq 'native-main-min') -and ($dm.info.version -eq '2.0.0') -and
+                  ($dm.info.apiVersion -eq 1) -and
+                  ($dm.traversal -eq 'E_CAPABILITY') -and ($dm.missing -eq 'E_BAD_ARG') -and
+                  ($dm.opened.windowId -gt 0)
+        if ($okMain) { Write-Pass 'native-main-min App Realm host + window.open policy' }
+        else { Write-Fail 'native-main-min main report values' ($main | ConvertTo-Json -Depth 6 -Compress) }
+
+        $dc = $child.data
+        $okChild = ($dc.host -eq $true) -and ($dc.realm -eq 'view') -and
+                   ($dc.info.id -eq 'native-main-min') -and ($dc.undeclared -eq 'E_CAPABILITY')
+        if ($okChild) { Write-Pass 'native-main-min child view host + capability' }
+        else { Write-Fail 'native-main-min child report values' ($child | ConvertTo-Json -Depth 6 -Compress) }
+
+        $exited = Wait-ProcessExit $proc 8
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-main-min closes after child window (exit 0)' }
+        else { Write-Fail 'native-main-min exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+function Invoke-BadManifestTest {
+    $appDir = Join-Path $root 'examples\app_host\tests\bad-manifest'
+    $runDir = New-RunDir 'bad-manifest'
+    $stdout = Join-Path $runDir 'out.txt'
+    $stderr = Join-Path $runDir 'err.txt'
+    $saved = @{}
+    $proc = $null
+    try {
+        Set-TestEnv @{ AGAVE_APP_NO_DIALOG = '1'; AGAVE_HOST_TEST_API = $null; AGAVE_HOST_TEST_REPORT = $null } $saved
+        $proc = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $appDir) -WorkingDirectory $root `
+            -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $exited = Wait-ProcessExit $proc 8
+        $errText = if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Raw -Encoding utf8 } else { '' }
+        if ($exited -and $proc.ExitCode -ne 0 -and
+            $errText -match 'Invalid app manifest' -and $errText -match 'id must not contain path separators') {
+            Write-Pass 'invalid manifest exits non-zero with explicit error'
+        } else {
+            Write-Fail 'invalid manifest rejection' ("exited={0} code={1} err={2}" -f $exited, $proc.ExitCode, ($errText -replace "`r?`n", ' | '))
+            Stop-TestProcess $proc
+        }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+Write-Host "app_host API tests (exe=$exe, M0 legacy baseline + engine gate + M1 native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
 } else {
     if (-not $SkipLegacy) { Invoke-LegacyMinTest }
     if (-not $SkipEngineGate) { Invoke-EngineGate }
+    if (-not $SkipNative) {
+        Invoke-NativeMinTest
+        Invoke-NativeMainMinTest
+        Invoke-BadManifestTest
+    }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }
         if (-not $SkipArgus) { Invoke-ArgusSmoke }

@@ -326,6 +326,11 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
   * 旧 Electron 夹具（Argus 启动链 / 旧 file-manager）行为不变。
 
+> **进展（2026-12-28）**：M1 已落地并通过 `tools/run_app_host_api_tests.ps1` 全量 16 项（含 legacy-min、引擎门控 5 项、M1 native 7 项、file-manager 回归、Argus 冒烟，0 失败）。实现：
+> - 新增递归 JSON 解析/序列化 `examples/app_host/app_json.{h,cpp}`、manifest schema 校验与发现 `app_manifest.{h,cpp}`；`app.manifest.json` 严格校验（错误 manifest 非零退出并输出明确错误），`package.json#appHost` 走同一 schema 并可用 package 字段补缺，否则回落 legacy。无 main 的纯页面应用直接建初始窗口；有 main 时先启 App Realm 再由宿主创建初始窗口。
+> - `runtime/host/host.js` 注入 View 顶层文档（preload source）与 App Realm（全局 `host`，支持 object/string 配置）；broker 信封经 `agavePostMessage` / `__agaveAppNative.call('host.broker')` 入队，宿主以来源窗口配置为权威校验能力（页面自报无效），`app.info` 恒可用，其余必须声明；`window.open` 校验入口相对路径且必须为 manifest 能力子集，`shell.openExternal` 仅允许 http/https；取消信封移除挂起延迟任务并回 `E_CANCELLED`，延迟任务由 `pumpApp` 驱动、页面定时器持续推进。
+> - 测试夹具 `examples/app_host/tests/native-min`（无 main 纯页面）、`native-main-min`（App Realm main 开子窗）、`bad-manifest`，以及测试专用 `host.__test.{report,delay,rawCall}`（仅 `AGAVE_HOST_TEST_API` 开启，报告写入 `AGAVE_HOST_TEST_REPORT`）。
+
 ### M2 `host.app` / `host.window` / `host.paths`
 
 

@@ -215,6 +215,8 @@ target_link_libraries(agave_engine_gate_probe PRIVATE ${LIB_NAME} user32 gdi32)
     # Runtime JS (bootstrap/electron shim/view bridge) ships in app_runtime/.
     add_executable(agave_app WIN32
         ${PROJ_ROOT}/examples/app_host/main.cpp
+        ${PROJ_ROOT}/examples/app_host/app_json.cpp
+        ${PROJ_ROOT}/examples/app_host/app_manifest.cpp
         ${PROJ_ROOT}/examples/app_host/napi_forwarders.c
         ${PROJ_ROOT}/examples/app_host/agave_app.rc)
     target_include_directories(agave_app PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT}
@@ -232,24 +234,31 @@ target_link_libraries(agave_engine_gate_probe PRIVATE ${LIB_NAME} user32 gdi32)
     set(AGB_APP_RUNTIME_FILES
         ${PROJ_ROOT}/examples/app_host/runtime/bootstrap.js
         ${PROJ_ROOT}/examples/app_host/runtime/electron.js
-        ${PROJ_ROOT}/examples/app_host/runtime/view_bridge.js)
+        ${PROJ_ROOT}/examples/app_host/runtime/view_bridge.js
+        ${PROJ_ROOT}/examples/app_host/runtime/host/host.js)
     add_custom_command(
         OUTPUT ${AGB_APP_RUNTIME_OUT}/bootstrap.js
                ${AGB_APP_RUNTIME_OUT}/electron.js
                ${AGB_APP_RUNTIME_OUT}/view_bridge.js
+               ${AGB_APP_RUNTIME_OUT}/host/host.js
         COMMAND ${CMAKE_COMMAND} -E make_directory ${AGB_APP_RUNTIME_OUT}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${AGB_APP_RUNTIME_OUT}/host
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 ${PROJ_ROOT}/examples/app_host/runtime/bootstrap.js
                 ${PROJ_ROOT}/examples/app_host/runtime/electron.js
                 ${PROJ_ROOT}/examples/app_host/runtime/view_bridge.js
                 ${AGB_APP_RUNTIME_OUT}/
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${PROJ_ROOT}/examples/app_host/runtime/host/host.js
+                ${AGB_APP_RUNTIME_OUT}/host/host.js
         DEPENDS ${AGB_APP_RUNTIME_FILES}
         COMMENT "Copying agave_app runtime scripts"
         VERBATIM)
     add_custom_target(app_runtime ALL
         DEPENDS ${AGB_APP_RUNTIME_OUT}/bootstrap.js
                 ${AGB_APP_RUNTIME_OUT}/electron.js
-                ${AGB_APP_RUNTIME_OUT}/view_bridge.js)
+                ${AGB_APP_RUNTIME_OUT}/view_bridge.js
+                ${AGB_APP_RUNTIME_OUT}/host/host.js)
     add_dependencies(agave_app app_runtime)
 endif()
 

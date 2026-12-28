@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Native Child</title></head>
+<body>
+<h1>native-main-min child</h1>
+<script>
+(function () {
+  var R = {
+    host: (typeof host === 'object' && !!host && host.__agaveHost === true),
+    realm: (typeof host === 'object' && !!host) ? host.realm : null,
+    info: null,
+    undeclared: null
+  };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+
+  host.app.info().then(function (info) {
+    R.info = info;
+  }, function (e) {
+    R.info = { error: codeOf(e) };
+  }).then(function () {
+    return host.__test.rawCall('paths', 'data', []);
+  }).then(function () {
+    R.undeclared = 'resolved';
+  }, function (e) {
+    R.undeclared = codeOf(e);
+  }).then(function () {
+    return host.__test.report('native-main-child', R);
+  }).then(function () {
+    setTimeout(function () { window.close(); }, 100);
+  }, function () {
+    setTimeout(function () { window.close(); }, 100);
+  });
+})();
+</script>
+</body>
+</html>

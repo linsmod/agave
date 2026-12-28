@@ -1,0 +1,11 @@
+{
+  "id": "native-main-min",
+  "name": "Native Main Min",
+  "version": "2.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "capabilities": {
+    "app": true,
+    "window": ["open"]
+  }
+}

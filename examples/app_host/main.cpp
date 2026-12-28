@@ -43,6 +43,8 @@
 
 #include "agave_webview.h"
 #include "AntBridge.h"
+#include "app_json.h"
+#include "app_manifest.h"
 
 using namespace Gdiplus;
 
@@ -221,6 +223,80 @@ static std::string fileUrlFromPath(const std::string& utf8Path)
     }
 
     return url;
+}
+
+static std::string canonicalPathLower(const std::string& utf8Path)
+{
+    std::wstring w = utf8ToWide(utf8Path);
+    if (w.empty())
+        return std::string();
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = GetFullPathNameW(w.c_str(), MAX_PATH * 4, buf, NULL);
+    if (n == 0 || n >= MAX_PATH * 4)
+        return std::string();
+    std::wstring full(buf, n);
+    for (size_t i = 0; i < full.size(); ++i) {
+        if (full[i] == L'/')
+            full[i] = L'\\';
+        if (full[i] >= L'A' && full[i] <= L'Z')
+            full[i] = (wchar_t)(full[i] - L'A' + L'a');
+    }
+    while (full.size() > 3 && full.back() == L'\\')
+        full.pop_back();
+    return normalizeSlashes(wideToUtf8(full));
+}
+
+static std::string percentDecode(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            char a = s[i + 1], b = s[i + 2];
+            int hi = (a >= '0' && a <= '9') ? a - '0'
+                   : (a >= 'a' && a <= 'f') ? a - 'a' + 10
+                   : (a >= 'A' && a <= 'F') ? a - 'A' + 10 : -1;
+            int lo = (b >= '0' && b <= '9') ? b - '0'
+                   : (b >= 'a' && b <= 'f') ? b - 'a' + 10
+                   : (b >= 'A' && b <= 'F') ? b - 'A' + 10 : -1;
+            if (hi >= 0 && lo >= 0) {
+                out.push_back((char)((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(s[i]);
+    }
+    return out;
+}
+
+/* New-style navigation boundary: only the app's own resource root (file:///
+ * under appDir) plus about:blank may load in a top-level app view. */
+static bool isUrlInsideAppRoot(const char* url, const std::string& rootDir)
+{
+    if (!url || !url[0])
+        return false;
+    std::string u(url);
+    if (u == "about:blank")
+        return true;
+    if (u.compare(0, 8, "file:///") != 0)
+        return false;
+    std::string p = percentDecode(u.substr(8));
+    for (size_t i = 0; i < p.size(); ++i) {
+        if (p[i] == '/')
+            p[i] = '\\';
+    }
+    std::string target = canonicalPathLower(p);
+    std::string root = canonicalPathLower(rootDir);
+    if (target.empty() || root.empty())
+        return false;
+    if (target == root)
+        return true;
+    if (target.size() > root.size() + 1 &&
+        target.compare(0, root.size(), root) == 0 &&
+        (target[root.size()] == '/' || target[root.size()] == '\\'))
+        return true;
+    return false;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -832,8 +908,29 @@ struct AppWindow {
     std::string iconPath;
     HICON hIcon = NULL;
     std::string preloadBundle;
+    /* New-style app windows: capability set projected to this window (JSON
+     * object with the same shape as manifest.capabilities). The host checks
+     * this for every broker request; page-reported identities/capabilities are
+     * never trusted. */
+    std::string capabilitiesJson;
     std::vector<DragRect> dragRects;
     std::vector<DragRect> noDragRects;
+};
+
+struct BrokerInboxItem {
+    bool appRealm = false;
+    int windowId = 0;
+    std::string raw;
+};
+
+struct PendingBrokerTask {
+    bool appRealm = false;
+    int windowId = 0;
+    int id = 0;
+    DWORD due = 0;
+    int ms = 0;
+    std::string module;
+    std::string method;
 };
 
 struct AppEvent {
@@ -851,6 +948,12 @@ struct AppState {
     std::string version = "0.0.0";
     std::string name = "app";
     std::string logPath;
+
+    bool newStyle = false;
+    bool hostTestApi = false;
+    apphost::HostManifest manifest;
+    std::deque<BrokerInboxItem> brokerInbox;
+    std::vector<PendingBrokerTask> pendingBrokerTasks;
 
     AntbEngine* appEngine = NULL;
     std::vector<AppWindow*> windows;
@@ -1162,7 +1265,41 @@ static void onViewMessage(AgaveWebView* view, const char* message, void* user)
         return;
     }
 
+    if (g.newStyle) {
+        /* New-style views talk to the host through the broker envelope on
+         * agavePostMessage; the callback's `user` pointer (this AppWindow) is
+         * the authoritative source view identity. Non-envelope strings are
+         * diagnostics, not app/main ipc. */
+        const char* p = message;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            ++p;
+        if (*p == '{') {
+            BrokerInboxItem item;
+            item.appRealm = false;
+            item.windowId = w->id;
+            item.raw = message;
+            g.brokerInbox.push_back(item);
+        } else {
+            appLog("[view-msg w=%d] %s", w->id, message);
+        }
+        return;
+    }
+
     queueAppEvent("__agaveAppOnViewMessage", message);
+}
+
+static int onNewStyleBeforeNavigate(AgaveWebView* view, const char* url,
+                                    int isRedirect, void* user)
+{
+    AppWindow* w = (AppWindow*)user;
+    (void)view;
+
+    if (isUrlInsideAppRoot(url, g.appDir))
+        return 1;
+
+    appLog("[nav] rejected by host: %s (window=%d redirect=%d)",
+           url ? url : "", w ? w->id : -1, isRedirect ? 1 : 0);
+    return 0;
 }
 
 static int onViewDialog(AgaveWebView* view, int type, const char* message,
@@ -1567,6 +1704,62 @@ static bool buildPreloadBundle(const std::string& appPreloadUtf8, std::string* o
 }
 
 /* ------------------------------------------------------------------------- */
+/* native API host runtime injection                                         */
+/* ------------------------------------------------------------------------- */
+
+static std::string makeHostConfigJson(const std::string& realm, int windowId,
+                                      const apphost::CapabilitySet& caps)
+{
+    using apphost::Json;
+
+    Json cfg = Json::makeObject();
+    cfg.set("realm", Json::makeString(realm));
+    if (windowId > 0)
+        cfg.set("windowId", Json::makeNumber(windowId));
+    Json app = Json::makeObject();
+    app.set("id", Json::makeString(g.manifest.id));
+    app.set("name", Json::makeString(g.manifest.name));
+    app.set("version", Json::makeString(g.manifest.version));
+    app.set("apiVersion", Json::makeNumber(g.manifest.apiVersion));
+    cfg.set("app", app);
+    cfg.set("capabilities", caps.raw);
+    cfg.set("testApi", Json::makeBool(g.hostTestApi));
+    return cfg.dump();
+}
+
+static bool injectHostIntoView(AppWindow* w)
+{
+    if (!w || !w->view)
+        return false;
+
+    std::string hostJs;
+    std::string hostPath = joinPath(g.runtimeDir, "host\\host.js");
+    if (!readFileAnsi(hostPath, &hostJs) || hostJs.empty()) {
+        appLog("runtime host/host.js missing: %s", hostPath.c_str());
+        return false;
+    }
+
+    apphost::CapabilitySet caps;
+    std::string capsJson = w->capabilitiesJson.empty()
+        ? g.manifest.capabilities.raw.dump() : w->capabilitiesJson;
+    std::string perr;
+    if (!apphost::parseJson(capsJson, &caps.raw, &perr) || !caps.raw.isObject()) {
+        appLog("window %d capability JSON invalid: %s", w->id, perr.c_str());
+        return false;
+    }
+
+    std::string source = "globalThis.__agaveHostConfig = " +
+        makeHostConfigJson("view", w->id, caps) + ";\n" + hostJs;
+    int rc = agave_webview_set_preload_source(w->view, source.c_str(), 1);
+    if (rc != AGW_CMD_OK) {
+        appLog("window %d host preload not queued (%d)", w->id, rc);
+        return false;
+    }
+    appLog("host runtime injected window=%d caps=%s", w->id, capsJson.c_str());
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
 /* window creation / view setup                                              */
 /* ------------------------------------------------------------------------- */
 
@@ -1608,7 +1801,7 @@ static bool createAppWindow(AppWindow* w)
         }
     }
 
-    if (!w->preloadBundle.empty())
+    if (!g.newStyle && !w->preloadBundle.empty())
         macross_set_preload_script_source(w->preloadBundle.c_str());
 
     AgaveWebViewCallback cb;
@@ -1628,6 +1821,8 @@ static bool createAppWindow(AppWindow* w)
     cb.on_unresponsive = onViewUnresponsive;
     cb.on_activate_view = onViewActivate;
     cb.on_command_dropped = onViewCommandDropped;
+    if (g.newStyle)
+        cb.on_before_navigate = onNewStyleBeforeNavigate;
 
     RECT rc;
 
@@ -1646,6 +1841,9 @@ static bool createAppWindow(AppWindow* w)
     }
 
     attachViewHitTest(w->view);
+
+    if (g.newStyle)
+        injectHostIntoView(w);
 
     agave_webview_set_device_scale(w->view, MulDiv(windowDpi(w->hwnd), 100, 96));
     w->lastMaximized = IsZoomed(w->hwnd) ? 1 : 0;
@@ -1682,6 +1880,50 @@ static void showAppWindow(AppWindow* w, bool focusOnly)
         agave_webview_set_visible(w->view, 1);
         agave_webview_set_focus(w->view);
     }
+}
+
+/* Creates a native-API window with its capability set, shows it and navigates
+ * to an entry relative to the app resource root. UI thread only. */
+static AppWindow* createHostWindow(const std::string& entryRel,
+                                   const std::string& title,
+                                   int width, int height,
+                                   const std::string& capsJson,
+                                   bool show)
+{
+    AppWindow* w = new AppWindow();
+
+    w->id = g.nextWindowId++;
+    w->title = title.empty() ? g.manifest.name : title;
+    w->width = width >= 100 ? width : 800;
+    w->height = height >= 100 ? height : 600;
+    w->capabilitiesJson = capsJson.empty() ? g.manifest.capabilities.raw.dump() : capsJson;
+
+    if (!createAppWindow(w)) {
+        delete w;
+        return NULL;
+    }
+
+    g.windows.push_back(w);
+    appLog("host window created id=%d size=%dx%d entry=%s", w->id, w->width, w->height,
+           entryRel.c_str());
+
+    if (show)
+        showAppWindow(w, false);
+
+    if (!entryRel.empty()) {
+        std::string entryPath = joinPath(g.appDir, entryRel);
+        std::wstring wide = utf8ToWide(entryPath);
+        DWORD attr = GetFileAttributesW(wide.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            appLog("window %d entry not found: %s", w->id, entryPath.c_str());
+            return w;
+        }
+        std::string url = fileUrlFromPath(entryPath);
+        appLog("window %d loadFile -> %s", w->id, url.c_str());
+        agave_webview_navigate(w->view, url.c_str());
+    }
+
+    return w;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2106,6 +2348,13 @@ static int nativeCall(AntbEngine* engine, AntbValue* self, AntbValue** args,
 
     if (op == "view.send") {
         queueViewEnvelope(arg);
+        result = "{\"ok\":true}";
+    } else if (op == "host.broker") {
+        BrokerInboxItem item;
+        item.appRealm = true;
+        item.windowId = 0;
+        item.raw = arg;
+        g.brokerInbox.push_back(item);
         result = "{\"ok\":true}";
     } else {
         result = nativeHandle(op, arg);
@@ -3329,8 +3578,372 @@ static void agbMemStatsProbe(void)
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* native API broker (M1)                                                    */
+/* ------------------------------------------------------------------------- */
+
+static std::string brokerRespOk(int id, const apphost::Json& result)
+{
+    apphost::Json o = apphost::Json::makeObject();
+    o.set("id", apphost::Json::makeNumber(id));
+    o.set("kind", apphost::Json::makeString("resp"));
+    o.set("ok", apphost::Json::makeBool(true));
+    o.set("result", result);
+    return o.dump();
+}
+
+static std::string brokerRespErr(int id, const std::string& code,
+                                 const std::string& message)
+{
+    apphost::Json err = apphost::Json::makeObject();
+    err.set("code", apphost::Json::makeString(code));
+    err.set("message", apphost::Json::makeString(message));
+    err.set("detail", apphost::Json::makeNull());
+    apphost::Json o = apphost::Json::makeObject();
+    o.set("id", apphost::Json::makeNumber(id));
+    o.set("kind", apphost::Json::makeString("resp"));
+    o.set("ok", apphost::Json::makeBool(false));
+    o.set("error", err);
+    return o.dump();
+}
+
+static void deliverHostBroker(bool appRealm, int windowId, const std::string& envelope)
+{
+    if (appRealm) {
+        if (!g.appEngine) {
+            appLog("[broker] drop app response without App Realm");
+            return;
+        }
+        if (!evalInApp("__agaveHostDeliver", envelope))
+            appLog("[broker] app deliver failed id-window=%d", windowId);
+        return;
+    }
+
+    AppWindow* w = findWindow(windowId);
+    if (!w || !w->view)
+        return;
+    std::string script = "window.__agaveHostDeliver(" + jsQuote(envelope) + ");";
+    int rc = agave_webview_eval(w->view, script.c_str());
+    if (rc != AGW_CMD_OK)
+        appLog("[broker] view %d deliver not queued (%d)", windowId, rc);
+}
+
+static bool windowCapabilityAllows(const AppWindow* w, const std::string& module,
+                                   const std::string& method)
+{
+    if (!w)
+        return false;
+    apphost::CapabilitySet caps;
+    std::string err;
+    if (!apphost::parseJson(w->capabilitiesJson, &caps.raw, &err) || !caps.raw.isObject())
+        return false;
+    return caps.allows(module, method);
+}
+
+static void appendHostTestReport(const std::string& tag, const apphost::Json& data)
+{
+    const char* path = getenv("AGAVE_HOST_TEST_REPORT");
+    if (!path || !path[0])
+        return;
+
+    apphost::Json line = apphost::Json::makeObject();
+    line.set("tag", apphost::Json::makeString(tag));
+    line.set("data", data);
+    std::string text = line.dump() + "\n";
+
+    std::wstring wide = utf8ToWide(path);
+    HANDLE f = CreateFileW(wide.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        appLog("[broker] cannot open test report: %s (err=%lu)", path,
+               (unsigned long)GetLastError());
+        return;
+    }
+    DWORD written = 0;
+    WriteFile(f, text.data(), (DWORD)text.size(), &written, NULL);
+    FlushFileBuffers(f);
+    CloseHandle(f);
+}
+
+static void respondBrokerOk(bool appRealm, int windowId, int id,
+                            const apphost::Json& result)
+{
+    deliverHostBroker(appRealm, windowId, brokerRespOk(id, result));
+}
+
+static void respondBrokerErr(bool appRealm, int windowId, int id,
+                             const std::string& code, const std::string& message)
+{
+    deliverHostBroker(appRealm, windowId, brokerRespErr(id, code, message));
+}
+
+static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json& env)
+{
+    using apphost::Json;
+
+    const Json* idv = env.find("id");
+    if (!idv || !idv->isNumber())
+        return;
+    int id = (int)idv->number;
+    const Json* modv = env.find("module");
+    const Json* methodv = env.find("method");
+    if (!modv || !modv->isString() || !methodv || !methodv->isString()) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "broker request needs module and method");
+        return;
+    }
+    std::string module = modv->string;
+    std::string method = methodv->string;
+
+    const Json* argsv = env.find("args");
+    const Json* arg0 = NULL;
+    const Json* arg1 = NULL;
+    if (argsv && argsv->isArray()) {
+        if (argsv->items.size() > 0) arg0 = &argsv->items[0];
+        if (argsv->items.size() > 1) arg1 = &argsv->items[1];
+    }
+
+    /* __test is gated by an environment flag (automated tests only). */
+    if (module == "__test") {
+        if (!g.hostTestApi) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "__test API is not enabled");
+            return;
+        }
+        if (method == "report") {
+            std::string tag = (arg0 && arg0->isString()) ? arg0->string : "report";
+            Json data = arg1 ? *arg1 : Json::makeNull();
+            appendHostTestReport(tag, data);
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "delay") {
+            int ms = (arg0 && arg0->isNumber()) ? (int)arg0->number : 0;
+            if (ms < 0) ms = 0;
+            if (ms > 60000) ms = 60000;
+            PendingBrokerTask task;
+            task.appRealm = src.appRealm;
+            task.windowId = src.windowId;
+            task.id = id;
+            task.due = GetTickCount() + (DWORD)ms;
+            task.ms = ms;
+            task.module = module;
+            task.method = method;
+            g.pendingBrokerTasks.push_back(task);
+            return;
+        }
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "unknown __test method: " + method);
+        return;
+    }
+
+    /* Basic identity is always available to a manifest app. */
+    bool skipCapability = (module == "app" && method == "info");
+    if (!skipCapability) {
+        bool allowed = src.appRealm
+            ? g.manifest.capabilities.allows(module, method)
+            : windowCapabilityAllows(findWindow(src.windowId), module, method);
+        if (!allowed) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "capability not declared: " + module + "." + method);
+            return;
+        }
+    }
+
+    if (module == "app" && method == "info") {
+        Json info = Json::makeObject();
+        info.set("id", Json::makeString(g.manifest.id));
+        info.set("name", Json::makeString(g.manifest.name));
+        info.set("version", Json::makeString(g.manifest.version));
+        info.set("apiVersion", Json::makeNumber(g.manifest.apiVersion));
+        respondBrokerOk(src.appRealm, src.windowId, id, info);
+        return;
+    }
+
+    if (module == "app" && method == "quit") {
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        g.quitting = true;
+        if (!g.quitPosted) {
+            g.quitPosted = true;
+            appLog("host.app.quit");
+            PostQuitMessage(0);
+        }
+        return;
+    }
+
+    if (module == "window" && method == "open") {
+        if (!arg0 || !arg0->isObject()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "window.open expects an options object");
+            return;
+        }
+        std::string entry = g.manifest.windowEntry;
+        if (const Json* ev = arg0->find("entry")) {
+            if (!ev->isString()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "window.open entry must be a string");
+                return;
+            }
+            entry = ev->string;
+        }
+        std::string normEntry;
+        std::string why;
+        if (!apphost::normalizeRelativeEntry(entry, &normEntry, &why)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "window.open entry rejected: " + why);
+            return;
+        }
+        std::string entryPath = joinPath(g.appDir, normEntry);
+        DWORD attr = GetFileAttributesW(utf8ToWide(entryPath).c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "window.open entry not found: " + normEntry);
+            return;
+        }
+        std::string title = g.manifest.name;
+        if (const Json* tv = arg0->find("title")) {
+            if (!tv->isString()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "window.open title must be a string");
+                return;
+            }
+            title = tv->string;
+        }
+        int width = g.manifest.width;
+        int height = g.manifest.height;
+        if (const Json* size = arg0->find("size")) {
+            if (!size->isArray() || size->items.size() != 2 ||
+                !size->items[0].isNumber() || !size->items[1].isNumber()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "window.open size must be [width, height]");
+                return;
+            }
+            width = (int)size->items[0].number;
+            height = (int)size->items[1].number;
+            if (width < 100 || height < 100) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "window.open size must be >= 100x100");
+                return;
+            }
+        }
+        apphost::CapabilitySet childCaps = g.manifest.capabilities;
+        if (const Json* cv = arg0->find("capabilities")) {
+            if (!cv->isObject()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "window.open capabilities must be an object");
+                return;
+            }
+            apphost::CapabilitySet requested;
+            requested.raw = *cv;
+            std::string capWhy;
+            if (!requested.isSubsetOf(g.manifest.capabilities, &capWhy)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY", capWhy);
+                return;
+            }
+            childCaps = requested;
+        }
+        AppWindow* child = createHostWindow(normEntry, title, width, height,
+                                            childCaps.raw.dump(), true);
+        if (!child) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "window creation failed");
+            return;
+        }
+        Json result = Json::makeObject();
+        result.set("windowId", Json::makeNumber(child->id));
+        result.set("id", Json::makeNumber(child->id));
+        respondBrokerOk(src.appRealm, src.windowId, id, result);
+        return;
+    }
+
+    if (module == "shell" && method == "openExternal") {
+        if (!arg0 || !arg0->isString()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "shell.openExternal expects a URL string");
+            return;
+        }
+        std::string url = arg0->string;
+        if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "shell.openExternal scheme is not allowed");
+            return;
+        }
+        if (!shellOpenExternal(url)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "shell.openExternal failed");
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
+    respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                     "service method not available: " + module + "." + method);
+}
+
+static void pumpHostBroker(void)
+{
+    using apphost::Json;
+
+    for (int guard = 0; guard < 128 && !g.brokerInbox.empty(); ++guard) {
+        BrokerInboxItem src = g.brokerInbox.front();
+        g.brokerInbox.pop_front();
+
+        Json env;
+        std::string err;
+        if (!apphost::parseJson(src.raw, &env, &err) || !env.isObject()) {
+            appLog("[broker] bad envelope (window=%d app=%d): %s",
+                   src.windowId, src.appRealm ? 1 : 0, err.c_str());
+            continue;
+        }
+        const Json* kindv = env.find("kind");
+        std::string kind = (kindv && kindv->isString()) ? kindv->string : "";
+        if (kind == "cancel") {
+            const Json* idv = env.find("id");
+            int id = (idv && idv->isNumber()) ? (int)idv->number : 0;
+            bool found = false;
+            for (size_t i = 0; i < g.pendingBrokerTasks.size(); ++i) {
+                const PendingBrokerTask& t = g.pendingBrokerTasks[i];
+                if (t.appRealm == src.appRealm && t.windowId == src.windowId &&
+                    t.id == id) {
+                    g.pendingBrokerTasks.erase(g.pendingBrokerTasks.begin() + (long)i);
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CANCELLED",
+                                 "request cancelled");
+                appLog("[broker] cancelled id=%d window=%d app=%d", id, src.windowId,
+                       src.appRealm ? 1 : 0);
+            }
+            continue;
+        }
+        if (kind != "req") {
+            appLog("[broker] ignored envelope kind=%s", kind.c_str());
+            continue;
+        }
+        handleBrokerRequest(src, env);
+    }
+
+    DWORD now = GetTickCount();
+    for (size_t i = 0; i < g.pendingBrokerTasks.size();) {
+        if ((LONG)(now - g.pendingBrokerTasks[i].due) >= 0) {
+            PendingBrokerTask task = g.pendingBrokerTasks[i];
+            g.pendingBrokerTasks.erase(g.pendingBrokerTasks.begin() + (long)i);
+            Json result = Json::makeObject();
+            result.set("slept", Json::makeNumber(task.ms));
+            respondBrokerOk(task.appRealm, task.windowId, task.id, result);
+        } else {
+            ++i;
+        }
+    }
+}
+
 static void pumpApp(void)
 {
+    pumpHostBroker();
     agbMemMapProbe();
     agbMemHeapProbe();
     agbMallocTraceProbe();
@@ -3470,6 +4083,10 @@ static bool startAppRealm(void)
     appendJsonEscaped(&config, g.version);
     config += ",\"name\":";
     appendJsonEscaped(&config, g.name);
+    config += ",\"newStyle\":";
+    config += g.newStyle ? "true" : "false";
+    config += ",\"appId\":";
+    appendJsonEscaped(&config, g.manifest.id);
     config += "}";
 
     AntbValue* global = antb_global(g.appEngine);
@@ -3493,6 +4110,35 @@ static bool startAppRealm(void)
     antb_value_release(cfg);
     antb_value_release(global);
     appLog("config installed: %s", config.c_str());
+
+    if (g.newStyle) {
+        std::string hostPath = joinPath(g.runtimeDir, "host\\host.js");
+        std::string hostJs;
+        if (!readFileAnsi(hostPath, &hostJs) || hostJs.empty()) {
+            appLog("runtime host/host.js missing: %s", hostPath.c_str());
+            return false;
+        }
+        AntbValue* appGlobal = antb_global(g.appEngine);
+        if (!appGlobal)
+            return false;
+        std::string hostCfg = makeHostConfigJson("app", 0, g.manifest.capabilities);
+        AntbValue* hcfg = antb_make_string(g.appEngine, hostCfg.c_str());
+        antb_set_prop(g.appEngine, appGlobal, "__agaveHostConfig", hcfg);
+        antb_value_release(hcfg);
+        antb_value_release(appGlobal);
+
+        antb_set_filename(g.appEngine, normalizeSlashes(hostPath).c_str());
+        char* herr = NULL;
+        AntbValue* hr = antb_eval_script(g.appEngine, hostJs.data(), (int)hostJs.size(), &herr);
+        if (!hr) {
+            appLog("app host runtime failed: %s", herr ? herr : "unknown error");
+            if (herr)
+                antb_free(herr);
+            return false;
+        }
+        antb_value_release(hr);
+        appLog("app host runtime installed");
+    }
 
     std::string bootstrapPath = joinPath(g.runtimeDir, "bootstrap.js");
     std::string source;
@@ -3595,7 +4241,8 @@ static bool checkRequiredRuntime(const std::string& resourceDir)
         "polyfills.js",
         "app_runtime\\bootstrap.js",
         "app_runtime\\electron.js",
-        "app_runtime\\view_bridge.js"
+        "app_runtime\\view_bridge.js",
+        "app_runtime\\host\\host.js"
     };
     bool ok = true;
 
@@ -3613,6 +4260,11 @@ static bool checkRequiredRuntime(const std::string& resourceDir)
 /* No-arg startup: look for the app in the conventional relative locations,
  * first next to agave_app.exe (works for double-click / shortcuts with any
  * working directory), then relative to the current directory. */
+static bool hasAppDescriptor(const std::string& dir)
+{
+    return hasPackageJson(dir) || GetFileAttributesW(utf8ToWide(joinPath(dir, "app.manifest.json")).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 static std::string findDefaultAppDir()
 {
     static const char* candidates[] = { "resources\\app", "resource\\app", "app" };
@@ -3620,14 +4272,14 @@ static std::string findDefaultAppDir()
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
         std::string dir = joinPath(g.exeDir, candidates[i]);
 
-        if (hasPackageJson(dir))
+        if (hasAppDescriptor(dir))
             return resolveFullPath(utf8ToWide(dir));
     }
 
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
         std::string dir = resolveFullPath(utf8ToWide(candidates[i]));
 
-        if (hasPackageJson(dir))
+        if (hasAppDescriptor(dir))
             return dir;
     }
 
@@ -3726,11 +4378,40 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
         return 1;
     }
 
-    if (!readPackageMeta()) {
-        std::string msg = "Cannot read package.json in:\n" + g.appDir;
-        appLog("%s", msg.c_str());
-        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App", MB_ICONERROR | MB_OK);
-        return 1;
+    g.hostTestApi = getenv("AGAVE_HOST_TEST_API") != NULL &&
+                     getenv("AGAVE_HOST_TEST_API")[0] != 0;
+
+    {
+        std::string manifestErr;
+        apphost::ManifestResult mr = apphost::discoverHostManifest(g.appDir, &g.manifest, &manifestErr);
+        if (mr == apphost::ManifestError) {
+            std::string msg = "Invalid app manifest in:\n" + g.appDir + "\n\n" + manifestErr;
+            appLog("FATAL manifest: %s", msg.c_str());
+            fprintf(stderr, "agave_app: %s\n", msg.c_str());
+            fflush(stderr);
+            if (!getenv("AGAVE_APP_NO_DIALOG"))
+                MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - manifest", MB_ICONERROR | MB_OK);
+            return 1;
+        }
+        if (mr == apphost::ManifestNewStyle) {
+            g.newStyle = true;
+            g.version = g.manifest.version;
+            g.name = g.manifest.name;
+            g.mainPath = g.manifest.main.empty() ? "" : joinPath(g.appDir, g.manifest.main);
+            appLog("manifest style=native id=%s name=%s version=%s api=%d main=%s window=%s",
+                   g.manifest.id.c_str(), g.manifest.name.c_str(), g.manifest.version.c_str(),
+                   g.manifest.apiVersion, g.mainPath.empty() ? "(none)" : g.mainPath.c_str(),
+                   g.manifest.hasWindow ? g.manifest.windowEntry.c_str() : "(none)");
+        } else {
+            if (!readPackageMeta()) {
+                std::string msg = "Cannot read package.json or app.manifest.json in:\n" + g.appDir;
+                appLog("%s", msg.c_str());
+                if (!getenv("AGAVE_APP_NO_DIALOG"))
+                    MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App", MB_ICONERROR | MB_OK);
+                return 1;
+            }
+            appLog("manifest style=legacy main=%s version=%s", g.mainPath.c_str(), g.version.c_str());
+        }
     }
 
     appLog("appDir=%s main=%s version=%s", g.appDir.c_str(), g.mainPath.c_str(), g.version.c_str());
@@ -3761,10 +4442,38 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     }
     appLog("window class registered");
 
-    if (!startAppRealm()) {
-        if (g.appEngine)
-            antb_engine_destroy(g.appEngine);
-        return 1;
+    if (g.newStyle) {
+        if (!g.mainPath.empty()) {
+            if (!startAppRealm()) {
+                if (g.appEngine) {
+                    antb_engine_destroy(g.appEngine);
+                    g.appEngine = NULL;
+                }
+                return 1;
+            }
+        } else {
+            appLog("native app has no main.js (view-only)");
+        }
+
+        if (g.manifest.hasWindow) {
+            AppWindow* w = createHostWindow(g.manifest.windowEntry, g.manifest.windowTitle,
+                                            g.manifest.width, g.manifest.height,
+                                            g.manifest.capabilities.raw.dump(), true);
+            if (!w) {
+                appLog("initial native window creation failed");
+                if (g.appEngine) {
+                    antb_engine_destroy(g.appEngine);
+                    g.appEngine = NULL;
+                }
+                return 1;
+            }
+        }
+    } else {
+        if (!startAppRealm()) {
+            if (g.appEngine)
+                antb_engine_destroy(g.appEngine);
+            return 1;
+        }
     }
 
     /* Run app.whenReady().then(...) and createWindow(). */

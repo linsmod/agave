@@ -1,0 +1,127 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Native Min</title></head>
+<body>
+<h1>native-min</h1>
+<script>
+(function () {
+  var R = {
+    host: (typeof host === 'object' && !!host && host.__agaveHost === true),
+    realm: (typeof host === 'object' && !!host) ? host.realm : null,
+    info: null,
+    undeclaredLocal: null,
+    undeclaredRaw: null,
+    shellLocal: null,
+    shellRaw: null,
+    shellBadScheme: null,
+    traversal: null,
+    missingEntry: null,
+    cancel: null,
+    ticksBeforeAbort: 0,
+    ticksAtCancel: 0,
+    ticksAfterCancel: 0
+  };
+  var ticks = 0;
+  var timer = setInterval(function () { ticks++; }, 20);
+
+  function codeOf(e) {
+    return (e && e.code) ? e.code : String(e);
+  }
+
+  function stepInfo() {
+    return host.app.info().then(function (info) {
+      R.info = info;
+    }, function (e) {
+      R.info = { error: codeOf(e) };
+    });
+  }
+
+  function stepUndeclared() {
+    return host.paths.data().then(function () {
+      R.undeclaredLocal = 'resolved';
+    }, function (e) {
+      R.undeclaredLocal = codeOf(e);
+    }).then(function () {
+      return host.__test.rawCall('paths', 'data', []);
+    }).then(function () {
+      R.undeclaredRaw = 'resolved';
+    }, function (e) {
+      R.undeclaredRaw = codeOf(e);
+    });
+  }
+
+  function stepShell() {
+    return host.shell.openExternal('https://example.com').then(function () {
+      R.shellLocal = 'resolved';
+    }, function (e) {
+      R.shellLocal = codeOf(e);
+    }).then(function () {
+      return host.__test.rawCall('shell', 'openExternal', ['https://example.com']);
+    }).then(function () {
+      R.shellRaw = 'resolved';
+    }, function (e) {
+      R.shellRaw = codeOf(e);
+    }).then(function () {
+      return host.__test.rawCall('shell', 'openExternal', ['ftp://example.com/x']);
+    }).then(function () {
+      R.shellBadScheme = 'resolved';
+    }, function (e) {
+      R.shellBadScheme = codeOf(e);
+    });
+  }
+
+  function stepWindow() {
+    return host.window.open({ entry: '../outside.html' }).then(function () {
+      R.traversal = 'resolved';
+    }, function (e) {
+      R.traversal = codeOf(e);
+    }).then(function () {
+      return host.window.open({ entry: 'missing.html' });
+    }).then(function () {
+      R.missingEntry = 'resolved';
+    }, function (e) {
+      R.missingEntry = codeOf(e);
+    });
+  }
+
+  function stepDelayCancel() {
+    var ac = new AbortController();
+    R.ticksBeforeAbort = ticks;
+    var p = host.__test.delay(800, { signal: ac.signal });
+    setTimeout(function () {
+      R.ticksAtCancel = ticks;
+      ac.abort();
+    }, 120);
+    return p.then(function () {
+      R.cancel = 'resolved';
+    }, function (e) {
+      R.cancel = codeOf(e);
+    }).then(function () {
+      return new Promise(function (resolve) {
+        setTimeout(function () {
+          R.ticksAfterCancel = ticks;
+          resolve();
+        }, 160);
+      });
+    });
+  }
+
+  function finish() {
+    clearInterval(timer);
+    host.__test.report('native-min', R).then(function () {
+      setTimeout(function () { window.close(); }, 100);
+    }, function () {
+      setTimeout(function () { window.close(); }, 100);
+    });
+  }
+
+  stepInfo()
+    .then(stepUndeclared)
+    .then(stepShell)
+    .then(stepWindow)
+    .then(stepDelayCancel)
+    .then(finish, finish);
+})();
+</script>
+</body>
+</html>
