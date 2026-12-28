@@ -1,0 +1,17 @@
+{
+  "id": "native-m6a-system",
+  "name": "Native M6a System",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "index.html",
+    "title": "Native M6a System",
+    "size": [480, 320]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "lifecycle": ["before-quit"]
+  }
+}

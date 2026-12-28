@@ -479,6 +479,13 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
   * 第二次启动首实例收到 `second-instance` 与 argv/cwd，无重复窗口；无 main 模式与 legacy 模式退出行为不回归。
 
+> **进展（2026-12-28）**：M6a 已落地并通过 `tools/run_app_host_api_tests.ps1` 全量 81 项（0 失败）。实现：
+> - 退出状态机显式枚举 `running → quitting → waiting-tasks → destroying → exited`；`host.app.quit`、最后窗口关闭、`WM_QUERYENDSESSION`、`WM_ENDSESSION` 全部走同一路径；每步写 `[lifecycle] state` 日志，超时写 warn；before-quit 阻止回 `running`。
+> - `before-quit` 完整接线：App Realm 与已注入且具备 `lifecycle.before-quit` 能力的 View 收到事件；`ctx.{reason, requestId, preventDefault(), wait(promise)}`，handler 返回 Promise 与 ctx.wait 均等待；manifest 新增可选 `quitTimeoutMs`（1..60000，默认 5000）。View 新增 `hostReady` 握手避免页面未加载时把丢弃的 eval 当作待应答。
+> - 单实例：`singleInstance:true` 创建 named mutex 与消息专用窗，第二次启动通过 `WM_COPYDATA` 转发 `{args,cwd}` 并退出 0；首实例经 `app.second-instance` 同时支持 `host.lifecycle.on('second-instance')` / `host.app.on('second-instance')`；协议事件注册需 manifest `capabilities.lifecycle` 声明，否则 `E_CAPABILITY`；`singleInstance:false` 不建锁。
+> - 兼容处理：新式模式不再走 1.5s 自动退出兜底；legacy 模式保持原兜底；`native-main-m4` 夹具补充 `before-quit` 等待以覆盖最后窗口关闭后主进程收尾。
+> - 测试夹具：`native-m6a-quit-prevent`（阻止退出后窗口/心跳可交互、ctx.wait 生效、状态日志齐全）、`native-m6a-quit-timeout`（350ms 超时 warn 后退出）、`native-m6a-system`（`WM_QUERYENDSESSION` 走同一路径）、`native-m6a-single`（二启转发 argv/cwd、单窗口）、`native-m6a-nosingle`（无单实例锁 + 能力缺失 `E_CAPABILITY`）。
+
 ### M6b `host.native` + `host.tasks` + `host.log`
 
 

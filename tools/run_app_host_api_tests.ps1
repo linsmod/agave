@@ -1191,7 +1191,209 @@ function Invoke-NativeM5Test {
     }
 }
 
-Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2/M3/M4 native API)"
+function Invoke-NativeM6aTest {
+    $saved = @{}
+    $proc = $null
+    $proc2 = $null
+    try {
+        # 1) before-quit can prevent quit; later quit can wait asynchronously via ctx.wait
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6a-quit-prevent'
+        $runDir = New-RunDir 'native-m6a-quit-prevent'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 10
+        $lines = @(Read-JsonLines $report)
+        $bq = @($lines | Where-Object { $_.tag -eq 'm6a-before-quit' })
+        $prev = $lines | Where-Object { $_.tag -eq 'm6a-prevented' } | Select-Object -First 1
+        $waitDone = $lines | Where-Object { $_.tag -eq 'm6a-wait-done' } | Select-Object -First 1
+        $viewReady = $lines | Where-Object { $_.tag -eq 'm6a-view-ready' } | Select-Object -First 1
+        $afterHb = $false
+        if ($prev) {
+            $afterHb = [bool]($lines | Where-Object {
+                $_.tag -eq 'm6a-hb' -and ([int64]$_.data.at -gt ([int64]$prev.data.at + 150))
+            } | Select-Object -First 1)
+        }
+        $logPath = Join-Path (Join-Path $pathsRoot 'native-m6a-quit-prevent') 'logs\host.log'
+        $log = if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Raw } else { '' }
+        $okPrevent = ($bq.Count -eq 2) -and ($bq[0].data.n -eq 1) -and ($bq[1].data.n -eq 2) -and
+            [bool]$prev -and [bool]$waitDone -and $afterHb -and
+            [bool]$viewReady -and ($viewReady.data.hasLifecycle -eq $true)
+        if ($okPrevent) { Write-Pass 'native-m6a before-quit preventDefault keeps app running and interactive; ctx.wait delays exit' }
+        else { Write-Fail 'native-m6a quit prevent/wait' ("count={0} prev={1} wait={2} afterHb={3}" -f $bq.Count, [bool]$prev, [bool]$waitDone, $afterHb) }
+        $okStates = ($log -match '\[lifecycle\] state running->quitting reason=host\.app\.quit') -and
+            ($log -match '\[lifecycle\] state quitting->running before-quit prevented source=app') -and
+            ($log -match '\[lifecycle\] state quitting->waiting-tasks') -and
+            ($log -match '\[lifecycle\] state waiting-tasks->destroying') -and
+            ($log -match '\[lifecycle\] state destroying->exited')
+        if ($okStates) { Write-Pass 'native-m6a state machine transition logs are ordered and explicit' }
+        else { Write-Fail 'native-m6a state transition logs' $log.Substring([Math]::Max(0, $log.Length - 1200)) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6a quit-prevent exits cleanly after allowed quit' }
+        else { Write-Fail 'native-m6a quit-prevent exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 2) manifest quitTimeoutMs bounds before-quit wait; warn logged before forced exit
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6a-quit-timeout'
+        $runDir = New-RunDir 'native-m6a-quit-timeout'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 8
+        $sw.Stop()
+        $lines = @(Read-JsonLines $report)
+        $bq = $lines | Where-Object { $_.tag -eq 'm6a-timeout-before-quit' } | Select-Object -First 1
+        $logPath = Join-Path (Join-Path $pathsRoot 'native-m6a-quit-timeout') 'logs\host.log'
+        $log = if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Raw } else { '' }
+        $okTimeout = [bool]$bq -and ($bq.data.reason -eq 'host.app.quit') -and
+            ($log -match '\[lifecycle\] warn before-quit timeout after 350ms; continuing quit') -and
+            ($sw.ElapsedMilliseconds -lt 4000)
+        if ($okTimeout) { Write-Pass 'native-m6a before-quit timeout warns and continues using quitTimeoutMs' "elapsedMs=$($sw.ElapsedMilliseconds)" }
+        else { Write-Fail 'native-m6a quit timeout' ("bq={0} elapsed={1} logTail={2}" -f [bool]$bq, $sw.ElapsedMilliseconds, $log.Substring([Math]::Max(0, $log.Length - 800))) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6a timeout fixture exits cleanly' }
+        else { Write-Fail 'native-m6a timeout exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 3) WM_QUERYENDSESSION enters the same quit state machine
+        if (-not ('AgaveWinMsg' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class AgaveWinMsg {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+}
+'@
+        }
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6a-system'
+        $runDir = New-RunDir 'native-m6a-system'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $deadline = (Get-Date).AddSeconds(5)
+        while ((Get-Date) -lt $deadline) {
+            $lines = @(Read-JsonLines $report)
+            if ($lines | Where-Object { $_.tag -eq 'm6a-system-view-ready' }) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $hwnd = [IntPtr]::Zero
+        for ($i = 0; $i -lt 20 -and $hwnd -eq [IntPtr]::Zero; ++$i) {
+            $proc.Refresh()
+            $hwnd = $proc.MainWindowHandle
+            if ($hwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
+        }
+        $res = [IntPtr]::Zero
+        $sent = [AgaveWinMsg]::SendMessageTimeout($hwnd, 0x0011, [IntPtr]::Zero, [IntPtr]::Zero, 2, 3000, [ref]$res)
+        $exited = Wait-ProcessExit $proc 8
+        $lines = @(Read-JsonLines $report)
+        $bq = $lines | Where-Object { $_.tag -eq 'm6a-system-before-quit' } | Select-Object -First 1
+        $logPath = Join-Path (Join-Path $pathsRoot 'native-m6a-system') 'logs\host.log'
+        $log = if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Raw } else { '' }
+        $okSys = ($hwnd -ne [IntPtr]::Zero) -and ($sent -and $sent.ToInt64() -ne 0) -and ($res.ToInt64() -eq 1) -and
+            [bool]$bq -and ($bq.data.reason -eq 'wm-queryendsession') -and
+            ($log -match '\[lifecycle\] WM_QUERYENDSESSION') -and
+            ($log -match '\[lifecycle\] state running->quitting reason=wm-queryendsession')
+        if ($okSys) { Write-Pass 'native-m6a WM_QUERYENDSESSION routed through before-quit state machine' }
+        else { Write-Fail 'native-m6a WM_QUERYENDSESSION' ("hwnd={0} sent={1} res={2} bq={3}" -f $hwnd, $sent, $res, ($bq | ConvertTo-Json -Depth 5 -Compress)) }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m6a system-shutdown fixture exits cleanly' }
+        else { Write-Fail 'native-m6a system exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 4) singleInstance: second launch forwards args/cwd and exits without a duplicate window
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6a-single'
+        $runDir = New-RunDir 'native-m6a-single'
+        $pathsRoot = Join-Path $runDir 'paths'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report1 = Join-Path $runDir 'report1.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report1 (Join-Path $runDir 'out1.txt') (Join-Path $runDir 'err1.txt') @('firstarg')
+        $ready = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline) {
+            $ready = @(Read-JsonLines $report1) | Where-Object { $_.tag -eq 'm6a-single-ready' } | Select-Object -First 1
+            if ($ready) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $okReady = [bool]$ready -and ($ready.data.singleInstance -eq $true) -and (@($ready.data.args) -contains 'firstarg')
+        if ($okReady) { Write-Pass 'native-m6a singleInstance first instance owns lock' }
+        else { Write-Fail 'native-m6a singleInstance ready' ($ready | ConvertTo-Json -Depth 5 -Compress) }
+
+        $report2 = Join-Path $runDir 'report2.jsonl'
+        $env:AGAVE_HOST_TEST_REPORT = $report2
+        $argList2 = @(('"{0}"' -f $dir), 'second', '--flag')
+        $proc2 = Start-Process -FilePath $exe -ArgumentList $argList2 -WorkingDirectory $root -PassThru `
+            -RedirectStandardOutput (Join-Path $runDir 'out2.txt') -RedirectStandardError (Join-Path $runDir 'err2.txt')
+        $exited2 = Wait-ProcessExit $proc2 8
+        if ($exited2 -and $proc2.ExitCode -eq 0) { Write-Pass 'native-m6a second instance forwards and exits 0' }
+        else { Write-Fail 'native-m6a second instance exit' "exited=$($proc2.HasExited) code=$($proc2.ExitCode)"; Stop-TestProcess $proc2 }
+
+        $secondRep = $null
+        $deadline = (Get-Date).AddSeconds(5)
+        while ((Get-Date) -lt $deadline) {
+            $secondRep = @(Read-JsonLines $report1) | Where-Object { $_.tag -eq 'm6a-second-instance' } | Select-Object -First 1
+            if ($secondRep) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $expectedCwd = (Resolve-Path -LiteralPath $root).Path.TrimEnd('\')
+        $actualCwd = if ($secondRep) { [string]$secondRep.data.cwd } else { '' }
+        $args2 = if ($secondRep) { @($secondRep.data.args) } else { @() }
+        $cwdOk = $actualCwd.Replace('/','\').TrimEnd('\').ToLowerInvariant() -eq $expectedCwd.ToLowerInvariant()
+        $logPath = Join-Path (Join-Path $pathsRoot 'native-m6a-single') 'logs\host.log'
+        $log = if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Raw } else { '' }
+        $createdCount = ([regex]::Matches($log, 'host window created id=')).Count
+        $firstAlive = -not $proc.HasExited
+        $okForward = [bool]$secondRep -and ($args2 -contains 'second') -and ($args2 -contains '--flag') -and
+            $cwdOk -and $firstAlive -and ($createdCount -eq 1)
+        if ($okForward) { Write-Pass 'native-m6a second-instance delivered argv/cwd; first instance stays single-window' }
+        else { Write-Fail 'native-m6a second-instance delivery' ("rep={0} cwd={1} expected={2} firstAlive={3} windows={4}" -f ($secondRep | ConvertTo-Json -Depth 5 -Compress), $actualCwd, $expectedCwd, $firstAlive, $createdCount) }
+        Stop-TestProcess $proc
+
+        # 5) singleInstance:false does not lock; lifecycle capability is required for listeners
+        $dir = Join-Path $root 'examples\app_host\tests\native-m6a-nosingle'
+        $runDir = New-RunDir 'native-m6a-nosingle'
+        $pathsRoot1 = Join-Path $runDir 'paths1'
+        $pathsRoot2 = Join-Path $runDir 'paths2'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot1
+        } $saved
+        $report1 = Join-Path $runDir 'report1.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report1 (Join-Path $runDir 'out1.txt') (Join-Path $runDir 'err1.txt')
+        $env:AGAVE_HOST_PATHS_ROOT = $pathsRoot2
+        $report2 = Join-Path $runDir 'report2.jsonl'
+        $proc2 = Start-NativeFixtureProcess $dir $report2 (Join-Path $runDir 'out2.txt') (Join-Path $runDir 'err2.txt')
+        $r1 = @(Read-JsonLines $report1) | Where-Object { $_.tag -eq 'm6a-nosingle-ready' } | Select-Object -First 1
+        $r2 = @(Read-JsonLines $report2) | Where-Object { $_.tag -eq 'm6a-nosingle-ready' } | Select-Object -First 1
+        $okMulti = [bool]$r1 -and [bool]$r2 -and (-not $proc.HasExited) -and (-not $proc2.HasExited) -and
+            ($r1.data.deniedCode -eq 'E_CAPABILITY') -and ($r2.data.deniedCode -eq 'E_CAPABILITY')
+        if ($okMulti) { Write-Pass 'native-m6a singleInstance:false allows second instance; lifecycle capability enforced' }
+        else { Write-Fail 'native-m6a no-single/capability' ("r1={0} r2={1} alive1={2} alive2={3}" -f ($r1 | ConvertTo-Json -Depth 4 -Compress), ($r2 | ConvertTo-Json -Depth 4 -Compress), (-not $proc.HasExited), (-not $proc2.HasExited)) }
+        Stop-TestProcess $proc
+        Stop-TestProcess $proc2
+    } finally {
+        Stop-TestProcess $proc
+        Stop-TestProcess $proc2
+        Restore-TestEnv $saved
+    }
+}
+
+Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2/M3/M4/M5/M6a native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
 } else {
@@ -1207,6 +1409,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM4Test
         Invoke-NativeMainM4Test
         Invoke-NativeM5Test
+        Invoke-NativeM6aTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }

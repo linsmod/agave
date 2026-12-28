@@ -908,6 +908,7 @@ struct AppWindow {
     int minHeight = 0;
     bool shown = false;
     bool readySent = false;
+    bool hostReady = false;
     int lastMaximized = 0;
     bool minimized = false;
     bool fullscreen = false;
@@ -1005,6 +1006,14 @@ struct PendingServiceEvent {
     bool coalesce = false;
 };
 
+enum QuitState {
+    QuitRunning = 0,
+    QuitQuitting = 1,
+    QuitWaitingTasks = 2,
+    QuitDestroying = 3,
+    QuitExited = 4
+};
+
 struct AppState {
     HINSTANCE instance = NULL;
     std::string exeDir;
@@ -1044,6 +1053,16 @@ struct AppState {
     DWORD lastWindowClosedTick = 0;
     bool quitPosted = false;
     bool quitting = false;
+
+    QuitState quitState = QuitRunning;
+    std::string quitReason;
+    int quitRequestId = 1;
+    DWORD quitDeadline = 0;
+    std::vector<int> quitPendingSources;
+    std::deque<std::string> pendingSecondInstance;
+    std::string instanceKey;
+    HANDLE instanceMutex = NULL;
+    HWND instanceWnd = NULL;
     ULONG_PTR gdiplusToken = 0;
     bool gdiplusStarted = false;
     int systemDpi = 96;
@@ -1053,6 +1072,8 @@ static AppState g;
 
 static void invalidateWindowFsResources(int windowId);
 static void invalidateWindowServiceResources(int windowId);
+static bool windowCapabilityAllows(const AppWindow* w, const std::string& module,
+                                   const std::string& method);
 
 static AppWindow* findWindow(int id)
 {
@@ -1551,6 +1572,283 @@ static void requestCloseWindow(AppWindow* w)
     appLog("[window] closing request id=%d window=%d", w->closeRequestId, w->id);
 }
 
+/* ------------------------------------------------------------------------- */
+/* M6a: explicit quit state machine + single-instance forwarding             */
+/* ------------------------------------------------------------------------- */
+
+static const char* quitStateName(QuitState s)
+{
+    switch (s) {
+    case QuitRunning: return "running";
+    case QuitQuitting: return "quitting";
+    case QuitWaitingTasks: return "waiting-tasks";
+    case QuitDestroying: return "destroying";
+    case QuitExited: return "exited";
+    }
+    return "?";
+}
+
+static int quitTimeoutMs()
+{
+    return g.manifest.quitTimeoutMs > 0 ? g.manifest.quitTimeoutMs : 5000;
+}
+
+static bool quitSourcePending(int source)
+{
+    for (size_t i = 0; i < g.quitPendingSources.size(); ++i) {
+        if (g.quitPendingSources[i] == source)
+            return true;
+    }
+    return false;
+}
+
+static void quitRemovePendingSource(int source)
+{
+    for (size_t i = 0; i < g.quitPendingSources.size(); ++i) {
+        if (g.quitPendingSources[i] == source) {
+            g.quitPendingSources.erase(g.quitPendingSources.begin() + (long)i);
+            return;
+        }
+    }
+}
+
+static void quitTargetBeforeQuit(int source, const std::string& payloadJson)
+{
+    if (!quitSourcePending(source))
+        g.quitPendingSources.push_back(source);
+    if (source < 0)
+        queueHostEvent(true, 0, "lifecycle.before-quit", payloadJson);
+    else
+        queueHostEvent(false, source, "lifecycle.before-quit", payloadJson);
+}
+
+static void requestQuit(const char* reason)
+{
+    if (!g.newStyle) {
+        g.quitting = true;
+        if (!g.quitPosted) {
+            g.quitPosted = true;
+            PostQuitMessage(0);
+        }
+        return;
+    }
+    if (g.quitState != QuitRunning) {
+        appLog("[lifecycle] quit ignored reason=%s state=%s",
+               reason ? reason : "unknown", quitStateName(g.quitState));
+        return;
+    }
+
+    g.quitReason = reason ? reason : "unknown";
+    appLog("[lifecycle] state running->quitting reason=%s", g.quitReason.c_str());
+    g.quitState = QuitQuitting;
+    g.quitPendingSources.clear();
+    g.quitRequestId++;
+    g.quitDeadline = GetTickCount() + (DWORD)quitTimeoutMs();
+
+    apphost::Json payload = apphost::Json::makeObject();
+    payload.set("reason", apphost::Json::makeString(g.quitReason));
+    payload.set("requestId", apphost::Json::makeNumber(g.quitRequestId));
+    std::string pj = payload.dump();
+
+    if (g.appEngine)
+        quitTargetBeforeQuit(-1, pj);
+    for (size_t i = 0; i < g.windows.size(); ++i) {
+        AppWindow* w = g.windows[i];
+        if (w && w->view && w->hostReady &&
+            windowCapabilityAllows(w, "lifecycle", "before-quit"))
+            quitTargetBeforeQuit(w->id, pj);
+    }
+    if (g.quitPendingSources.empty()) {
+        appLog("[lifecycle] no before-quit listeners; continuing");
+    }
+}
+
+static void advanceQuitState()
+{
+    if (!g.newStyle)
+        return;
+    DWORD now = GetTickCount();
+
+    if (g.quitState == QuitQuitting) {
+        if (!g.quitPendingSources.empty()) {
+            if ((LONG)(now - g.quitDeadline) < 0)
+                return;
+            appLog("[lifecycle] warn before-quit timeout after %dms; continuing quit",
+                   quitTimeoutMs());
+            g.quitPendingSources.clear();
+        }
+        appLog("[lifecycle] state quitting->waiting-tasks");
+        g.quitState = QuitWaitingTasks;
+        g.quitDeadline = GetTickCount() + (DWORD)quitTimeoutMs();
+    }
+
+    if (g.quitState == QuitWaitingTasks) {
+        /* M6b hooks the background task registry into this state. */
+        appLog("[lifecycle] state waiting-tasks->destroying");
+        g.quitState = QuitDestroying;
+    }
+
+    if (g.quitState == QuitDestroying) {
+        std::vector<AppWindow*> copy = g.windows;
+        for (size_t i = 0; i < copy.size(); ++i) {
+            if (copy[i] && copy[i]->hwnd)
+                DestroyWindow(copy[i]->hwnd);
+        }
+        appLog("[lifecycle] state destroying->exited");
+        g.quitState = QuitExited;
+        PostQuitMessage(0);
+    }
+}
+
+static const wchar_t* kInstanceWindowClass = L"AgaveAppHostInstanceWindow";
+
+static LRESULT CALLBACK instanceWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_COPYDATA) {
+        COPYDATASTRUCT* cds = (COPYDATASTRUCT*)lParam;
+        if (cds && cds->lpData && cds->cbData > 0) {
+            g.pendingSecondInstance.push_back(
+                std::string((const char*)cds->lpData, (size_t)cds->cbData));
+            return TRUE;
+        }
+        return FALSE;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+static std::string makeInstanceKey()
+{
+    std::string dir = g.appDir;
+    for (size_t i = 0; i < dir.size(); ++i) {
+        if (dir[i] >= 'A' && dir[i] <= 'Z')
+            dir[i] = (char)(dir[i] - 'A' + 'a');
+        else if (dir[i] == '/')
+            dir[i] = '\\';
+    }
+    std::string seed = g.manifest.id + "|" + dir;
+    unsigned long long h = 1469598103934665603ULL;
+    for (size_t i = 0; i < seed.size(); ++i) {
+        h ^= (unsigned char)seed[i];
+        h *= 1099511628211ULL;
+    }
+    char buf[64];
+    snprintf(buf, sizeof(buf), "AgaveAppHost-%016llx", h);
+    return std::string(buf);
+}
+
+static bool forwardToFirstInstance()
+{
+    std::string payload;
+    {
+        apphost::Json o = apphost::Json::makeObject();
+        apphost::Json arr = apphost::Json::makeArray();
+        for (size_t i = 0; i < g.launchArgs.size(); ++i)
+            arr.items.push_back(apphost::Json::makeString(g.launchArgs[i]));
+        o.set("args", arr);
+        wchar_t cwdBuf[MAX_PATH * 2];
+        DWORD n = GetCurrentDirectoryW(MAX_PATH * 2, cwdBuf);
+        o.set("cwd", apphost::Json::makeString(
+            n > 0 ? wideToUtf8(std::wstring(cwdBuf, n)) : std::string()));
+        payload = o.dump();
+    }
+
+    std::wstring title = utf8ToWide(g.instanceKey);
+    for (int attempt = 0; attempt < 30; ++attempt) {
+        HWND h = FindWindowExW(HWND_MESSAGE, NULL, kInstanceWindowClass, title.c_str());
+        if (h) {
+            COPYDATASTRUCT cds;
+            memset(&cds, 0, sizeof(cds));
+            cds.dwData = 0x41474156u;
+            cds.cbData = (DWORD)payload.size();
+            cds.lpData = (void*)payload.data();
+            DWORD_PTR result = 0;
+            LRESULT sent = SendMessageTimeoutW(h, WM_COPYDATA, 0, (LPARAM)&cds,
+                                               SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &result);
+            if (sent && result) {
+                appLog("[single-instance] forwarded args/cwd to existing instance");
+                return true;
+            }
+        }
+        Sleep(100);
+    }
+    appLog("[single-instance] warn existing lock found but first instance window unreachable");
+    return false;
+}
+
+/* Returns false when this process is a second instance and should exit 0. */
+static bool setupSingleInstance()
+{
+    if (!g.newStyle || !g.manifest.singleInstance)
+        return true;
+
+    g.instanceKey = makeInstanceKey();
+    std::wstring mutexName = L"Local\\" + utf8ToWide(g.instanceKey);
+    HANDLE mutex = CreateMutexW(NULL, TRUE, mutexName.c_str());
+    DWORD err = GetLastError();
+    if (mutex && err == ERROR_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        forwardToFirstInstance();
+        return false;
+    }
+    if (!mutex) {
+        appLog("[single-instance] warn CreateMutex failed err=%lu; continuing without lock",
+               (unsigned long)err);
+        return true;
+    }
+    g.instanceMutex = mutex;
+
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = instanceWndProc;
+    wc.hInstance = g.instance;
+    wc.lpszClassName = kInstanceWindowClass;
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        appLog("[single-instance] warn RegisterClass failed err=%lu",
+               (unsigned long)GetLastError());
+    }
+    std::wstring keyW = utf8ToWide(g.instanceKey);
+    g.instanceWnd = CreateWindowExW(0, kInstanceWindowClass, keyW.c_str(), 0,
+                                    0, 0, 0, 0, HWND_MESSAGE, NULL, g.instance, NULL);
+    if (!g.instanceWnd) {
+        appLog("[single-instance] warn message window create failed err=%lu",
+               (unsigned long)GetLastError());
+    } else {
+        appLog("[single-instance] acquired lock key=%s", g.instanceKey.c_str());
+    }
+    return true;
+}
+
+static void cleanupSingleInstance()
+{
+    if (g.instanceWnd) {
+        DestroyWindow(g.instanceWnd);
+        g.instanceWnd = NULL;
+    }
+    if (g.instanceMutex) {
+        ReleaseMutex(g.instanceMutex);
+        CloseHandle(g.instanceMutex);
+        g.instanceMutex = NULL;
+    }
+}
+
+static void pumpSecondInstance()
+{
+    while (!g.pendingSecondInstance.empty()) {
+        std::string payload = g.pendingSecondInstance.front();
+        g.pendingSecondInstance.pop_front();
+        appLog("[single-instance] received second-instance event");
+        if (g.appEngine && g.manifest.capabilities.allows("lifecycle", "second-instance"))
+            queueHostEvent(true, 0, "app.second-instance", payload);
+        for (size_t i = 0; i < g.windows.size(); ++i) {
+            AppWindow* w = g.windows[i];
+            if (w && w->view && w->hostReady &&
+                windowCapabilityAllows(w, "lifecycle", "second-instance"))
+                queueHostEvent(false, w->id, "app.second-instance", payload);
+        }
+    }
+}
+
 /* The webview child covers the entire client area (including the custom
  * titlebar), so Windows sends WM_NCHITTEST to the child before the host
  * window.  Evaluate the host's resize/drag hit test here and return
@@ -1855,6 +2153,22 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             DestroyWindow(hwnd);
         return 0;
 
+    case WM_QUERYENDSESSION:
+        if (g.newStyle) {
+            appLog("[lifecycle] WM_QUERYENDSESSION");
+            if (g.quitState == QuitRunning)
+                requestQuit("wm-queryendsession");
+        }
+        return TRUE;
+
+    case WM_ENDSESSION:
+        if (g.newStyle && wParam) {
+            appLog("[lifecycle] WM_ENDSESSION end=%lu", (unsigned long)wParam);
+            if (g.quitState == QuitRunning)
+                requestQuit("wm-endsession");
+        }
+        return 0;
+
     case WM_DESTROY:
         if (w) {
             w->closingPending = false;
@@ -1871,7 +2185,23 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             invalidateWindowFsResources(w->id);
             invalidateWindowServiceResources(w->id);
             queueWindowEvent(w, "closed");
-            g.lastWindowClosedTick = GetTickCount();
+            if (g.newStyle) {
+                if (g.quitState == QuitQuitting)
+                    quitRemovePendingSource(w->id);
+                if (g.quitState == QuitRunning) {
+                    bool anyAlive = false;
+                    for (size_t i = 0; i < g.windows.size(); ++i) {
+                        if (g.windows[i] && g.windows[i]->hwnd) {
+                            anyAlive = true;
+                            break;
+                        }
+                    }
+                    if (!anyAlive)
+                        requestQuit("last-window-closed");
+                }
+            } else {
+                g.lastWindowClosedTick = GetTickCount();
+            }
         }
         return 0;
 
@@ -3562,6 +3892,10 @@ static std::string nativeHandle(const std::string& op, const std::string& arg)
     }
 
     if (op == "app.quit") {
+        if (g.newStyle) {
+            requestQuit("app.quit");
+            return "{\"ok\":true}";
+        }
         g.quitting = true;
 
         if (!g.quitPosted) {
@@ -5999,11 +6333,15 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
 
     if (module == "app" && method == "quit") {
         respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
-        g.quitting = true;
-        if (!g.quitPosted) {
-            g.quitPosted = true;
-            appLog("host.app.quit");
-            PostQuitMessage(0);
+        if (g.newStyle) {
+            requestQuit("host.app.quit");
+        } else {
+            g.quitting = true;
+            if (!g.quitPosted) {
+                g.quitPosted = true;
+                appLog("host.app.quit");
+                PostQuitMessage(0);
+            }
         }
         return;
     }
@@ -6412,6 +6750,22 @@ static void pumpHostBroker(void)
         }
         const Json* kindv = env.find("kind");
         std::string kind = (kindv && kindv->isString()) ? kindv->string : "";
+        if (kind == "hostReady") {
+            if (!src.appRealm) {
+                AppWindow* w = findWindow(src.windowId);
+                if (w) {
+                    w->hostReady = true;
+                    if (g.quitState == QuitQuitting && !src.appRealm &&
+                        quitSourcePending(src.windowId) && w->view) {
+                        /* before-quit was queued before host.js existed; the
+                         * first delivery was dropped. Do not wait for a reply
+                         * the page never saw. */
+                        quitRemovePendingSource(src.windowId);
+                    }
+                }
+            }
+            continue;
+        }
         if (kind == "closeResp") {
             const Json* idv = env.find("id");
             int id = (idv && idv->isNumber()) ? (int)idv->number : 0;
@@ -6426,6 +6780,26 @@ static void pumpHostBroker(void)
                         DestroyWindow(w->hwnd);
                 } else {
                     appLog("[window] closing blocked id=%d window=%d", id, w->id);
+                }
+            }
+            continue;
+        }
+        if (kind == "lifecycleResp") {
+            const Json* idv = env.find("id");
+            int id = (idv && idv->isNumber()) ? (int)idv->number : 0;
+            const Json* allowv = env.find("allow");
+            bool allow = allowv && allowv->isBool() && allowv->boolean;
+            int source = src.appRealm ? -1 : src.windowId;
+            if (g.quitState == QuitQuitting && id == g.quitRequestId &&
+                quitSourcePending(source)) {
+                quitRemovePendingSource(source);
+                if (!allow) {
+                    appLog("[lifecycle] state quitting->running before-quit prevented source=%s",
+                           source < 0 ? "app" : "window");
+                    g.quitState = QuitRunning;
+                    g.quitPendingSources.clear();
+                    g.quitDeadline = 0;
+                    g.quitReason.clear();
                 }
             }
             continue;
@@ -6553,10 +6927,12 @@ static void pumpHostBroker(void)
     pumpFsOps();
     pollFsWatchers(now);
     pumpServiceEvents();
+    advanceQuitState();
 }
 
 static void pumpApp(void)
 {
+    pumpSecondInstance();
     pumpHostBroker();
     agbMemMapProbe();
     agbMemHeapProbe();
@@ -6564,28 +6940,6 @@ static void pumpApp(void)
     agbHeapTrimProbe();
     agbMemStatsProbe();
     if (!g.appEngine) {
-        /* No App Realm (new-style app without main.js, or before it exists):
-         * keep pumping the Win32 loop while windows are alive. lastWindowClosedTick
-         * is 0 until the last window actually closed; comparing against 0 made
-         * this branch post WM_QUIT immediately at startup. */
-        if (!g.quitPosted && g.lastWindowClosedTick &&
-            GetTickCount() - g.lastWindowClosedTick > 1500) {
-            bool anyAlive = false;
-
-            for (size_t i = 0; i < g.windows.size(); ++i) {
-                if (g.windows[i] && g.windows[i]->hwnd) {
-                    anyAlive = true;
-                    break;
-                }
-            }
-
-            if (!anyAlive) {
-                appLog("all windows closed and app did not quit; exiting");
-                g.quitting = true;
-                g.quitPosted = true;
-                PostQuitMessage(0);
-            }
-        }
         return;
     }
 
@@ -6622,19 +6976,17 @@ static void pumpApp(void)
         pushEvalToView(sample);
     }
 
-    /* Safety net: if the last window is gone and the app never quit itself,
-     * leave instead of running an invisible message loop forever. */
-    if (!g.quitting && g.lastWindowClosedTick &&
+    /* Legacy Electron-style apps keep their historical 1.5s auto-exit safety
+     * net; new-style apps go through the explicit M6a quit state machine. */
+    if (!g.newStyle && !g.quitting && g.lastWindowClosedTick &&
         GetTickCount() - g.lastWindowClosedTick > 1500) {
         bool anyAlive = false;
-
         for (size_t i = 0; i < g.windows.size(); ++i) {
             if (g.windows[i] && g.windows[i]->hwnd) {
                 anyAlive = true;
                 break;
             }
         }
-
         if (!anyAlive) {
             appLog("all windows closed and app did not quit; exiting");
             g.quitting = true;
@@ -7030,6 +7382,16 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
             }
             initHostLogFile();
             appLog("=== app host log %s ===", g.logPath.c_str());
+            if (!setupSingleInstance()) {
+                appLog("second instance forwarded arguments; exiting");
+                cleanupSingleInstance();
+                if (g_logFile) {
+                    fclose(g_logFile);
+                    g_logFile = NULL;
+                }
+                CoUninitialize();
+                return 0;
+            }
         } else {
             if (!readPackageMeta()) {
                 std::string msg = "Cannot read package.json or app.manifest.json in:\n" + g.appDir;
@@ -7164,6 +7526,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
 
     if (g.gdiplusStarted)
         GdiplusShutdown(g.gdiplusToken);
+
+    cleanupSingleInstance();
 
     CoUninitialize();
 

@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M6a Quit Prevent</title></head>
+<body>
+<script>
+(function () {
+  var n = 0;
+  try { host.__test.report('m6a-view-ready', { hasLifecycle: !!host.lifecycle }); } catch (e) {}
+  setInterval(function () {
+    n++;
+    try { host.__test.report('m6a-hb', { n: n, at: Date.now() }); } catch (e2) {}
+  }, 100);
+})();
+</script>
+</body>
+</html>

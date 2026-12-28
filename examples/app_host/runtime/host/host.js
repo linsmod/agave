@@ -267,6 +267,57 @@
     Promise.all(wrapped).then(done, done);
   }
 
+  function handleBeforeQuit(payload) {
+    var ctx = {
+      type: 'before-quit',
+      reason: (payload && typeof payload.reason === 'string') ? payload.reason : '',
+      requestId: payload ? payload.requestId : 0,
+      defaultPrevented: false,
+      waits: [],
+      preventDefault: function () { this.defaultPrevented = true; },
+      wait: function (promise) {
+        if (promise && typeof promise.then === 'function')
+          this.waits.push(promise);
+      }
+    };
+    var list = eventListeners['lifecycle.before-quit'];
+    var returned = [];
+    if (list) {
+      var copy = list.slice(0);
+      for (var i = 0; i < copy.length; ++i) {
+        try {
+          var r = copy[i](ctx);
+          if (r && typeof r.then === 'function')
+            returned.push(r);
+        } catch (e) {}
+      }
+    }
+    function wrap(p) {
+      return Promise.resolve(p).then(function () { return null; },
+                                     function () { return null; });
+    }
+    function drainWaits(seen) {
+      if (ctx.waits.length <= seen)
+        return Promise.resolve();
+      var next = ctx.waits.slice(seen);
+      return Promise.all(next.map(wrap)).then(function () {
+        return drainWaits(seen + next.length);
+      });
+    }
+    function finish() {
+      try {
+        sendEnvelope({
+          kind: 'lifecycleResp',
+          id: ctx.requestId,
+          allow: !ctx.defaultPrevented
+        });
+      } catch (e2) {}
+    }
+    Promise.all(returned.map(wrap)).then(function () {
+      return drainWaits(0);
+    }).then(finish, finish);
+  }
+
   function deliver(raw) {
     var msg;
 
@@ -307,6 +358,10 @@
         handleClosing(payload || {});
         return;
       }
+      if (msg.name === 'lifecycle.before-quit') {
+        handleBeforeQuit(payload || {});
+        return;
+      }
       dispatchEvent(msg.name, payload);
     }
   }
@@ -326,7 +381,14 @@
     quit: function () { return req('app', 'quit', []); },
     singleInstance: !!(CFG.app && CFG.app.singleInstance),
     args: (CFG.app && Array.isArray(CFG.app.args)) ? CFG.app.args.slice(0) : [],
-    on: function (name, fn) { return addListener('app.' + String(name), fn); }
+    on: function (name, fn) {
+      if (String(name) === 'second-instance' &&
+          !capabilityAllows('lifecycle', 'second-instance')) {
+        throw new HostError('E_CAPABILITY',
+          'capability not declared: lifecycle.second-instance');
+      }
+      return addListener('app.' + String(name), fn);
+    }
   };
 
   function makeWindowHandle(info) {
@@ -863,8 +925,13 @@
 
   host.lifecycle = {
     on: function (name, fn) {
-      var key = String(name) === 'second-instance' ? 'app.second-instance'
-                                                   : 'lifecycle.' + String(name);
+      var nm = String(name);
+      if (!capabilityAllows('lifecycle', nm)) {
+        throw new HostError('E_CAPABILITY',
+          'capability not declared: lifecycle.' + nm);
+      }
+      var key = nm === 'second-instance' ? 'app.second-instance'
+                                         : 'lifecycle.' + nm;
       return addListener(key, fn);
     }
   };
@@ -895,4 +962,6 @@
   host.realm = CFG.realm || 'view';
 
   G.host = host;
+
+  try { sendEnvelope({ kind: 'hostReady', realm: host.realm }); } catch (e) {}
 })();

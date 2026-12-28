@@ -27,6 +27,7 @@ struct HostManifest {
     int height = 720;
     int apiVersion = 1;
     bool singleInstance = false;
+    int quitTimeoutMs = 5000;
     CapabilitySet capabilities;
 };
 

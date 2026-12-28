@@ -18,6 +18,24 @@
   var childId = 0;
   var childClosed = false;
   var dataRoot = null;
+  var cleanupDone = false;
+  var releaseCleanup = null;
+
+  host.lifecycle.on('before-quit', function (ctx) {
+    if (!cleanupDone) {
+      ctx.wait(new Promise(function (resolve) { releaseCleanup = resolve; }));
+    }
+  });
+
+  function finish() {
+    cleanupDone = true;
+    if (releaseCleanup) {
+      var release = releaseCleanup;
+      releaseCleanup = null;
+      release();
+    }
+    return host.__test.report('native-main-m4', R);
+  }
 
   function codeOf(e) { return (e && e.code) ? e.code : String(e); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -85,9 +103,9 @@
       R.errors.push('parent-list:' + codeOf(e));
     });
   }).then(function () {
-    return host.__test.report('native-main-m4', R);
+    return finish();
   }, function (e) {
     R.errors.push('fatal:' + codeOf(e));
-    return host.__test.report('native-main-m4', R);
+    return finish();
   });
 })();

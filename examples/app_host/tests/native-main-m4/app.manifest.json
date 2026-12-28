@@ -9,6 +9,7 @@
     "window": true,
     "paths": true,
     "dialog": true,
-    "fs": true
+    "fs": true,
+    "lifecycle": ["before-quit"]
   }
 }

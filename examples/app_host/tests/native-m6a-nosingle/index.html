@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M6a No Single</title></head>
+<body>
+<script>
+(function () {
+  var deniedCode = 'none';
+  try { host.lifecycle.on('before-quit', function () {}); } catch (e) { deniedCode = e && e.code ? e.code : String(e); }
+  try { host.__test.report('m6a-nosingle-ready', { deniedCode: deniedCode, at: Date.now() }); } catch (e2) {}
+})();
+</script>
+</body>
+</html>

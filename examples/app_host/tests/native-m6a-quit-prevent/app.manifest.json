@@ -1,0 +1,17 @@
+{
+  "id": "native-m6a-quit-prevent",
+  "name": "Native M6a Quit Prevent",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "index.html",
+    "title": "Native M6a Quit Prevent",
+    "size": [520, 360]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "lifecycle": ["before-quit"]
+  }
+}

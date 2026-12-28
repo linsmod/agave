@@ -44,6 +44,7 @@
   "apiVersion": 1,
   "main": "main.js",
   "singleInstance": false,
+  "quitTimeoutMs": 5000,
   "window": {
     "entry": "web/index.html",
     "title": "LanPreview",
@@ -68,6 +69,8 @@
 - `id`：必填，全局唯一应用标识；用于路径隔离、secrets AAD 与日志。
 - `main`：可省略；省略时不创建 App Realm 业务脚本，按 `window` 打开页面。
 - `window.entry`：必须是应用资源根内相对路径。
+- `singleInstance`：可选布尔，`true` 时通过 named mutex + 消息窗 `WM_COPYDATA` 唤醒首实例，第二次启动转发 `{args, cwd}` 后退出 0。
+- `quitTimeoutMs`：可选整数 1..60000，默认 5000；约束 `before-quit` 与任务等待的总超时，超时写 warn 后继续退出。
 - `capabilities`：按服务 / 方法声明；`true` 表示该服务 v1 全部方法；数组为白名单；未声明即未授权。
 - 解析必须使用递归 JSON 解析器并带行列定位，禁止继续用扁平 key 扫描。
 
@@ -185,17 +188,26 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
 ## 8. 生命周期、任务与退出
 
-`host.lifecycle.on('before-quit', async (ctx) => { ... })`：处理器可异步准备、`ctx.wait(promise)` 请求等待、或阻止本次退出（状态回 `running`）。
+`host.lifecycle.on('before-quit', async (ctx) => { ... })`：处理器接收 `ctx`：
+- `ctx.reason`：退出入口（`host.app.quit` / `last-window-closed` / `wm-queryendsession` 等）；
+- `ctx.preventDefault()`：阻止本次退出，状态回 `running`，窗口与应用保持可交互；
+- `ctx.wait(promise)`：登记需等待的异步准备；处理器返回的 Promise 也会被等待；
+- 超时（manifest `quitTimeoutMs`，默认 5000ms）写 warn 日志后继续退出。
 
-`host.tasks`：后台长任务必须登记（名称、取消信号、完成 Promise、进度事件）；退出时对未完成任务发取消信号并按超时等待（默认 5s，可由 app 配置）。
+`host.lifecycle.on('second-instance', (payload) => ...)` / `host.app.on('second-instance', ...)`：需 manifest `capabilities.lifecycle` 声明；payload `{ args, cwd }` 来自第二次启动；`singleInstance: false` 不建锁。注册 `lifecycle` 事件未声明能力时抛 `E_CAPABILITY`。
 
-宿主显式状态机（M6a 落地）：
+`host.tasks`：后台长任务必须登记，任务命名、可取消（`AbortSignal`）、可等待完成；退出时统一取消/等待（M6b 接线）。
+
+宿主显式状态机：
 
 ```
 running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) → destroying → exited
 ```
 
-所有退出入口（最后窗口关闭 / `host.app.quit()` / 系统关机 `WM_QUERYENDSESSION` / 外部强杀）收敛到同一条路径；超时强制结束前写 warn 日志。窗口关闭先走 `closing` 请求，最后一个窗口关闭后再进入退出状态机。`singleInstance: true` 时第二次启动通过 named mutex + 唤醒通道把 argv/cwd 交给首实例并退出自身。
+- 所有新式退出入口（最后窗口关闭 / `host.app.quit()` / 系统关机 `WM_QUERYENDSESSION` / `WM_ENDSESSION`）收敛到同一条路径；每步写 `[lifecycle] state <from>-><to>` 日志，超时写 `[lifecycle] warn ...`；before-quit 被阻止写 `quitting->running ... prevented`。
+- 窗口关闭先走 `closing` 请求，最后一个窗口销毁后进入退出状态机；Legacy（Electron 兼容）模式保留原有 1.5s 兜底退出逻辑，不受影响。
+- `before-quit` 只投递给 App Realm 与已完成 host 注入且具备 `lifecycle.before-quit` 能力的 View；`WM_QUERYENDSESSION` 同步返回 TRUE，并异步走同一状态机。
+- `singleInstance: true` 时第二次启动通过 named mutex + 消息窗 `WM_COPYDATA` 把 argv/cwd 交给首实例并退出 0，不创建重复窗口；无 main 模式可正常开窗并在最后窗口关闭后走状态机退出。
 
 ## 9. 注入与导航实现约束（引擎层）
 

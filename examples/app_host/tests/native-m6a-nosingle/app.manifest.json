@@ -1,0 +1,11 @@
+{
+  "id": "native-m6a-nosingle",
+  "name": "Native M6a No Single",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "Native M6a No Single",
+    "size": [360, 240]
+  }
+}

@@ -151,6 +151,15 @@ bool validateManifestObject(const Json& root, HostManifest* out, std::string* er
         out->singleInstance = single->boolean;
     }
 
+    if (const Json* qt = root.find("quitTimeoutMs")) {
+        if (!qt->isNumber() || qt->number != (double)(int)qt->number)
+            return fail(error, "quitTimeoutMs must be an integer");
+        int v = (int)qt->number;
+        if (v < 1 || v > 60000)
+            return fail(error, "quitTimeoutMs must be in 1..60000");
+        out->quitTimeoutMs = v;
+    }
+
     if (const Json* main = root.find("main")) {
         if (!main->isString())
             return fail(error, "main must be a relative path string");
