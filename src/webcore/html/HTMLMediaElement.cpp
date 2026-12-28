@@ -259,6 +259,11 @@ void HTMLMediaElement::load()
     stopTimers();
     stopPipeline();
 
+    /* HTML load algorithm resets the paused state. Without this, a page that
+     * reassigns src while playing (stream switch / reconnect) calls load()
+     * then play(): play() sees m_paused == false and returns before firing
+     * `playing`, leaving the page's connecting indicator stuck. */
+    m_paused = true;
     m_ended = false;
     m_currentTime = 0;
     m_errorCode = MEDIA_ERR_NONE;

@@ -111,9 +111,11 @@ readyState:   HAVE_NOTHING(0) -> HAVE_METADATA(1) -> HAVE_CURRENT_DATA(2) -> HAV
 paused:       true --play()--> false --pause()--> true
 ```
 
-- `src` 设定（含 `<source>` 回退、`<source>` 插入时）触发 `load()`：`networkState=LOADING`，
-  派发 `loadstart`；元数据到手后 `duration`/`videoWidth`/`videoHeight` 有效，
+- `src` 设定（含 `<source>` 回退、`<source>` 插入时）触发 `load()`：`paused` 按规范复位为 `true`，
+  `networkState=LOADING`，派发 `loadstart`；元数据到手后 `duration`/`videoWidth`/`videoHeight` 有效，
   `readyState=HAVE_METADATA`，派发 `loadedmetadata` → `loadeddata` → `canplay`。
+  播放中重设 `src` 再 `play()` 会重新进入 `paused=false` 并派发 `play` → `playing`（若 `load()` 不复位
+  `paused`，`play()` 会提前返回，页面“正在连接/缓冲中”状态会卡住）。
 - `play()` 返回 Promise（立刻 resolve），`paused=false`；元数据还没到就先记下，
   `metadataReady()` 再启动 `MediaPipeline`（管线种类取决于有没有视频轨）。
   `currentTime` 由**播放时钟**通过 50ms 的 `Timer` 报告；派发 `play` → `playing` → 周期性 `timeupdate`。
