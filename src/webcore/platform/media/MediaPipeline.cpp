@@ -69,6 +69,7 @@ struct MediaPipeline::Impl {
         , needsRestart(0)
         , stalled(0)
         , stalledAt(0)
+        , decoderExited(0)
     {
         memset(buffers, 0, sizeof(buffers));
         memset(&freq, 0, sizeof(freq));
@@ -110,6 +111,7 @@ struct MediaPipeline::Impl {
     volatile LONG needsRestart;   /* a decoder hit EOF, more bytes are coming */
     volatile LONG stalled;
     double stalledAt;             /* clock value frozen while stalled */
+    volatile LONG decoderExited;  /* live source: decoder process ended on its own */
 };
 
 /* ------------------------------------------------------------------------- */
@@ -131,6 +133,7 @@ static bool spawnDecoder(const std::string& exe, const std::vector<std::string>&
     std::string commandLine;
     std::vector<char> mutableCommand;
     HANDLE nul;
+    HANDLE nulIn;
     bool ok = false;
 
     memset(&sa, 0, sizeof(sa));
@@ -142,18 +145,34 @@ static bool spawnDecoder(const std::string& exe, const std::vector<std::string>&
 
     SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
 
-    nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    /* AGB_FFMPEG_LOG=<path> redirects decoder stderr to that file for diagnosis;
+     * the default stays NUL (ffmpeg progress is noise unless something goes wrong). */
+    {
+        const char* logPath = getenv("AGB_FFMPEG_LOG");
+        nul = CreateFileA(logPath ? logPath : "NUL", GENERIC_WRITE,
+                          FILE_SHARE_WRITE | FILE_SHARE_READ, &sa,
+                          logPath ? CREATE_ALWAYS : OPEN_EXISTING,
+                          logPath ? FILE_ATTRIBUTE_NORMAL : 0, NULL);
+    }
 
     commandLine = "\"" + exe + "\"";
     for (size_t i = 0; i < args.size(); ++i)
         commandLine += " \"" + args[i] + "\"";
+
+    if (getenv("AGB_MEDIA_DEBUG"))
+        fprintf(stderr, "[media] spawn: %s\n", commandLine.c_str());
 
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdOutput = writePipe;
     si.hStdError = (nul != INVALID_HANDLE_VALUE) ? nul : NULL;
-    si.hStdInput = NULL;
+    /* Give the decoder a valid read-only stdin: with STARTF_USESTDHANDLES a
+     * NULL stdin leaves ffmpeg with an invalid handle (live RTSP demux stalls
+     * before producing output when stdin is invalid). */
+    nulIn = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        &sa, OPEN_EXISTING, 0, NULL);
+    si.hStdInput = nulIn;
 
     memset(&pi, 0, sizeof(pi));
 
@@ -166,12 +185,17 @@ static bool spawnDecoder(const std::string& exe, const std::vector<std::string>&
         *outProcess = pi.hProcess;
         CloseHandle(pi.hThread);
         ok = true;
+    } else if (getenv("AGB_MEDIA_DEBUG")) {
+        fprintf(stderr, "[media] spawn failed err=%lu\n", (unsigned long)GetLastError());
     }
 
     CloseHandle(writePipe);
 
     if (nul != INVALID_HANDLE_VALUE)
         CloseHandle(nul);
+
+    if (nulIn != INVALID_HANDLE_VALUE)
+        CloseHandle(nulIn);
 
     if (!ok)
         CloseHandle(readPipe);
@@ -197,6 +221,9 @@ static void killProcess(HANDLE process)
 
 MediaPipeline::MediaPipeline()
     : m_impl(new Impl())
+    , m_streaming(false)
+    , m_live(false)
+    , m_rate(1.0)
     , m_kind(AudioOnly)
     , m_width(0)
     , m_height(0)
@@ -243,7 +270,7 @@ static DWORD WINAPI pipelineVideoEntry(void* param)
 }
 #endif
 
-MediaPipeline* MediaPipeline::create(const String& url, Kind kind,
+MediaPipeline* MediaPipeline::create(const String& url, Kind kind, bool live,
                                      int videoWidth, int videoHeight,
                                      bool muted, double volume)
 {
@@ -251,12 +278,19 @@ MediaPipeline* MediaPipeline::create(const String& url, Kind kind,
 
     pipeline->m_url = url;
     pipeline->m_kind = kind;
+    pipeline->m_live = live;
     pipeline->m_streaming = false;
     pipeline->m_rate = 1.0;
     pipeline->m_width = videoWidth;
     pipeline->m_height = videoHeight;
     pipeline->m_muted = muted;
     pipeline->m_volume = volume;
+
+    if (live) {
+        /* Live stream: ffmpeg opens the URL directly; no local copy, no
+         * duration, no seek. */
+        return pipeline;
+    }
 
     {
         /* The decoders only ever read files: a file: URL becomes its path,
@@ -303,8 +337,8 @@ bool MediaPipeline::start()
     }
 
     if (getenv("AGB_MEDIA_DEBUG"))
-        fprintf(stderr, "[media] pipeline start kind=%d %dx%d url=%s local=%s\n",
-                (int)m_kind, m_width, m_height, m_url.utf8().data(),
+        fprintf(stderr, "[media] pipeline start t=%lu kind=%d %dx%d url=%s local=%s\n",
+                (unsigned long)GetTickCount(), (int)m_kind, m_width, m_height, m_url.utf8().data(),
                 m_localPath.empty() ? "(none)" : m_localPath.c_str());
 
     {
@@ -314,6 +348,7 @@ bool MediaPipeline::start()
 
         m_impl->stopRequested = 0;
         m_impl->paused = 0;
+        m_impl->decoderExited = 0;
 
         /* The clock starts now. seekBase is the position the decoders start
          * from: play() leaves it at 0, seek() sets it before restarting. */
@@ -337,7 +372,10 @@ bool MediaPipeline::start()
                 snprintf(channels, sizeof(channels), "%d", kChannels);
 
                 args.push_back("-v"); args.push_back("error");
-                if (seeking) { args.push_back("-ss"); args.push_back(seekArg); }
+                if (m_live) {
+                    args.push_back("-rtsp_transport"); args.push_back("tcp");
+                }
+                if (seeking && !m_live) { args.push_back("-ss"); args.push_back(seekArg); }
                 args.push_back("-i"); args.push_back(target);
                 args.push_back("-vn");
 
@@ -395,10 +433,17 @@ bool MediaPipeline::start()
             snprintf(size, sizeof(size), "%dx%d", m_width, m_height);
             snprintf(rate, sizeof(rate), "%d", kVideoFps);
 
-                if (seeking) { args.push_back("-ss"); args.push_back(seekArg); }
+                if (m_live) {
+                args.push_back("-rtsp_transport"); args.push_back("tcp");
+            }
+            if (seeking && !m_live) { args.push_back("-ss"); args.push_back(seekArg); }
             args.push_back("-i"); args.push_back(target);
             args.push_back("-an");
-            args.push_back("-vf"); args.push_back(std::string("fps=") + rate + ",scale=" + size);
+            args.push_back("-vf");
+            if (m_live)
+                args.push_back(std::string("scale=") + size);
+            else
+                args.push_back(std::string("fps=") + rate + ",scale=" + size);
             args.push_back("-f"); args.push_back("rawvideo");
             args.push_back("-pix_fmt"); args.push_back("bgra");
             args.push_back("-");
@@ -424,6 +469,9 @@ void MediaPipeline::stop()
 #if PLATFORM(WIN32)
     if (!m_impl)
         return;
+
+    if (getenv("AGB_MEDIA_DEBUG") && m_live)
+        fprintf(stderr, "[media] stop enter t=%lu\n", (unsigned long)GetTickCount());
 
     InterlockedExchange(&m_impl->stopRequested, 1);
 
@@ -637,15 +685,24 @@ void MediaPipeline::debugState(const char* where) const
 
 bool MediaPipeline::ended() const
 {
+    if (m_live)
+        return false;
     if (m_duration > 0 && currentTime() >= m_duration - 0.05)
         return true;
     return false;
+}
+
+bool MediaPipeline::decoderExited() const
+{
+    return m_impl && m_impl->decoderExited != 0;
 }
 
 void MediaPipeline::seek(double seconds)
 {
     /* A seek restarts the decoders with `-ss`: exact enough for a browser
      * scrub, and it avoids keeping a demuxer state machine here. */
+    if (m_live)
+        return;
     if (seconds < 0)
         seconds = 0;
 
@@ -747,6 +804,11 @@ bool MediaPipeline::isStalled() const
 
 void MediaPipeline::setRate(double rate)
 {
+    /* Live streams run at source pace; changing rate would mean restarting the
+     * connection and buffering ahead, which is not a live source. */
+    if (m_live)
+        return;
+
     if (rate <= 0)
         rate = 1.0;
 
@@ -781,6 +843,18 @@ void MediaPipeline::setRate(double rate)
  * real end); false means "restart requested, stop this thread". */
 bool MediaPipeline::waitForMoreData()
 {
+    /* Live stream: there is no growing local file to wait for. The decoder
+     * exiting on its own means the stream ended / peer went away; record it
+     * so the element can surface MEDIA_ERR_NETWORK. */
+    if (m_live) {
+        if (!m_impl->stopRequested) {
+            InterlockedExchange(&m_impl->decoderExited, 1);
+            if (getenv("AGB_MEDIA_DEBUG"))
+                fprintf(stderr, "[media] live decoder exited\n");
+        }
+        return true;
+    }
+
     if (!m_streaming || MediaDownloader::finished(m_url.utf8().data()))
         return true;
 
@@ -924,12 +998,25 @@ void mediaPipelineThreadVideo(MediaPipeline* pipeline)
         DWORD filled = 0;
 
         while (filled < want && !impl->stopRequested) {
-            if (!ReadFile(impl->videoPipe, impl->frameScratch.data() + filled, want - filled, &got, NULL) || got == 0)
+            /* Live sources trickle in at source pace; read in bounded chunks so a frame
+             * is assembled as bytes arrive instead of waiting for one huge pipe
+             * read to complete. */
+            DWORD chunkWant = want - filled;
+            if (pipeline->m_live && chunkWant > 65536)
+                chunkWant = 65536;
+            if (!ReadFile(impl->videoPipe, impl->frameScratch.data() + filled, chunkWant, &got, NULL) || got == 0) {
+                if (pipeline->m_live && getenv("AGB_MEDIA_DEBUG"))
+                    fprintf(stderr, "[media] live video read failed got=%lu err=%lu\n",
+                            (unsigned long)got, (unsigned long)GetLastError());
                 break;
+            }
             filled += got;
         }
 
         if (filled < want) {
+            if (pipeline->m_live && getenv("AGB_MEDIA_DEBUG"))
+                fprintf(stderr, "[media] live video short read filled=%ld want=%ld stop=%d\n",
+                        (long)filled, (long)want, (int)impl->stopRequested);
             /* Out of frames: either the decoder finished or the download
              * frontier moved on (streaming). */
             if (!pipeline->waitForMoreData())
@@ -938,13 +1025,17 @@ void mediaPipelineThreadVideo(MediaPipeline* pipeline)
         }
 
         {
-            double due = impl->seekBase + (double)impl->frameIndex * frameInterval;
+            /* A live source delivers frames in real time already: publish each
+             * frame as it arrives instead of pacing it against the file clock. */
+            if (!pipeline->m_live) {
+                double due = impl->seekBase + (double)impl->frameIndex * frameInterval;
 
-            /* The clock is authoritative: for audio that is the device
-             * position (what the user hears), for video-only the wall clock.
-             * Pause freezes it, so the wait resumes where it stopped. */
-            while (!impl->stopRequested && pipeline->currentTime() + 0.0005 < due)
-                Sleep(2);
+                /* The clock is authoritative: for audio that is the device
+                 * position (what the user hears), for video-only the wall clock.
+                 * Pause freezes it, so the wait resumes where it stopped. */
+                while (!impl->stopRequested && pipeline->currentTime() + 0.0005 < due)
+                    Sleep(2);
+            }
         }
 
         if (impl->stopRequested)
@@ -952,9 +1043,15 @@ void mediaPipelineThreadVideo(MediaPipeline* pipeline)
 
         EnterCriticalSection(&impl->frameLock);
         memcpy(impl->frame.data(), impl->frameScratch.data(), frameBytes);
-        impl->frameStamp = impl->seekBase + (double)impl->frameIndex * frameInterval;
+        impl->frameStamp = pipeline->m_live
+            ? pipeline->currentTime()
+            : (impl->seekBase + (double)impl->frameIndex * frameInterval);
         impl->frameValid = true;
         ++impl->frameIndex;
+        if (pipeline->m_live && impl->frameIndex == 1 && getenv("AGB_MEDIA_DEBUG"))
+            fprintf(stderr, "[media] live first frame %dx%d\n", pipeline->m_width, pipeline->m_height);
+        if (impl->frameIndex == 2 && !pipeline->m_live && getenv("AGB_MEDIA_DEBUG"))
+            fprintf(stderr, "[media] second frame read\n");
         LeaveCriticalSection(&impl->frameLock);
     }
 }

@@ -535,7 +535,7 @@ bool HTMLMediaElement::startPipeline()
         else if (hasVideo() && m_mediaInfo.width > 0)
             kind = m_mediaInfo.hasAudio ? MediaPipeline::AudioVideo : MediaPipeline::VideoOnly;
 
-        m_pipeline = MediaPipeline::create(m_currentSrc, kind,
+        m_pipeline = MediaPipeline::create(m_currentSrc, kind, m_mediaInfo.live,
                                            m_mediaInfo.width, m_mediaInfo.height,
                                            m_muted, m_volume);
     }
@@ -556,8 +556,8 @@ bool HTMLMediaElement::startPipeline()
     }
 
     /* Resume at the position the page last asked for (play() after a seek, or
-     * after `currentTime` was set while paused). */
-    if (m_currentTime > 0.05)
+     * after `currentTime` was set while paused). Live sources cannot seek. */
+    if (m_currentTime > 0.05 && !m_mediaInfo.live)
         m_pipeline->seek(m_currentTime);
 
     m_pipeline->setPaused(false);
@@ -672,6 +672,25 @@ void HTMLMediaElement::tick()
          * the ticker only reports it. */
         m_currentTime = m_pipeline->currentTime();
 
+        /* Live source: the decoder process ended on its own (peer closed the
+         * stream / network failure). Surface a network error; the element
+         * keeps `src` so the page can load()/play() again to reconnect. */
+        if (m_pipeline->decoderExited()) {
+            m_stalled = false;
+            m_paused = true;
+            m_ended = false;
+            m_tickTimer.stop();
+            m_frameTimer.stop();
+            stopPipeline();
+            m_errorCode = MEDIA_ERR_NETWORK;
+            m_readyState = HAVE_NOTHING;
+            m_networkState = NETWORK_IDLE;
+            updateActiveCues();
+            DISPATCH_MEDIA_EVENT("timeupdate");
+            DISPATCH_MEDIA_EVENT("error");
+            return;
+        }
+
         /* Streaming: the decoder reached the end of the downloaded part and
          * more bytes have landed since. Re-spawn it at the frozen position. */
         if (m_pipeline->needsRestart()) {
@@ -747,6 +766,10 @@ void HTMLMediaElement::tick()
 
 void HTMLMediaElement::setCurrentTime(double time)
 {
+    /* Live streams have no seekable timeline; keep the page's clock value. */
+    if (m_mediaInfo.live)
+        return;
+
     if (time < 0)
         time = 0;
     if (m_duration > 0 && time > m_duration)

@@ -39,6 +39,7 @@ struct MediaInfo {
         , height(0)
         , hasVideo(false)
         , hasAudio(false)
+        , live(false)
     {
     }
 
@@ -48,6 +49,7 @@ struct MediaInfo {
     int height;
     bool hasVideo;
     bool hasAudio;
+    bool live;          /* rtsp/rtsps: indefinite live stream, no seek, no ended */
     String mimeType;
 };
 

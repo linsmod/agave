@@ -160,6 +160,25 @@ paused:       true --play()--> false --pause()--> true
   `tools/run_media_real_tests.ps1` 用它区分两条路径。
 - 没有 ffmpeg / 起不来：`start()` 返回 false，元素退回 §4 的定时器模拟（页面可用，不出声）。
 
+### 4.1.1 直播 / RTSP 源（`isLiveURL`）
+
+`rtsp://` / `rtsps://` 被当作通用“无限长、不可 seek 的实时流”处理（不涉及任何厂商业务）：
+
+- **探测**：`MediaDecoder::isLiveURL()` 识别后跳过本地头解析与 `MediaDownloader`，直接 ffprobe；
+  ffprobe/ffmpeg 对 RTSP 统一加 `-rtsp_transport tcp`；`runProbe` 15s 超时（超时杀进程按失败处理）；
+  `MediaInfo` 增加 `bool live`，`duration = 0`。
+- **管线**：`MediaPipeline::create(..., bool live, ...)`；live 时 `m_localPath` 为空、不走文件时钟：
+  ffmpeg 直接打开 RTSP，不带 `-ss`，视频滤镜只 `scale=WxH`（不锁 25fps）；视频线程读到有帧就发布
+  （首帧前按 64KB 分块读满一帧），`frameStamp = currentTime()`；`seek()` / `setRate()` 为 no-op，
+  `ended()` 恒 false，`waitForMoreData()` 让位于解码器退出。
+- **断流**：解码线程读到 EOF 且非 stop 时置 `decoderExited()`；`HTMLMediaElement` tick 检测到后停管线、
+  置 `error.code = 2 (MEDIA_ERR_NETWORK)`、`readyState = HAVE_NOTHING`、`networkState = NETWORK_IDLE`，
+  派发 `timeupdate` / `error`，**保留 `src`**；页面再次 `load()+play()` 即重新探测重连（重连策略归应用）。
+- **调试**：`AGB_FFMPEG_LOG=<path>` 把 ffmpeg stderr 重定向到文件（默认 NUL）；`AGB_MEDIA_DEBUG=1`
+  输出 `spawn:` / `live first frame WxH` / `live decoder exited` / live 读写失败等日志。
+- **回归**：`tools/rtsp_test_server.py` 作为本地 RTSP over TCP 夹具（可 `--close-after` 断链），
+  `tools/run_media_live_tests.ps1` 覆盖元数据、实时出帧、暂停、seek 忽略、断链 error、重连恢复。
+
 ## 5. `canPlayType()`
 
 按扩展名/`Content-Type` 给答案，与 Chrome 对 `<video src="x.mp4">` 的观感一致：
@@ -187,7 +206,8 @@ paused:       true --play()--> false --pause()--> true
   拿不到就退化到 `Infinity`）。
 - 其余容器返回失败，交给 ffprobe。
 
-`MediaInfo { bool ok; double duration; int width, height; bool hasVideo, hasAudio; String mimeType; }`。
+`MediaInfo { bool ok; double duration; int width, height; bool hasVideo, hasAudio; String mimeType; bool live; }`。
+`live` 由 `isLiveURL` 判定（`rtsp://` / `rtsps://`），探测时跳过本地容器解析。
 
 ## 7. 画面
 
@@ -318,6 +338,8 @@ build-zig-native\agave_shell.exe --probe tools\pages\cap_media.html --wait 800 -
 build-zig-native\agave_shell.exe --probe tools\pages\cap_media_state.html --wait 900 --eval-file tools\pages\cap_media_state.js --settle 2500
 # 整组回归（上面两页 + source 回退）
 pwsh -File tools\run_media_tests.ps1
+# 直播/RTSP（自带本地 RTSP 夹具，自动选随机端口并清理 ffmpeg）
+pwsh -File tools\run_media_live_tests.ps1
 # 真实播放：本地视频 / 远程视频 / 本地 MP3，含画面与 ffmpeg 参考帧对拍
 pwsh -File tools\run_media_real_tests.ps1
 ```
@@ -354,7 +376,8 @@ build-zig-native\agave_shell.exe --probe "$page`?src=https%3A%2F%2Fartplayer.org
 
 诊断开关：`AGB_MEDIA_DEBUG=1`（管线启动、时钟/设备位置、首帧、ffprobe 输出、下载进度）、
 `AGB_MEDIA_PROBE=ffprobe`（强制外部探测）、`AGB_MEDIA_FRAMES=1`（一次性静帧）、
-`AGB_MEDIA_CACHE=<dir>`（下载副本目录）、`AGB_MEDIA_CACHE_MAX=<MB>`（缓存上限，默认 512）。
+`AGB_MEDIA_CACHE=<dir>`（下载副本目录）、`AGB_MEDIA_CACHE_MAX=<MB>`（缓存上限，默认 512）、
+`AGB_FFMPEG_LOG=<path>`（把 ffmpeg stderr 写到文件，默认丢弃）。
 对拍 Chrome 的 UA/尺寸用 `tools/ua_style_dump.py`（需要先起一个
 `--remote-debugging-port=9333` 的 headless Chrome，见脚本头注释）。
 

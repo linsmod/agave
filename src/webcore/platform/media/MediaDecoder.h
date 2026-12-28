@@ -84,6 +84,10 @@ bool ffmpegAvailable();
 bool ffprobeExecutable(std::string& out);
 bool ffmpegExecutable(std::string& out);
 
+/* True for a live stream URL (rtsp:// / rtsps://): indefinite, not seekable,
+ * no local download copy; ffprobe/ffmpeg open it directly. */
+bool isLiveURL(const std::string& url);
+
 /* A URL turned into what ffmpeg/ffprobe accept on Windows: "file:///E:/x"
  * becomes "E:/x" (they do not understand the scheme), http(s) is passed
  * through untouched. */

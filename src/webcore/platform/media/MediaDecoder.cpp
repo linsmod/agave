@@ -678,6 +678,8 @@ static bool runTool(const std::string& exe, const std::vector<std::string>& args
             unsigned char buffer[8192];
             DWORD avail = 0;
             DWORD got = 0;
+            DWORD started = GetTickCount();
+            bool timedOut = false;
 
             CloseHandle(writePipe);
             writePipe = NULL;
@@ -693,6 +695,14 @@ static bool runTool(const std::string& exe, const std::vector<std::string>& args
                 if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0)
                     break;
 
+                /* A probe against an unreachable stream must not hang the
+                 * worker forever; 15s is plenty for local/remote headers. */
+                if (GetTickCount() - started > 15000) {
+                    TerminateProcess(pi.hProcess, 1);
+                    timedOut = true;
+                    break;
+                }
+
                 Sleep(2);
             }
 
@@ -705,7 +715,7 @@ static bool runTool(const std::string& exe, const std::vector<std::string>& args
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
 
-            ok = !out.empty();
+            ok = !out.empty() && !timedOut;
         }
     }
 
@@ -756,6 +766,12 @@ static bool jsonNumberAfter(const std::string& text, const char* key, double* ou
     return true;
 }
 
+bool isLiveURL(const std::string& url)
+{
+    return !strncasecmp(url.c_str(), "rtsp://", 7)
+        || !strncasecmp(url.c_str(), "rtsps://", 8);
+}
+
 /* Tools take a path, not a URL: ffprobe/ffmpeg on Windows do not understand
  * "file:" at all ("No such file or directory"). */
 static std::string toolArgumentForURL(const std::string& url)
@@ -784,6 +800,14 @@ static void runProbe(Job* job)
         args.push_back("format=duration:stream=width,height,codec_type");
         args.push_back("-of");
         args.push_back("json");
+
+        /* Live streams: TCP interleaved avoids UDP port/NAT failures and is
+         * what most RTSP servers/cameras support reliably. */
+        if (isLiveURL(job->url)) {
+            args.push_back("-rtsp_transport");
+            args.push_back("tcp");
+        }
+
         args.push_back(toolArgumentForURL(job->url));
 
         if (getenv("AGB_MEDIA_DEBUG"))
@@ -815,6 +839,7 @@ static void runProbe(Job* job)
                          || text.find("\"codec_type\":\"audio\"") != std::string::npos;
 
             info.ok = info.duration > 0 || info.width > 0 || info.hasVideo || info.hasAudio;
+            info.live = isLiveURL(job->url);
             info.mimeType = mediaMimeTypeForURL(String::fromUTF8(job->url.c_str()));
 
             if (!info.ok && getenv("AGB_MEDIA_DEBUG"))
@@ -1013,8 +1038,9 @@ ProbeStatus probe(const void* element, const String& url, MediaInfo& out)
     bool forceExternal = getenv("AGB_MEDIA_PROBE")
         && !strcmp(getenv("AGB_MEDIA_PROBE"), "ffprobe");
 
-    /* Local files: in-process header parse, no thread. */
-    if (!forceExternal && !isNetworkMediaURL(urlText)) {
+    /* Local files: in-process header parse, no thread. Live URLs have no
+     * container header on disk: go straight to the external probe. */
+    if (!forceExternal && !isNetworkMediaURL(urlText) && !isLiveURL(urlText)) {
         Vector<unsigned char> data;
 
         if (readMediaHeader(url, false, data, 1024 * 1024)

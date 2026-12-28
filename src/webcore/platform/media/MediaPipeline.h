@@ -33,7 +33,7 @@ public:
         AudioVideo
     };
 
-    static MediaPipeline* create(const String& url, Kind kind,
+    static MediaPipeline* create(const String& url, Kind kind, bool live,
                                  int videoWidth, int videoHeight, bool muted, double volume);
 
     ~MediaPipeline();
@@ -61,6 +61,11 @@ public:
     bool hasVideo() const { return m_kind != AudioOnly; }
     bool failed() const { return m_failed; }
     bool ended() const;
+    bool isLive() const { return m_live; }
+
+    /* Live source only: the decoder process ended on its own (peer closed the
+     * stream, network error). The element turns this into MEDIA_ERR_NETWORK. */
+    bool decoderExited() const;
 
     void seek(double seconds);
 
@@ -123,6 +128,7 @@ private:
      * For a resource that is still downloading this is the .part file. */
     std::string m_localPath;
     bool m_streaming;
+    bool m_live;
     double m_rate;
     Kind m_kind;
     int m_width;
