@@ -1,0 +1,87 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M5 Child</title></head>
+<body>
+<h1>native-main-m5 child</h1>
+<script>
+(function () {
+  var R = {
+    realm: host.realm,
+    queryDate: null,
+    restrictedLocal: null,
+    restrictedHost: null,
+    restrictedEventLocal: null,
+    ticks: [],
+    error: null
+  };
+  var done = false;
+
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function finish() {
+    if (done) return;
+    done = true;
+    host.__test.report('m5-child-final', R).then(function () {
+      setTimeout(function () { window.close(); }, 120);
+    }, function () {
+      setTimeout(function () { window.close(); }, 120);
+    });
+  }
+
+  host.services.records.on('tick', function (p) {
+    if (p && typeof p.n === 'number')
+      R.ticks.push(p.n);
+  });
+
+  try {
+    host.services.restricted.on('tick', function () {});
+    R.restrictedEventLocal = 'resolved';
+  } catch (e0) {
+    R.restrictedEventLocal = codeOf(e0);
+  }
+
+  Promise.resolve().then(function () {
+    return host.services.records.query({ date: 'child-date' });
+  }).then(function (res) {
+    R.queryDate = res && res.rows && res.rows[0] ? res.rows[0].date : null;
+  }, function (e) {
+    R.error = 'query:' + codeOf(e);
+    return null;
+  }).then(function () {
+    return host.services.restricted.secret().then(function (v) {
+      R.restrictedLocal = 'resolved:' + v;
+    }, function (e) {
+      R.restrictedLocal = codeOf(e);
+    });
+  }).then(function () {
+    return host.__test.rawCall('services', 'secret', ['restricted', null]).then(function (v) {
+      R.restrictedHost = 'resolved:' + v;
+    }, function (e) {
+      R.restrictedHost = codeOf(e);
+    });
+  }).then(function () {
+    return host.services.control.ready();
+  }).then(function () {
+    var deadline = Date.now() + 6000;
+    function waitTick() {
+      if (done) return;
+      if (R.ticks.indexOf(1) !== -1) {
+        sleep(120).then(finish, finish);
+        return;
+      }
+      if (Date.now() >= deadline) {
+        R.error = R.error || 'tick-timeout';
+        finish();
+        return;
+      }
+      sleep(60).then(waitTick);
+    }
+    waitTick();
+  }).then(null, function (e) {
+    R.error = R.error || ('fatal:' + codeOf(e));
+    finish();
+  });
+})();
+</script>
+</body>
+</html>

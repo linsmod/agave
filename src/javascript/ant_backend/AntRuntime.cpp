@@ -198,6 +198,10 @@ struct RealmInterfaces;
 struct RuntimeState {
     AntbEngine*        engine;
     AntbRealm*         mainRealm;       /* realm of the top-level document */
+    /* Realms belonging to this engine that already received the host API.
+     * Per state, not process-wide: tearing down one view must not make a
+     * sibling view re-install globals into a live realm. */
+    std::set<AntbRealm*>* apiRealms;
     WebCore::Document* document;
     /* Interface classes mirrored for the realm the engine is in right now
      * (B2-4): every realm gets its own prototype chain and constructors, so a
@@ -5361,8 +5365,8 @@ static bool pageEvalScriptMode()
     return cached == 1;
 }
 
-/* Realms whose global already got the host API (__agb*, window methods). */
-static std::set<AntbRealm*>* g_apiRealms = NULL;
+/* Realms whose global already got the host API (__agb*, window methods).
+ * Tracked on RuntimeState::apiRealms (one engine/state per view). */
 
 static void installGlobalApi(AntbEngine* engine, AntbValue* global);
 
@@ -5384,9 +5388,11 @@ static void ensureGlobalApi(void)
     if (!realm)
         return;
 
-    if (!g_apiRealms)
-        g_apiRealms = new std::set<AntbRealm*>();
-    if (g_apiRealms->count(realm))
+    if (!g_currentState || g_currentState == &g_emptyState)
+        return;
+    if (!g_currentState->apiRealms)
+        g_currentState->apiRealms = new std::set<AntbRealm*>();
+    if (g_currentState->apiRealms->count(realm))
         return;
 
     global = antb_global(g_engine);
@@ -5395,7 +5401,7 @@ static void ensureGlobalApi(void)
 
     installGlobalApi(g_engine, global);
     antb_value_release(global);
-    g_apiRealms->insert(realm);
+    g_currentState->apiRealms->insert(realm);
 
     agbLog(AGB_LOG_EVT, "late global api install for realm %p", (void*)realm);
 }
@@ -6623,8 +6629,8 @@ static void teardownRealm(RuntimeState* state, bool keepEngine)
     state->mainRealm = NULL;
     forgetRealmScripts();
 
-    if (g_apiRealms)
-        g_apiRealms->clear();
+    if (state->apiRealms)
+        state->apiRealms->clear();
 
     if (getenv("AGB_EVT_DEBUG"))
         agbLog(AGB_LOG_EVT, "realm stopped (generation=%lu)", state->generation);
@@ -7233,10 +7239,10 @@ static void installGlobalApi(AntbEngine* engine, AntbValue* global)
         AntbRealm* realm = antb_realm_current(engine);
 
         if (realm) {
-            if (!g_apiRealms)
-                g_apiRealms = new std::set<AntbRealm*>();
+            if (!g_currentState->apiRealms)
+                g_currentState->apiRealms = new std::set<AntbRealm*>();
 
-            g_apiRealms->insert(realm);
+            g_currentState->apiRealms->insert(realm);
         }
     }
 }

@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M5 No Cap</title></head>
+<body>
+<script>
+(function () {
+  var R = {
+    realm: host.realm,
+    queryAllowedCode: null,
+    otherMethodLocalCode: null,
+    eventLocalCode: null,
+    otherMethodHostCode: null
+  };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function expectCode(p) {
+    return Promise.resolve(p).then(function (v) {
+      return 'resolved:' + String(v);
+    }, function (e) {
+      return codeOf(e);
+    });
+  }
+  Promise.resolve().then(function () {
+    return expectCode(host.services.records.query({}));
+  }).then(function (c) {
+    R.queryAllowedCode = c;
+    return expectCode(host.services.records.other({}));
+  }).then(function (c) {
+    R.otherMethodLocalCode = c;
+    try {
+      host.services.records.on('progress', function () {});
+      R.eventLocalCode = 'resolved';
+    } catch (e) {
+      R.eventLocalCode = codeOf(e);
+    }
+    return expectCode(host.__test.rawCall('services', 'other', ['records', {}]));
+  }).then(function (c) {
+    R.otherMethodHostCode = c;
+    return host.__test.report('native-m5-nocap', R);
+  }).then(function () {
+    setTimeout(function () { window.close(); }, 100);
+  }, function () {
+    setTimeout(function () { window.close(); }, 100);
+  });
+})();
+</script>
+</body>
+</html>

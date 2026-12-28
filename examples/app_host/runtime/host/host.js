@@ -24,6 +24,8 @@
     ? CFG.capabilities : {};
   var nextId = 0;
   var pending = Object.create(null);
+  var serviceRegistry = Object.create(null);
+  var pendingServiceCalls = Object.create(null);
 
   function HostError(code, message, detail) {
     this.name = 'HostError';
@@ -73,6 +75,17 @@
     return false;
   }
 
+  function serviceCapabilityAllows(serviceName, methodOrEvent) {
+    var v = capabilities.services;
+    if (v === true)
+      return true;
+    if (!Array.isArray(v))
+      return false;
+    if (v.indexOf('*') !== -1 || v.indexOf(serviceName) !== -1)
+      return true;
+    return v.indexOf(serviceName + '.' + methodOrEvent) !== -1;
+  }
+
   function sendEnvelope(env) {
     var raw = JSON.stringify(env);
 
@@ -114,6 +127,14 @@
 
     var id = ++nextId;
     var signal = opts.signal || null;
+    var timeoutMs = null;
+    if (opts.timeoutMs !== undefined && opts.timeoutMs !== null) {
+      timeoutMs = Number(opts.timeoutMs);
+      if (!isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 300000) {
+        return Promise.reject(new HostError(
+          'E_BAD_ARG', 'timeoutMs must be a number in 1..300000'));
+      }
+    }
 
     if (signal && signal.aborted)
       return Promise.reject(new HostError('E_CANCELLED', 'request already aborted'));
@@ -135,13 +156,16 @@
       }
 
       try {
-        sendEnvelope({
+        var env = {
           id: id,
           kind: 'req',
           module: moduleName,
           method: methodName,
           args: Array.isArray(args) ? args : []
-        });
+        };
+        if (timeoutMs !== null)
+          env.timeoutMs = timeoutMs;
+        sendEnvelope(env);
       } catch (err) {
         cleanupPending(id);
         reject(makeError(err));
@@ -254,6 +278,16 @@
 
     if (!msg || typeof msg !== 'object')
       return;
+
+    if (msg.kind === 'serviceCall') {
+      handleIncomingServiceCall(msg);
+      return;
+    }
+
+    if (msg.kind === 'serviceCancel') {
+      handleIncomingServiceCancel(msg);
+      return;
+    }
 
     if (msg.kind === 'resp') {
       var entry = cleanupPending(msg.id);
@@ -583,6 +617,234 @@
     }
   };
 
+  function sendServiceFailure(callId, e) {
+    var code = (e && typeof e.code === 'string' && e.code) ? e.code : 'E_SERVICE';
+    var message = (e && e.message !== undefined && e.message !== null)
+      ? String(e.message)
+      : String(e === undefined ? 'service handler failed' : e);
+    var error = { code: code, message: message };
+    if (e && typeof e === 'object' && e.detail !== undefined)
+      error.detail = e.detail;
+    var msg = { kind: 'serviceResp', callId: callId, ok: false, error: error };
+    try { sendEnvelope(msg); } catch (e2) {}
+  }
+
+  function sendServiceError(callId, code, message) {
+    var msg = {
+      kind: 'serviceResp', callId: callId, ok: false,
+      error: { code: code, message: message }
+    };
+    try { sendEnvelope(msg); } catch (e) {}
+  }
+
+  function handleIncomingServiceCall(msg) {
+    if (CFG.realm !== 'app')
+      return;
+    var callId = Number(msg.callId);
+    if (!isFinite(callId))
+      return;
+    var serviceName = String(msg.service || '');
+    var methodName = String(msg.method || '');
+    var def = serviceRegistry[serviceName];
+    if (!def || typeof def.methods[methodName] !== 'function') {
+      sendServiceError(callId, 'E_SERVICE_NOT_FOUND',
+                       'service or method not found: ' + serviceName + '.' + methodName);
+      return;
+    }
+    var ac = new AbortController();
+    pendingServiceCalls[callId] = { ac: ac, service: serviceName };
+    var p;
+    try {
+      p = def.methods[methodName](msg.args === undefined ? null : msg.args, { signal: ac.signal });
+    } catch (e) {
+      delete pendingServiceCalls[callId];
+      sendServiceFailure(callId, e);
+      return;
+    }
+    Promise.resolve(p).then(function (result) {
+      if (!pendingServiceCalls[callId])
+        return;
+      delete pendingServiceCalls[callId];
+      try {
+        sendEnvelope({
+          kind: 'serviceResp',
+          callId: callId,
+          ok: true,
+          result: result === undefined ? null : result
+        });
+      } catch (e) {
+        sendServiceError(callId, 'E_SERVICE', 'service result is not JSON-serializable');
+      }
+    }, function (e) {
+      if (!pendingServiceCalls[callId])
+        return;
+      delete pendingServiceCalls[callId];
+      sendServiceFailure(callId, e);
+    });
+  }
+
+  function handleIncomingServiceCancel(msg) {
+    if (CFG.realm !== 'app')
+      return;
+    var callId = Number(msg.callId);
+    if (!isFinite(callId))
+      return;
+    var entry = pendingServiceCalls[callId];
+    if (!entry)
+      return;
+    delete pendingServiceCalls[callId];
+    try { entry.ac.abort(); } catch (e) {}
+  }
+
+  function provideService(name, impl) {
+    if (CFG.realm !== 'app')
+      throw new HostError('E_CAPABILITY', 'host.services.provide is only available in the App Realm');
+    if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name))
+      throw new HostError('E_BAD_ARG', 'invalid service name');
+    if (serviceRegistry[name])
+      throw new HostError('E_SERVICE_EXISTS', 'service already provided: ' + name);
+    if (!impl || typeof impl !== 'object')
+      throw new HostError('E_BAD_ARG', 'service implementation must be an object');
+
+    var methods = Object.create(null);
+    var events = Object.create(null);
+    for (var key in impl) {
+      if (!Object.prototype.hasOwnProperty.call(impl, key))
+        continue;
+      if (key === 'events') {
+        if (!Array.isArray(impl.events))
+          throw new HostError('E_BAD_ARG', 'service events must be an array of names');
+        for (var i = 0; i < impl.events.length; ++i) {
+          var ev = impl.events[i];
+          if (typeof ev !== 'string' || !ev)
+            throw new HostError('E_BAD_ARG', 'service event names must be non-empty strings');
+          events[ev] = true;
+        }
+        continue;
+      }
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key))
+        throw new HostError('E_BAD_ARG', 'invalid service method name: ' + key);
+      if (typeof impl[key] !== 'function')
+        throw new HostError('E_BAD_ARG', 'service method must be a function: ' + key);
+      methods[key] = impl[key];
+    }
+    if (Object.keys(methods).length === 0 && Object.keys(events).length === 0)
+      throw new HostError('E_BAD_ARG', 'service must define at least one method or event');
+
+    serviceRegistry[name] = { name: name, methods: methods, events: events };
+    var disposed = false;
+    return {
+      emit: function (event, payload) {
+        if (disposed)
+          throw new HostError('E_SERVICE_NOT_FOUND', 'service is disposed: ' + name);
+        if (typeof event !== 'string' || !events[event])
+          throw new HostError('E_BAD_ARG', 'service event is not declared: ' + event);
+        try {
+          sendEnvelope({
+            kind: 'serviceEvent',
+            service: name,
+            event: event,
+            payload: payload === undefined ? null : payload
+          });
+        } catch (e) {
+          throw new HostError('E_BAD_ARG', 'service event payload is not JSON-serializable');
+        }
+      },
+      dispose: function () {
+        if (disposed)
+          return;
+        disposed = true;
+        delete serviceRegistry[name];
+        var callIds = Object.keys(pendingServiceCalls);
+        for (var i = 0; i < callIds.length; ++i) {
+          var cid = callIds[i];
+          var pendingCall = pendingServiceCalls[cid];
+          if (pendingCall && pendingCall.service === name) {
+            delete pendingServiceCalls[cid];
+            try { pendingCall.ac.abort(); } catch (e) {}
+          }
+        }
+        try { sendEnvelope({ kind: 'serviceDispose', service: name }); } catch (e2) {}
+      }
+    };
+  }
+
+  function makeServicesViewProxy() {
+    if (typeof Proxy !== 'function') {
+      return {
+        provide: function () {
+          return Promise.reject(new HostError(
+            'E_CAPABILITY', 'host.services is unavailable: Proxy is not supported'));
+        }
+      };
+    }
+    var cache = Object.create(null);
+    function serviceProxy(serviceName) {
+      return new Proxy({}, {
+        get: function (target, prop) {
+          if (typeof prop !== 'string')
+            return undefined;
+          if (prop === 'then' || prop === 'toJSON' || prop === 'constructor' ||
+              prop === '__proto__')
+            return undefined;
+          if (prop === 'provide') {
+            return function () {
+              return Promise.reject(new HostError(
+                'E_CAPABILITY', 'host.services.provide is only available in the App Realm'));
+            };
+          }
+          if (prop === 'on') {
+            return function (event, fn) {
+              if (typeof event !== 'string' || !event)
+                throw new HostError('E_BAD_ARG', 'services.on expects an event name');
+              if (typeof fn !== 'function')
+                throw new HostError('E_BAD_ARG', 'services.on expects a callback');
+              if (!serviceCapabilityAllows(serviceName, event))
+                throw new HostError('E_CAPABILITY',
+                  'capability not declared: services.' + serviceName + '.' + event);
+              return addListener('service.' + serviceName + '.' + event, function (payload) {
+                try { fn(payload); } catch (e) {}
+              });
+            };
+          }
+          if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(prop))
+            return undefined;
+          var methodName = prop;
+          return function (arg, opts) {
+            if (!serviceCapabilityAllows(serviceName, methodName)) {
+              return Promise.reject(new HostError(
+                'E_CAPABILITY',
+                'capability not declared: services.' + serviceName + '.' + methodName));
+            }
+            opts = opts || {};
+            return invoke('services', methodName,
+                          [serviceName, arg === undefined ? null : arg],
+                          { skipLocalCapability: true, signal: opts.signal || null,
+                            timeoutMs: opts.timeoutMs });
+          };
+        }
+      });
+    }
+    return new Proxy({}, {
+      get: function (target, prop) {
+        if (typeof prop !== 'string')
+          return undefined;
+        if (prop === 'then' || prop === 'toJSON' || prop === 'constructor' ||
+            prop === '__proto__')
+          return undefined;
+        if (prop === 'provide') {
+          return function () {
+            return Promise.reject(new HostError(
+              'E_CAPABILITY', 'host.services.provide is only available in the App Realm'));
+          };
+        }
+        if (!cache[prop])
+          cache[prop] = serviceProxy(prop);
+        return cache[prop];
+      }
+    });
+  }
+
   host.log = {
     info: function (msg) { return req('log', 'info', [String(msg)]); },
     warn: function (msg) { return req('log', 'warn', [String(msg)]); },
@@ -607,11 +869,9 @@
     }
   };
 
-  host.services = {
-    provide: function () {
-      return Promise.reject(new HostError('E_CAPABILITY', 'host.services is not available in this build'));
-    }
-  };
+  host.services = (CFG.realm === 'app')
+    ? { provide: provideService }
+    : makeServicesViewProxy();
 
   if (CFG.testApi) {
     host.__test = {

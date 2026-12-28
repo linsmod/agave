@@ -1,0 +1,229 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M5 Services</title></head>
+<body>
+<h1>native-main-m5 services</h1>
+<script>
+(function () {
+  var R = {
+    realm: host.realm,
+    hasProxy: (typeof Proxy === 'function'),
+    queryOk: false,
+    queryDate: null,
+    queryEcho: null,
+    missingServiceCode: null,
+    missingMethodCode: null,
+    plainErrorCode: null,
+    hostErrorCode: null,
+    invalidTimeoutCode: null,
+    badEventEmitCode: null,
+    lateBeforeCode: null,
+    lateAfterValue: null,
+    progressCount: 0,
+    progressLastDone: 0,
+    progressAfterOffCount: 0,
+    cancelCode: null,
+    timeoutCode: null,
+    uiTicks: 0,
+    uiElapsed: 0,
+    uiResult: null,
+    disposePendingCode: null,
+    disposeAfterCode: null,
+    rootTicks: [],
+    childId: 0,
+    childReady: false,
+    childClosed: false,
+    childPostCloseTicksReceived: false,
+    errors: []
+  };
+
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function expectCode(p) {
+    return Promise.resolve(p).then(function (v) {
+      return 'resolved:' + String(v);
+    }, function (e) {
+      return codeOf(e);
+    });
+  }
+  function waitFor(fn, timeoutMs, stepMs) {
+    var deadline = Date.now() + timeoutMs;
+    return new Promise(function (resolve) {
+      function attempt() {
+        Promise.resolve().then(fn).then(function (v) {
+          if (v) { resolve(v); return; }
+          if (Date.now() >= deadline) { resolve(null); return; }
+          setTimeout(attempt, stepMs || 60);
+        }, function () {
+          if (Date.now() >= deadline) { resolve(null); return; }
+          setTimeout(attempt, stepMs || 60);
+        });
+      }
+      attempt();
+    });
+  }
+
+  var progress = [];
+  var progressOff = null;
+  var rootTickOff = null;
+
+  Promise.resolve().then(function () {
+    return host.services.records.query({ date: '2026-12-28' });
+  }).then(function (res) {
+    R.queryOk = !!(res && res.rows && res.rows.length === 1);
+    R.queryDate = R.queryOk ? res.rows[0].date : null;
+    R.queryEcho = res && res.echo ? res.echo.date : null;
+    if (!R.queryOk) R.errors.push('query-result');
+  }, function (e) {
+    R.errors.push('query:' + codeOf(e));
+  }).then(function () {
+    return expectCode(host.services.nope.query({}));
+  }).then(function (c) {
+    R.missingServiceCode = c;
+    return expectCode(host.services.records.nope());
+  }).then(function (c) {
+    R.missingMethodCode = c;
+    return expectCode(host.services.records.failPlain());
+  }).then(function (c) {
+    R.plainErrorCode = c;
+    return expectCode(host.services.records.failHost());
+  }).then(function (c) {
+    R.hostErrorCode = c;
+    return expectCode(host.services.records.query({}, { timeoutMs: 0 }));
+  }).then(function (c) {
+    R.invalidTimeoutCode = c;
+    return host.services.records.emitBadEvent();
+  }).then(function (c) {
+    R.badEventEmitCode = c;
+  }, function (e) {
+    R.errors.push('error-codes:' + codeOf(e));
+  }).then(function () {
+    return expectCode(host.services.late.ping());
+  }).then(function (c) {
+    R.lateBeforeCode = c;
+    return host.services.control.provideLate();
+  }).then(function () {
+    return sleep(220);
+  }).then(function () {
+    return host.services.late.ping().then(function (v) {
+      R.lateAfterValue = v;
+    }, function (e) {
+      R.errors.push('late-after:' + codeOf(e));
+    });
+  }).then(function () {
+    progress = [];
+    progressOff = host.services.records.on('progress', function (p) {
+      progress.push(p);
+    });
+    return host.services.records.burst();
+  }).then(function () {
+    return sleep(160);
+  }).then(function () {
+    R.progressCount = progress.length;
+    R.progressLastDone = progress.length ? progress[progress.length - 1].done : 0;
+    if (progressOff) { progressOff(); progressOff = null; }
+    return host.services.records.burst();
+  }).then(function () {
+    return sleep(160);
+  }).then(function () {
+    R.progressAfterOffCount = progress.length;
+  }, function (e) {
+    R.errors.push('progress:' + codeOf(e));
+  }).then(function () {
+    var ac = new AbortController();
+    var pending = expectCode(host.services.records.slow({ ms: 1500, tag: 'cancel' },
+                                                       { signal: ac.signal }));
+    setTimeout(function () { ac.abort(); }, 100);
+    return pending;
+  }).then(function (c) {
+    R.cancelCode = c;
+    return sleep(180);
+  }).then(function () {
+    return expectCode(host.services.records.slow({ ms: 1500, tag: 'timeout' },
+                                                 { timeoutMs: 80 }));
+  }).then(function (c) {
+    R.timeoutCode = c;
+    return sleep(180);
+  }, function (e) {
+    R.errors.push('cancel-timeout:' + codeOf(e));
+  }).then(function () {
+    var ticks = 0;
+    var timer = setInterval(function () { ticks++; }, 25);
+    var t0 = Date.now();
+    return host.services.records.slow({ ms: 180, tag: 'ui' }).then(function (res) {
+      clearInterval(timer);
+      R.uiTicks = ticks;
+      R.uiElapsed = Date.now() - t0;
+      R.uiResult = res;
+    }, function (e) {
+      clearInterval(timer);
+      R.errors.push('ui-slow:' + codeOf(e));
+    });
+  }).then(function () {
+    var pending = expectCode(host.services.temp.slow({ ms: 1500, tag: 'dispose' }));
+    return host.services.control.scheduleDispose().then(function () {
+      return pending;
+    });
+  }).then(function (c) {
+    R.disposePendingCode = c;
+    return expectCode(host.services.temp.ping());
+  }).then(function (c) {
+    R.disposeAfterCode = c;
+    return sleep(180);
+  }, function (e) {
+    R.errors.push('dispose:' + codeOf(e));
+  }).then(function () {
+    rootTickOff = host.services.records.on('tick', function (p) {
+      if (p && typeof p.n === 'number')
+        R.rootTicks.push(p.n);
+    });
+    return host.services.control.startChild();
+  }).then(function (res) {
+    R.childId = res && res.windowId ? res.windowId : 0;
+    return waitFor(function () {
+      return host.services.control.childState().then(function (st) {
+        return (st && st.windowId && st.ready >= 1) ? st : null;
+      });
+    }, 7000, 60);
+  }).then(function (st) {
+    R.childReady = !!st;
+    if (!R.childReady) R.errors.push('child-not-ready');
+    return host.services.control.emitTick({ n: 1 });
+  }).then(function () {
+    return sleep(140);
+  }).then(function () {
+    return waitFor(function () {
+      return host.services.control.childState().then(function (st) {
+        return (st && st.closed) ? st : null;
+      });
+    }, 8000, 70);
+  }).then(function (st) {
+    R.childClosed = !!st;
+    if (!R.childClosed) R.errors.push('child-not-closed');
+    return host.services.control.emitTick({ n: 99 });
+  }).then(function () {
+    return sleep(80);
+  }).then(function () {
+    return host.services.control.emitTick({ n: 100 });
+  }).then(function () {
+    return sleep(160);
+  }).then(function () {
+    R.childPostCloseTicksReceived =
+      R.rootTicks.indexOf(99) !== -1 && R.rootTicks.indexOf(100) !== -1;
+    if (rootTickOff) { rootTickOff(); rootTickOff = null; }
+  }, function (e) {
+    R.errors.push('child-flow:' + codeOf(e));
+  }).then(function () {
+    return host.__test.report('m5-root', R);
+  }, function (e) {
+    R.errors.push('fatal:' + codeOf(e));
+    return host.__test.report('m5-root', R);
+  }).then(function () {
+    setTimeout(function () { window.close(); }, 150);
+  }, function () {
+    setTimeout(function () { window.close(); }, 150);
+  });
+})();
+</script>
+</body>
+</html>

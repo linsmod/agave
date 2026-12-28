@@ -104,7 +104,9 @@
 | `E_BAD_ARG` | 参数类型/形状/取值非法 |
 | `E_CANCELLED` | 调用被 `AbortSignal` 取消 |
 | `E_HANDLE_CLOSED` | 句柄已关闭/窗口已销毁 |
+| `E_TIMEOUT` | 带 `timeoutMs` 的调用在期限内未完成 |
 | `E_SERVICE_NOT_FOUND` | 应用私有服务不存在或已 dispose |
+| `E_SERVICE_EXISTS` | 应用私有服务重名 `provide` |
 | `E_NATIVE_DENIED` | 原生模块未声明、不在应用目录或加载被拒 |
 | `E_SECRET_DECRYPT` | 密钥缺失/损坏或密文认证失败（失败关闭，保留现场） |
 | `E_IO` | 文件/系统 IO 失败 |
@@ -173,9 +175,12 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 ```
 
 - main 入口先于初始窗口加载执行；启动时已 `provide` 的服务可直接调用；动态 `provide` 之前调用返回 `E_SERVICE_NOT_FOUND`。
-- 重名 `provide` 报错；`dispose()` 撤销后挂起/后续调用返回 `E_SERVICE_NOT_FOUND`。
-- `AbortSignal` 透传到 main handler；handler 抛错归一化为 `E_SERVICE`（`HostError.code` 原样透传）。
-- 事件默认广播到本应用所有窗口；窗口关闭自动退订；进度类事件按 `(service, event)` 合并最新值。
+- `provide(name, impl)` 仅 App Realm 可调用；服务名须标识符形式，方法名须为函数，空服务/非法方法返回 `E_BAD_ARG`；重名 `provide` 返回 `E_SERVICE_EXISTS`；`emit(event, payload)` 只允许声明在 `events` 数组中的事件，否则 `E_BAD_ARG`。
+- `dispose()` 撤销后挂起/后续调用返回 `E_SERVICE_NOT_FOUND`，进行中的 handler 收到 abort。
+- View 调用 `host.services.<name>.<method>(arg, opts?)`：`opts.signal` 透传到 main handler，取消后 View 收 `E_CANCELLED`，handler 收 abort；`opts.timeoutMs`（1..300000，非法 `E_BAD_ARG`）超时后 View 收 `E_TIMEOUT` 并取消 handler。
+- 能力声明：`capabilities.services` 为 `true`（全部）、或数组，每项可为 `"*"`、`"service"`（该服务全部方法/事件）、`"service.method"`、`"service.event"`；View 本地和宿主两侧都校验，越权返回 `E_CAPABILITY`。
+- handler 同步返回或返回 Promise；未知异常归一化为 `E_SERVICE`，`HostError.code` 原样透传；不存在的 service/method 返回 `E_SERVICE_NOT_FOUND`。
+- 事件默认广播到本应用所有窗口；窗口关闭自动退订、不再投递；进度类事件（`progress` 或 `*.progress`）按 `(service, event)` 合并最新值，其余事件按序排队。
 - services 是业务模块通道，平台能力不得借 services 替代。
 
 ## 8. 生命周期、任务与退出

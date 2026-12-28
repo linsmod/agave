@@ -1,0 +1,17 @@
+{
+  "id": "native-main-m5",
+  "name": "Native Main M5",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "index.html",
+    "title": "Native Main M5",
+    "size": [720, 520]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "services": true
+  }
+}

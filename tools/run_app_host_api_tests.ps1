@@ -1029,6 +1029,168 @@ function Invoke-NativeMainM4Test {
     }
 }
 
+function Invoke-NativeM5Test {
+    $saved = @{}
+    $proc = $null
+    try {
+        # 1) no main realm: provided-service lookup fails explicitly
+        $noMainDir = Join-Path $root 'examples\app_host\tests\native-m5-nomain'
+        $runDir = New-RunDir 'native-m5-nomain'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = (Join-Path $runDir 'paths')
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $noMainDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $r = @(Read-JsonLines $report) | Where-Object { $_.tag -eq 'native-m5-nomain' } | Select-Object -First 1
+        if (-not $r) {
+            Write-Fail 'native-m5-nomain report' "missing report (exited=$($proc.HasExited))"
+        } elseif ($r.data.realm -eq 'view' -and $r.data.code -eq 'E_SERVICE_NOT_FOUND') {
+            Write-Pass 'native-m5-nomain missing service returns E_SERVICE_NOT_FOUND without App Realm'
+        } else {
+            Write-Fail 'native-m5-nomain' ($r | ConvertTo-Json -Depth 6 -Compress)
+        }
+        if ((Wait-ProcessExit $proc 8) -and $proc.ExitCode -eq 0) { Write-Pass 'native-m5-nomain exits cleanly' }
+        else { Write-Fail 'native-m5-nomain exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 2) method capability whitelist in a manifest with no main realm
+        $noCapDir = Join-Path $root 'examples\app_host\tests\native-m5-nocap'
+        $runDir = New-RunDir 'native-m5-nocap'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = (Join-Path $runDir 'paths')
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $noCapDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $r = @(Read-JsonLines $report) | Where-Object { $_.tag -eq 'native-m5-nocap' } | Select-Object -First 1
+        if (-not $r) {
+            Write-Fail 'native-m5-nocap report' "missing report (exited=$($proc.HasExited))"
+        } else {
+            $d = $r.data
+            $okCap = ($d.realm -eq 'view') -and
+                ($d.queryAllowedCode -eq 'E_SERVICE_NOT_FOUND') -and
+                ($d.otherMethodLocalCode -eq 'E_CAPABILITY') -and
+                ($d.eventLocalCode -eq 'E_CAPABILITY') -and
+                ($d.otherMethodHostCode -eq 'E_CAPABILITY')
+            if ($okCap) { Write-Pass 'native-m5-nocap services capability whitelist enforced locally and by host' }
+            else { Write-Fail 'native-m5-nocap capability' ($r | ConvertTo-Json -Depth 6 -Compress) }
+        }
+        if ((Wait-ProcessExit $proc 8) -and $proc.ExitCode -eq 0) { Write-Pass 'native-m5-nocap exits cleanly' }
+        else { Write-Fail 'native-m5-nocap exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 3) main + view + restricted child end-to-end services contract
+        $appDir = Join-Path $root 'examples\app_host\tests\native-main-m5'
+        $runDir = New-RunDir 'native-main-m5'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = (Join-Path $runDir 'paths')
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $appDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            $seen = @(Read-JsonLines $report)
+            $hasRoot = [bool]($seen | Where-Object { $_.tag -eq 'm5-root' })
+            $hasChild = [bool]($seen | Where-Object { $_.tag -eq 'm5-child-final' })
+            $hasLate = [bool]($seen | Where-Object { $_.tag -eq 'm5-main-late' })
+            if ($hasRoot -and $hasChild -and $hasLate) { Start-Sleep -Milliseconds 350; break }
+            Start-Sleep -Milliseconds 150
+        }
+        $lines = @(Read-JsonLines $report)
+        $rootRep = $lines | Where-Object { $_.tag -eq 'm5-root' } | Select-Object -First 1
+        $childRep = $lines | Where-Object { $_.tag -eq 'm5-child-final' } | Select-Object -First 1
+        $initRep = $lines | Where-Object { $_.tag -eq 'm5-main-init' } | Select-Object -First 1
+        $lateRep = $lines | Where-Object { $_.tag -eq 'm5-main-late' } | Select-Object -First 1
+        if (-not $rootRep -or -not $childRep -or -not $initRep -or -not $lateRep) {
+            Write-Fail 'native-main-m5 reports' ("root={0} child={1} init={2} late={3}" -f [bool]$rootRep, [bool]$childRep, [bool]$initRep, [bool]$lateRep)
+        } else {
+            $rd = $rootRep.data
+            $cd = $childRep.data
+            $id = $initRep.data
+            $ld = $lateRep.data
+            $errs = @($rd.errors)
+
+            $okSurface = ($rd.realm -eq 'view') -and ($rd.hasProxy -eq $true) -and
+                ($rd.queryOk -eq $true) -and ($rd.queryDate -eq '2026-12-28') -and
+                ($rd.queryEcho -eq '2026-12-28')
+            if ($okSurface) { Write-Pass 'native-main-m5 view proxy query roundtrip' }
+            else { Write-Fail 'native-main-m5 query' ($rootRep | ConvertTo-Json -Depth 6 -Compress) }
+
+            $okErrors = ($rd.missingServiceCode -eq 'E_SERVICE_NOT_FOUND') -and
+                ($rd.missingMethodCode -eq 'E_SERVICE_NOT_FOUND') -and
+                ($rd.plainErrorCode -eq 'E_SERVICE') -and
+                ($rd.hostErrorCode -eq 'E_IO') -and
+                ($rd.invalidTimeoutCode -eq 'E_BAD_ARG') -and
+                ($rd.badEventEmitCode -eq 'E_BAD_ARG')
+            if ($okErrors) { Write-Pass 'native-main-m5 missing service/method and handler error normalization' }
+            else { Write-Fail 'native-main-m5 error contract' ("missingSvc={0} missingMethod={1} plain={2} host={3} timeout={4} badEvent={5}" -f $rd.missingServiceCode, $rd.missingMethodCode, $rd.plainErrorCode, $rd.hostErrorCode, $rd.invalidTimeoutCode, $rd.badEventEmitCode) }
+
+            $okProvide = ($id.realm -eq 'app') -and ($id.duplicateCode -eq 'E_SERVICE_EXISTS') -and
+                ($id.invalidMethodCode -eq 'E_BAD_ARG') -and ($id.emptyServiceCode -eq 'E_BAD_ARG') -and
+                ($ld.lateProvided -eq $true) -and ($null -eq $ld.lateError)
+            if ($okProvide) { Write-Pass 'native-main-m5 provide validation (duplicate/empty/invalid) and dynamic provide' }
+            else { Write-Fail 'native-main-m5 provide' ("dup={0} invalid={1} empty={2} late={3} lateErr={4}" -f $id.duplicateCode, $id.invalidMethodCode, $id.emptyServiceCode, $ld.lateProvided, $ld.lateError) }
+
+            $okLate = ($rd.lateBeforeCode -eq 'E_SERVICE_NOT_FOUND') -and ($rd.lateAfterValue -eq 'late-pong')
+            if ($okLate) { Write-Pass 'native-main-m5 dynamic provide visible after initial E_SERVICE_NOT_FOUND' }
+            else { Write-Fail 'native-main-m5 late provide' ("before={0} after={1}" -f $rd.lateBeforeCode, $rd.lateAfterValue) }
+
+            $okProgress = ($rd.progressCount -eq 1) -and ($rd.progressLastDone -eq 5) -and
+                ($rd.progressAfterOffCount -eq 1)
+            if ($okProgress) { Write-Pass 'native-main-m5 progress events coalesced to latest and unsubscribe works' }
+            else { Write-Fail 'native-main-m5 progress coalescing' ("count={0} last={1} afterOff={2}" -f $rd.progressCount, $rd.progressLastDone, $rd.progressAfterOffCount) }
+
+            $okCancelTimeout = ($rd.cancelCode -eq 'E_CANCELLED') -and ($rd.timeoutCode -eq 'E_TIMEOUT')
+            if ($okCancelTimeout) { Write-Pass 'native-main-m5 abort signal -> E_CANCELLED, timeoutMs -> E_TIMEOUT' }
+            else { Write-Fail 'native-main-m5 cancel/timeout' ("cancel={0} timeout={1}" -f $rd.cancelCode, $rd.timeoutCode) }
+
+            $abortLine = @($lines | Where-Object { $_.tag -eq 'm5-main-abort' })
+            $abortTags = @($abortLine | ForEach-Object { $_.data.tag })
+            $okAbort = ($abortTags -contains 'cancel') -and ($abortTags -contains 'timeout') -and
+                ($abortTags -contains 'dispose')
+            if ($okAbort) { Write-Pass 'native-main-m5 handler receives abort and stops (cancel/timeout/dispose)' }
+            else { Write-Fail 'native-main-m5 handler abort' ("tags={0}" -f ($abortTags -join ',')) }
+
+            $uiOk = ($rd.uiTicks -ge 3) -and ($rd.uiElapsed -ge 150) -and
+                ($rd.uiResult.ok -eq $true) -and ($rd.uiResult.tag -eq 'ui')
+            if ($uiOk) { Write-Pass 'native-main-m5 slow handler does not block UI (view timer kept ticking)' "ticks=$($rd.uiTicks) elapsed=$($rd.uiElapsed)" }
+            else { Write-Fail 'native-main-m5 UI responsiveness' ("ticks={0} elapsed={1} result={2}" -f $rd.uiTicks, $rd.uiElapsed, ($rd.uiResult | ConvertTo-Json -Compress)) }
+
+            $okDispose = ($rd.disposePendingCode -eq 'E_SERVICE_NOT_FOUND') -and
+                ($rd.disposeAfterCode -eq 'E_SERVICE_NOT_FOUND')
+            if ($okDispose) { Write-Pass 'native-main-m5 dispose rejects pending and subsequent calls with E_SERVICE_NOT_FOUND' }
+            else { Write-Fail 'native-main-m5 dispose' ("pending={0} after={1}" -f $rd.disposePendingCode, $rd.disposeAfterCode) }
+
+            $ticks = @($cd.ticks)
+            $okChild = ($cd.realm -eq 'view') -and ($cd.queryDate -eq 'child-date') -and
+                ($cd.restrictedLocal -eq 'E_CAPABILITY') -and
+                ($cd.restrictedHost -eq 'E_CAPABILITY') -and
+                ($cd.restrictedEventLocal -eq 'E_CAPABILITY') -and
+                ($ticks.Count -eq 1) -and ([int]$ticks[0] -eq 1) -and
+                ($null -eq $cd.error)
+            if ($okChild) { Write-Pass 'native-main-m5 restricted child capability enforced; child receives tick 1; closed child receives no later events' }
+            else { Write-Fail 'native-main-m5 child' ($childRep | ConvertTo-Json -Depth 6 -Compress) }
+
+            $rootTicks = @($rd.rootTicks)
+            $okBroadcast = ($rd.childReady -eq $true) -and ($rd.childClosed -eq $true) -and
+                ($rootTicks -contains 1) -and ($rootTicks -contains 99) -and
+                ($rootTicks -contains 100) -and ($rd.childPostCloseTicksReceived -eq $true) -and
+                ($errs.Count -eq 0)
+            if ($okBroadcast) { Write-Pass 'native-main-m5 broadcast to all windows before close; root continues after child close' }
+            else { Write-Fail 'native-main-m5 broadcast/close' ("ready={0} closed={1} ticks={2} postClose={3} errors={4}" -f $rd.childReady, $rd.childClosed, ($rootTicks -join ','), $rd.childPostCloseTicksReceived, ($errs -join ',')) }
+        }
+        $exited = Wait-ProcessExit $proc 12
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-main-m5 exits cleanly' }
+        else { Write-Fail 'native-main-m5 exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
 Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2/M3/M4 native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
@@ -1044,6 +1206,7 @@ if ($EngineGateOnly) {
         Invoke-NativeSecretsTest
         Invoke-NativeM4Test
         Invoke-NativeMainM4Test
+        Invoke-NativeM5Test
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }

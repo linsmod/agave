@@ -121,6 +121,12 @@ JSValue* KJSProxy::evaluateModule(const String& filename, const String& str)
     m_lastEvaluateRan = false;
 
 #if ENABLE(ANTJS)
+    /* Activate this frame's view before asking isRunning(): tearing down
+     * another view leaves the active context on the empty state even though
+     * this view's VM is still alive. */
+    if (m_frame && m_frame->page())
+        AntRuntime::activateContext(AntRuntime::contextForPage(m_frame->page()));
+
     if (AntRuntime::isRunning() && m_frame && m_frame->document()) {
         m_lastEvaluateRan = true;
 
@@ -128,9 +134,6 @@ JSValue* KJSProxy::evaluateModule(const String& filename, const String& str)
         char* out = 0;
         char* err = 0;
         String url = filename.isNull() ? String("about:blank") : filename;
-
-        if (m_frame->page())
-            AntRuntime::activateContext(AntRuntime::contextForPage(m_frame->page()));
 
         m_frame->keepAlive();
         AntRuntime::bindDocument(m_frame->document());
@@ -159,18 +162,18 @@ JSValue* KJSProxy::evaluate(const String& filename, int baseLine, const String& 
 #if ENABLE(ANTJS)
     /* Task 2: page scripts run on the Ant engine. The DOM surface is provided by
      * the AntRuntime shim (document.title for now; elements come in task 3). */
+    /* Activate this frame's view before asking isRunning(): tearing down
+     * another view leaves the active context on the empty state even though
+     * this view's VM is still alive. */
+    if (m_frame && m_frame->page())
+        AntRuntime::activateContext(AntRuntime::contextForPage(m_frame->page()));
+
     if (AntRuntime::isRunning() && m_frame && m_frame->document()) {
         m_lastEvaluateRan = true;
 
         CString code = utf8ForScript(str);
         char* out = 0;
         char* err = 0;
-
-        /* Each view owns an Ant VM: make sure this frame's page is the active
-         * one before evaluating, otherwise the script would see another view's
-         * window/document. */
-        if (m_frame->page())
-            AntRuntime::activateContext(AntRuntime::contextForPage(m_frame->page()));
 
         m_frame->keepAlive();
         AntRuntime::bindDocument(m_frame->document());

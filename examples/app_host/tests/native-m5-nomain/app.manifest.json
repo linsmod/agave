@@ -1,0 +1,14 @@
+{
+  "id": "native-m5-nomain",
+  "name": "Native M5 No Main",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M5 No Main",
+    "size": [420, 260]
+  },
+  "capabilities": {
+    "services": true
+  }
+}

@@ -430,6 +430,12 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
   * 窗口关闭后事件不再投递。
 
+> **进展（2026-12-28）**：M5 已落地并通过 `tools/run_app_host_api_tests.ps1` 全量回归。实现：
+> - `host.services`：App Realm `provide(name, impl)` 返回 `{ emit, dispose }`，校验服务名/方法/事件声明，重名 `E_SERVICE_EXISTS`、非法参数 `E_BAD_ARG`；View 侧 `host.services.<name>.<method>(arg, opts?)` 与 `.on(event, fn)`，`capabilities.services` 支持 `true | ["*" | "service" | "service.method" | "service.event"]`，本地与宿主双重校验 `E_CAPABILITY`。
+> - 调用/事件/取消/超时：`signal` 透传到 main handler 并在取消/dispose/窗口销毁时 abort；`timeoutMs` 超时回 `E_TIMEOUT` 并取消 handler；view 侧 `E_CANCELLED`；handler 未知异常归一化 `E_SERVICE`，`HostError.code` 原样透传；事件默认广播所有存活窗口，进度类（`progress`/`*.progress`）按 `(service,event)` 合并最新值；窗口关闭后不再投递。
+> - 双视图引擎修复：`AntRuntime` 的 `apiRealms` 改为每 view state 独立；`antjsb` 桥接在每个执行 JS 的入口绑定/恢复线程局部 `ant_cfunc_intern_realm`，销毁 engine 时清理失效绑定；`KJSProxy::evaluate/evaluateModule` 先激活所属 view context 再判断 `AntRuntime::isRunning()`，避免子窗口销毁后的短暂空 context 使根视图 eval 被误丢弃。
+> - 测试夹具：`native-main-m5`（查询/错误码/动态 provide/重复 provide/进度合并/取消/超时/UI 不卡/dispose/受限子窗广播与关闭后不投递）、`native-m5-nomain`（无 main 时 `E_SERVICE_NOT_FOUND`）、`native-m5-nocap`（方法/事件白名单本地与宿主执行）。
+
 ### M6a 生命周期与退出状态机（硬关卡）
 
 > 现状：

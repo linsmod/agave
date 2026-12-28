@@ -1,0 +1,14 @@
+{
+  "id": "native-m5-nocap",
+  "name": "Native M5 No Cap",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M5 No Cap",
+    "size": [420, 260]
+  },
+  "capabilities": {
+    "services": ["records.query"]
+  }
+}

@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M5 No Main</title></head>
+<body>
+<script>
+(function () {
+  var R = { realm: host.realm, code: null };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  Promise.resolve().then(function () {
+    return host.services.ghost.ping({});
+  }).then(function (v) {
+    R.code = 'resolved:' + String(v);
+  }, function (e) {
+    R.code = codeOf(e);
+  }).then(function () {
+    return host.__test.report('native-m5-nomain', R);
+  }).then(function () {
+    setTimeout(function () { window.close(); }, 100);
+  }, function () {
+    setTimeout(function () { window.close(); }, 100);
+  });
+})();
+</script>
+</body>
+</html>

@@ -988,6 +988,23 @@ struct PendingFsOp {
     bool failed = false;
 };
 
+struct PendingServiceCall {
+    int callId = 0;
+    bool appRealm = false;
+    int windowId = 0;
+    int viewId = 0;
+    std::string service;
+    std::string method;
+    DWORD deadline = 0;       /* 0 = no timeout */
+};
+
+struct PendingServiceEvent {
+    std::string service;
+    std::string event;
+    std::string payloadJson;
+    bool coalesce = false;
+};
+
 struct AppState {
     HINSTANCE instance = NULL;
     std::string exeDir;
@@ -1013,6 +1030,9 @@ struct AppState {
     int nextFsHandleId = 1;
     std::vector<PendingFsOp> pendingFsOps;
     bool dialogActive = false;
+    std::vector<PendingServiceCall> pendingServiceCalls;
+    int nextServiceCallId = 1;
+    std::vector<PendingServiceEvent> pendingServiceEvents;
 
     AntbEngine* appEngine = NULL;
     std::vector<AppWindow*> windows;
@@ -1032,6 +1052,7 @@ struct AppState {
 static AppState g;
 
 static void invalidateWindowFsResources(int windowId);
+static void invalidateWindowServiceResources(int windowId);
 
 static AppWindow* findWindow(int id)
 {
@@ -1848,6 +1869,7 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 w->hIcon = NULL;
             }
             invalidateWindowFsResources(w->id);
+            invalidateWindowServiceResources(w->id);
             queueWindowEvent(w, "closed");
             g.lastWindowClosedTick = GetTickCount();
         }
@@ -5012,25 +5034,30 @@ static std::string brokerEventJson(const std::string& name,
     return env;
 }
 
-static void deliverHostBroker(bool appRealm, int windowId, const std::string& envelope)
+static bool deliverHostBroker(bool appRealm, int windowId, const std::string& envelope)
 {
     if (appRealm) {
         if (!g.appEngine) {
             appLog("[broker] drop app response without App Realm");
-            return;
+            return false;
         }
-        if (!evalInApp("__agaveHostDeliver", envelope))
+        if (!evalInApp("__agaveHostDeliver", envelope)) {
             appLog("[broker] app deliver failed id-window=%d", windowId);
-        return;
+            return false;
+        }
+        return true;
     }
 
     AppWindow* w = findWindow(windowId);
     if (!w || !w->view)
-        return;
+        return false;
     std::string script = "window.__agaveHostDeliver(" + jsQuote(envelope) + ");";
     int rc = agave_webview_eval(w->view, script.c_str());
-    if (rc != AGW_CMD_OK)
+    if (rc != AGW_CMD_OK) {
         appLog("[broker] view %d deliver not queued (%d)", windowId, rc);
+        return false;
+    }
+    return true;
 }
 
 static bool windowCapabilityAllows(const AppWindow* w, const std::string& module,
@@ -5043,6 +5070,78 @@ static bool windowCapabilityAllows(const AppWindow* w, const std::string& module
     if (!apphost::parseJson(w->capabilitiesJson, &caps.raw, &err) || !caps.raw.isObject())
         return false;
     return caps.allows(module, method);
+}
+
+static bool serviceNameValid(const std::string& s)
+{
+    if (s.empty())
+        return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (i == 0 && !(isalpha(c) || c == '_'))
+            return false;
+        if (!(isalnum(c) || c == '_' || (i > 0 && c == '-')))
+            return false;
+    }
+    return true;
+}
+
+static bool serviceMethodValid(const std::string& s)
+{
+    if (s.empty())
+        return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (i == 0 && !(isalpha(c) || c == '_' || c == '$'))
+            return false;
+        if (!(isalnum(c) || c == '_' || c == '$'))
+            return false;
+    }
+    return true;
+}
+
+static bool sourceCapabilityAllowsService(const AppWindow* w, const std::string& service,
+                                          const std::string& methodOrEvent)
+{
+    if (!w)
+        return false;
+    apphost::CapabilitySet caps;
+    std::string err;
+    if (!apphost::parseJson(w->capabilitiesJson, &caps.raw, &err) || !caps.raw.isObject())
+        return false;
+    if (caps.allows("services", service + "." + methodOrEvent))
+        return true;
+    if (caps.allows("services", service))
+        return true;
+    if (caps.allows("services", "*"))
+        return true;
+    return false;
+}
+
+static void sendServiceCancelToApp(int callId, const std::string& reason)
+{
+    using apphost::Json;
+    if (!g.appEngine)
+        return;
+    Json env = Json::makeObject();
+    env.set("kind", Json::makeString("serviceCancel"));
+    env.set("callId", Json::makeNumber(callId));
+    env.set("reason", Json::makeString(reason));
+    deliverHostBroker(true, 0, env.dump());
+}
+
+static void invalidateWindowServiceResources(int windowId)
+{
+    for (size_t i = 0; i < g.pendingServiceCalls.size();) {
+        const PendingServiceCall& p = g.pendingServiceCalls[i];
+        if (!p.appRealm && p.windowId == windowId) {
+            int callId = p.callId;
+            g.pendingServiceCalls.erase(g.pendingServiceCalls.begin() + (long)i);
+            sendServiceCancelToApp(callId, "window-closed");
+        } else {
+            ++i;
+        }
+    }
 }
 
 static void appendHostTestReport(const std::string& tag, const apphost::Json& data)
@@ -5614,6 +5713,183 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                      "service method not available: fs." + method);
 }
 
+static void handleServicesRequest(const BrokerInboxItem& src, int id,
+                                  const std::string& method,
+                                  const apphost::Json* arg0, const apphost::Json* arg1,
+                                  const apphost::Json* timeoutv)
+{
+    using apphost::Json;
+
+    if (src.appRealm) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "services are invoked from View realm");
+        return;
+    }
+    if (!arg0 || !arg0->isString() || !serviceNameValid(arg0->string)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "service name is missing or invalid");
+        return;
+    }
+    if (!serviceMethodValid(method)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "service method name is invalid");
+        return;
+    }
+    std::string service = arg0->string;
+    AppWindow* w = findWindow(src.windowId);
+    if (!w || !sourceCapabilityAllowsService(w, service, method)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "capability not declared: services." + service + "." + method);
+        return;
+    }
+
+    int timeoutMs = 0;
+    if (timeoutv && !timeoutv->isNull()) {
+        if (!timeoutv->isNumber() || timeoutv->number <= 0 ||
+            timeoutv->number > 300000) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "timeoutMs must be a number in 1..300000");
+            return;
+        }
+        timeoutMs = (int)timeoutv->number;
+    }
+
+    if (!g.appEngine) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_SERVICE_NOT_FOUND",
+                         "service is not provided: " + service);
+        return;
+    }
+
+    PendingServiceCall call;
+    call.callId = g.nextServiceCallId++;
+    call.appRealm = src.appRealm;
+    call.windowId = src.windowId;
+    call.viewId = id;
+    call.service = service;
+    call.method = method;
+    call.deadline = timeoutMs > 0 ? (DWORD)(GetTickCount() + (DWORD)timeoutMs) : 0;
+    g.pendingServiceCalls.push_back(call);
+
+    Json env = Json::makeObject();
+    env.set("kind", Json::makeString("serviceCall"));
+    env.set("callId", Json::makeNumber(call.callId));
+    env.set("windowId", Json::makeNumber(src.windowId));
+    env.set("service", Json::makeString(service));
+    env.set("method", Json::makeString(method));
+    env.set("args", arg1 ? *arg1 : Json::makeNull());
+    if (!deliverHostBroker(true, 0, env.dump())) {
+        for (size_t i = 0; i < g.pendingServiceCalls.size(); ++i) {
+            if (g.pendingServiceCalls[i].callId == call.callId) {
+                g.pendingServiceCalls.erase(g.pendingServiceCalls.begin() + (long)i);
+                break;
+            }
+        }
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_SERVICE",
+                         "service call could not be delivered");
+    }
+}
+
+static void handleServiceResponse(const apphost::Json& env)
+{
+    using apphost::Json;
+    const Json* cidv = env.find("callId");
+    if (!cidv || !cidv->isNumber())
+        return;
+    int callId = (int)cidv->number;
+    PendingServiceCall call;
+    bool found = false;
+    for (size_t i = 0; i < g.pendingServiceCalls.size(); ++i) {
+        if (g.pendingServiceCalls[i].callId == callId) {
+            call = g.pendingServiceCalls[i];
+            g.pendingServiceCalls.erase(g.pendingServiceCalls.begin() + (long)i);
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return;
+
+    const Json* okv = env.find("ok");
+    bool ok = okv && okv->isBool() && okv->boolean;
+    if (ok) {
+        const Json* rv = env.find("result");
+        Json result = rv ? *rv : Json::makeNull();
+        respondBrokerOk(call.appRealm, call.windowId, call.viewId, result);
+        return;
+    }
+    std::string code = "E_SERVICE";
+    std::string message = "service handler failed";
+    const Json* errv = env.find("error");
+    if (errv && errv->isObject()) {
+        const Json* cv = errv->find("code");
+        if (cv && cv->isString() && !cv->string.empty())
+            code = cv->string;
+        const Json* mv = errv->find("message");
+        if (mv && mv->isString() && !mv->string.empty())
+            message = mv->string;
+    }
+    respondBrokerErr(call.appRealm, call.windowId, call.viewId, code, message);
+}
+
+static bool serviceEventIsProgress(const std::string& event)
+{
+    if (event == "progress")
+        return true;
+    const std::string suffix = ".progress";
+    return event.size() > suffix.size() &&
+           event.compare(event.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static void handleServiceEvent(const apphost::Json& env)
+{
+    using apphost::Json;
+    const Json* sv = env.find("service");
+    const Json* evv = env.find("event");
+    if (!sv || !sv->isString() || !evv || !evv->isString() ||
+        !serviceNameValid(sv->string) || evv->string.empty())
+        return;
+    const Json* payload = env.find("payload");
+    std::string payloadJson = payload ? payload->dump() : "null";
+    bool coalesce = serviceEventIsProgress(evv->string);
+
+    if (coalesce) {
+        for (size_t i = 0; i < g.pendingServiceEvents.size(); ++i) {
+            PendingServiceEvent& e = g.pendingServiceEvents[i];
+            if (e.service == sv->string && e.event == evv->string) {
+                e.payloadJson = payloadJson;
+                e.coalesce = true;
+                return;
+            }
+        }
+    }
+    PendingServiceEvent e;
+    e.service = sv->string;
+    e.event = evv->string;
+    e.payloadJson = payloadJson;
+    e.coalesce = coalesce;
+    g.pendingServiceEvents.push_back(e);
+}
+
+static void handleServiceDispose(const apphost::Json& env)
+{
+    using apphost::Json;
+    const Json* sv = env.find("service");
+    if (!sv || !sv->isString() || sv->string.empty())
+        return;
+    std::string service = sv->string;
+    for (size_t i = 0; i < g.pendingServiceCalls.size();) {
+        const PendingServiceCall& call = g.pendingServiceCalls[i];
+        if (call.service == service) {
+            PendingServiceCall copy = call;
+            g.pendingServiceCalls.erase(g.pendingServiceCalls.begin() + (long)i);
+            respondBrokerErr(copy.appRealm, copy.windowId, copy.viewId,
+                             "E_SERVICE_NOT_FOUND", "service disposed: " + service);
+        } else {
+            ++i;
+        }
+    }
+}
+
 static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json& env)
 {
     using apphost::Json;
@@ -5673,6 +5949,13 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
         }
         respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
                          "unknown __test method: " + method);
+        return;
+    }
+
+    /* Application-private services are authorized by service/method entries
+     * in capabilities.services (true, ["service"], or ["service.method"]). */
+    if (module == "services") {
+        handleServicesRequest(src, id, method, arg0, arg1, env.find("timeoutMs"));
         return;
     }
 
@@ -6084,6 +6367,27 @@ static void pollFsWatchers(DWORD now)
     }
 }
 
+static void pumpServiceEvents(void)
+{
+    if (g.pendingServiceEvents.empty())
+        return;
+    std::vector<PendingServiceEvent> batch;
+    batch.swap(g.pendingServiceEvents);
+    for (size_t e = 0; e < batch.size(); ++e) {
+        const PendingServiceEvent& ev = batch[e];
+        std::string name = "service." + ev.service + "." + ev.event;
+        std::string env = brokerEventJson(name, ev.payloadJson);
+        for (size_t i = 0; i < g.windows.size(); ++i) {
+            AppWindow* w = g.windows[i];
+            if (!w || !w->hwnd || !w->view)
+                continue;
+            if (!sourceCapabilityAllowsService(w, ev.service, ev.event))
+                continue;
+            deliverHostBroker(false, w->id, env);
+        }
+    }
+}
+
 static void pumpHostBroker(void)
 {
     using apphost::Json;
@@ -6129,6 +6433,8 @@ static void pumpHostBroker(void)
         if (kind == "cancel") {
             const Json* idv = env.find("id");
             int id = (idv && idv->isNumber()) ? (int)idv->number : 0;
+            const Json* reasonv = env.find("reason");
+            std::string reason = (reasonv && reasonv->isString()) ? reasonv->string : "user-abort";
             bool found = false;
             for (size_t i = 0; i < g.pendingBrokerTasks.size(); ++i) {
                 const PendingBrokerTask& t = g.pendingBrokerTasks[i];
@@ -6155,12 +6461,49 @@ static void pumpHostBroker(void)
                     }
                 }
             }
+            if (!found) {
+                for (size_t i = 0; i < g.pendingServiceCalls.size(); ++i) {
+                    const PendingServiceCall& p = g.pendingServiceCalls[i];
+                    if (p.appRealm == src.appRealm && p.windowId == src.windowId &&
+                        p.viewId == id) {
+                        PendingServiceCall copy = p;
+                        g.pendingServiceCalls.erase(g.pendingServiceCalls.begin() + (long)i);
+                        sendServiceCancelToApp(copy.callId, reason);
+                        found = true;
+                        break;
+                    }
+                }
+            }
             if (found) {
                 respondBrokerErr(src.appRealm, src.windowId, id, "E_CANCELLED",
                                  "request cancelled");
                 appLog("[broker] cancelled id=%d window=%d app=%d", id, src.windowId,
                        src.appRealm ? 1 : 0);
             }
+            continue;
+        }
+        if (kind == "serviceResp") {
+            if (!src.appRealm) {
+                appLog("[broker] ignored serviceResp from view window=%d", src.windowId);
+                continue;
+            }
+            handleServiceResponse(env);
+            continue;
+        }
+        if (kind == "serviceEvent") {
+            if (!src.appRealm) {
+                appLog("[broker] ignored serviceEvent from view window=%d", src.windowId);
+                continue;
+            }
+            handleServiceEvent(env);
+            continue;
+        }
+        if (kind == "serviceDispose") {
+            if (!src.appRealm) {
+                appLog("[broker] ignored serviceDispose from view window=%d", src.windowId);
+                continue;
+            }
+            handleServiceDispose(env);
             continue;
         }
         if (kind != "req") {
@@ -6183,6 +6526,19 @@ static void pumpHostBroker(void)
         }
     }
 
+    for (size_t i = 0; i < g.pendingServiceCalls.size();) {
+        PendingServiceCall& call = g.pendingServiceCalls[i];
+        if (call.deadline != 0 && (LONG)(now - call.deadline) >= 0) {
+            PendingServiceCall copy = call;
+            g.pendingServiceCalls.erase(g.pendingServiceCalls.begin() + (long)i);
+            respondBrokerErr(copy.appRealm, copy.windowId, copy.viewId, "E_TIMEOUT",
+                             "service call timed out: " + copy.service + "." + copy.method);
+            sendServiceCancelToApp(copy.callId, "timeout");
+        } else {
+            ++i;
+        }
+    }
+
     for (size_t i = 0; i < g.windows.size(); ++i) {
         AppWindow* w = g.windows[i];
         if (w && w->closingPending && (LONG)(now - w->closeDeadline) >= 0) {
@@ -6196,6 +6552,7 @@ static void pumpHostBroker(void)
 
     pumpFsOps();
     pollFsWatchers(now);
+    pumpServiceEvents();
 }
 
 static void pumpApp(void)
