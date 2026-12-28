@@ -1,0 +1,18 @@
+{
+  "id": "file-manager",
+  "name": "文件管理器",
+  "version": "0.2.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "native/index.html",
+    "title": "文件管理器",
+    "size": [1120, 720]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "paths": true,
+    "dialog": true,
+    "fs": ["root", "list", "stat", "readText", "write", "mkdir", "remove", "rename", "copy", "move"]
+  }
+}

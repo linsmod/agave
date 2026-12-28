@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN" data-lum="mid" data-skin="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文件管理器 · WBKit</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../web/theme/tokens.css">
+<link rel="stylesheet" href="../web/theme/base.css">
+<link rel="stylesheet" href="../web/apps/file-manager/file-manager.css">
+</head>
+<body>
+<script type="module">
+  import '../web/editors/standard.js';
+  import { FileManagerApp } from '../web/apps/file-manager/app.js';
+  import { HostFileModel } from '../web/apps/file-manager/host-model.js';
+  import { createNativeHost } from './native-host.js';
+
+  const args = Array.isArray(host.app.args) ? host.app.args : [];
+  const selftest = args.indexOf('--selftest') !== -1;
+  const fast = selftest || args.indexOf('--fast') !== -1;
+
+  window.__WB_FM_CHECKS = [];
+  function reportDiag(text) {
+    try {
+      if (window.hostFs && typeof window.hostFs.diag === 'function') {
+        Promise.resolve(window.hostFs.diag(text)).then(() => {}, () => {});
+      }
+    } catch (err) {}
+  }
+  window.addEventListener('error', (ev) => {
+    reportDiag(`[page] error: ${ev && ev.message ? ev.message : ''} @ ${ev && ev.filename ? ev.filename : ''}:${ev && ev.lineno ? ev.lineno : ''}`);
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const reason = ev && ev.reason;
+    reportDiag(`[page] unhandledrejection: ${reason && reason.stack ? reason.stack : reason}`);
+  });
+  function closeWindow() {
+    setTimeout(() => {
+      try { host.window.current.close(); } catch (err) {}
+    }, 50);
+  }
+
+  async function boot() {
+    const bridge = await createNativeHost();
+    if (!bridge || bridge.canceled) {
+      closeWindow();
+      return;
+    }
+    window.hostFs = bridge.hostFs;
+    window.hostWindow = bridge.hostWindow;
+
+    const model = new HostFileModel(window.hostFs, { loading: true });
+    const app = new FileManagerApp({
+      parent: document.body,
+      title: '文件管理器',
+      latency: fast ? 0 : 60,
+      model,
+      initialId: 'root',
+      hostMode: true,
+      hostWindow: window.hostWindow,
+    });
+    window.__WB_FM = app;
+    window.__WB_FM_HOST_MODE = true;
+    window.__WB_FM_BOOT = { scriptStartAt: Date.now(), uiBuiltAt: Date.now(), rafAt: 0, initStartAt: 0, initDoneAt: 0 };
+
+    const ready = new Promise((resolve) => {
+      const start = () => {
+        window.__WB_FM_BOOT.initStartAt = Date.now();
+        model.init().then((res) => {
+          window.__WB_FM_BOOT.initDoneAt = Date.now();
+          resolve(res);
+        }, (err) => {
+          window.__WB_FM_BOOT.initDoneAt = Date.now();
+          resolve({ ok: false, message: String(err) });
+        });
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          window.__WB_FM_BOOT.rafAt = Date.now();
+          setTimeout(start, 0);
+        });
+      } else {
+        window.__WB_FM_BOOT.rafAt = Date.now();
+        setTimeout(start, 0);
+      }
+    });
+    window.__WB_FM_READY = ready;
+
+    if (selftest) {
+      const mod = await import('../web/apps/file-manager/host-selftest.js');
+      await ready;
+      await app.whenIdle();
+      const report = await mod.runHostSelfTest(app, window.hostFs);
+      try { await window.hostFs.report(report); } catch (err) {}
+      closeWindow();
+      return;
+    }
+  }
+
+  boot().catch((err) => {
+    reportDiag(`[page] boot failed: ${err && err.stack ? err.stack : err}`);
+    if (selftest) {
+      try {
+        window.hostFs && window.hostFs.report({ ok: false, passed: 0, total: 0, fatal: String(err && err.stack || err) });
+      } catch (e2) {}
+      closeWindow();
+    }
+  });
+</script>
+</body>
+</html>

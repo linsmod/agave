@@ -11,14 +11,18 @@
 
 ```
 examples/app_host/file-manager/
-├─ package.json          # main: main.js
-├─ main.js               # App Realm：Window 生命周期 + IPC + 文件系统沙箱（读接口走异步 fs）
-├─ preload.js            # view_bridge 之后注入：暴露 hostFs / hostWindow
+├─ app.manifest.json     # 新式 app_host API 入口（native/）
+├─ native/
+│  ├─ index.html         # 新式 View：直接使用 host.dialog / host.fs / host.window / host.paths
+│  └─ native-host.js     # 新式 View 内的适配层（无 preload / 无 main）
+├─ package.json          # 旧 Electron 兼容入口（main: main.js；回归夹具保留）
+├─ main.js               # App Realm：Window 生命周期 + IPC + 文件系统沙箱（旧入口）
+├─ preload.js            # view_bridge 之后注入：暴露 hostFs / hostWindow（旧入口）
 └─ web/
    ├─ vendor.manifest.json
    ├─ controls|core|composite|theme|editors/studio.js   # WBKit 固定闭包
    └─ apps/file-manager/
-      ├─ index.html      # 异步 boot：host 模式 / 虚拟演示模式
+      ├─ index.html      # 旧入口页面 / 虚拟演示页
       ├─ app.js          # WBKit FileManagerApp 的案例适配版（host 模式走异步导航/刷新）
       ├─ host-model.js   # HostFileModel：异步直读适配器 + 当前视图快照
       ├─ host-selftest.js
@@ -29,13 +33,28 @@ examples/app_host/file-manager/
 
 ## 运行
 
+### 新式 app_host API 入口（默认）
+
+```powershell
+build-zig-native\agave_app.exe examples\app_host\file-manager
+```
+
+启动时通过 `host.dialog.openFolder` 选择根目录；不需要 preload、没有 main.js，View 直接持有 `host.fs` 目录句柄完成读写与 `mkdir/remove/rename/copy/move`，窗口按钮走 `host.window.current`。自检模式：
+
+```powershell
+$env:AGAVE_HOST_TEST_API = '1'
+$env:AGAVE_HOST_TEST_DIALOG = 'D:\tmp\dlg'   # 对话框测试桩会选中 D:\tmp\dlg\picked
+build-zig-native\agave_app.exe examples\app_host\file-manager --selftest
+```
+
+### 旧 Electron 兼容入口（回归夹具）
+
+仓库目录现在有 `app.manifest.json`，默认会走新式入口。要运行旧入口，把目录复制到临时位置并移除 `app.manifest.json` 后启动副本：
+
 ```powershell
 # 默认根目录：当前用户主目录（os.homedir()）
-build-zig-native\agave_app.exe examples\app_host\file-manager
-
-# 指定根目录
 $env:AGAVE_FM_ROOT = 'D:\some\folder'
-build-zig-native\agave_app.exe examples\app_host\file-manager
+build-zig-native\agave_app.exe D:\tmp\file-manager-legacy-copy
 ```
 
 无边框窗口由页面顶栏拖动区提供拖动与窗口按钮：

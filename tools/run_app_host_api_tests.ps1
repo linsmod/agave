@@ -1739,6 +1739,74 @@ function Invoke-NativeM7Test {
     }
 }
 
+function Invoke-FileManagerNativeTest {
+    $appDir = Join-Path $root 'examples\app_host\file-manager'
+    $runDir = New-RunDir 'file-manager-native'
+    $pathsRoot = Join-Path $runDir 'paths'
+    $dlgDir = Join-Path $runDir 'dlg'
+    $fixture = Join-Path $dlgDir 'picked'
+    $saved = @{}
+    $proc = $null
+    try {
+        New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'docs\build\deep'), (Join-Path $fixture 'media'), $pathsRoot | Out-Null
+        $utf8NoBom = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText((Join-Path $fixture 'docs\build\deep\deep.txt'), 'deep', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $fixture 'docs\readme.md'), '# readme', $utf8NoBom)
+        [IO.File]::WriteAllBytes((Join-Path $fixture 'media\logo.bin'), (New-Object byte[] 1024))
+        [IO.File]::WriteAllText((Join-Path $fixture 'notes.txt'), 'notes', $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $fixture 'zeta.txt'), 'zeta', $utf8NoBom)
+        if ($script:lowIntegrity) {
+            & $icacls $dlgDir /setintegritylevel '(OI)(CI)Low' | Out-Null
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+            AGAVE_HOST_TEST_DIALOG = $dlgDir
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $appDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt') @('--selftest')
+        $exited = Wait-ProcessExit $proc 20
+        $lines = @(Read-JsonLines $report)
+        $res = $lines | Where-Object { $_.tag -eq 'file-manager-native' } | Select-Object -First 1
+        if (-not $res) {
+            Write-Fail 'file-manager native selftest report' ("missing report; lines={0} exited={1} code={2}" -f $lines.Count, $proc.HasExited, $proc.ExitCode)
+        } else {
+            $d = $res.data
+            $checks = @($d.checks)
+            $failedChecks = @($checks | Where-Object { $_.ok -ne $true })
+            $ok = ($d.ok -eq $true) -and ($d.total -ge 15) -and ($d.passed -eq $d.total) -and ($failedChecks.Count -eq 0) -and
+                ($d.rootName -eq 'picked') -and ($checks.Count -ge 15)
+            if ($ok) { Write-Pass 'file-manager native entry selftest (host.dialog + host.fs + host.window, no preload/main)' "checks=$($d.passed)/$($d.total)" }
+            else { Write-Fail 'file-manager native selftest' ("ok={0} passed={1} total={2} root={3} failed={4}" -f $d.ok, $d.passed, $d.total, $d.rootName, (($failedChecks | Select-Object -First 3 | ConvertTo-Json -Depth 5 -Compress) -join ';')) }
+            $diskOk = (Test-Path -LiteralPath (Join-Path $fixture 'docs\readme.md')) -and
+                (Test-Path -LiteralPath (Join-Path $fixture 'notes.txt')) -and
+                (Test-Path -LiteralPath (Join-Path $fixture 'media\logo.bin')) -and
+                (Test-Path -LiteralPath (Join-Path $fixture 'media\renamed.txt')) -and
+                (-not (Test-Path -LiteralPath (Join-Path $fixture 'created-by-selftest'))) -and
+                (-not (Test-Path -LiteralPath (Join-Path $fixture 'archive-selftest')))
+            if ($diskOk) { Write-Pass 'file-manager native selftest disk state after mkdir/rename/copy/move/remove' }
+            else { Write-Fail 'file-manager native disk state' ("exists: notes={0} mediaRenamed={1} created={2} archive={3}" -f (Test-Path -LiteralPath (Join-Path $fixture 'notes.txt')), (Test-Path -LiteralPath (Join-Path $fixture 'media\renamed.txt')), (Test-Path -LiteralPath (Join-Path $fixture 'created-by-selftest')), (Test-Path -LiteralPath (Join-Path $fixture 'archive-selftest'))) }
+            $hostLog = Join-Path $pathsRoot 'file-manager\logs\host.log'
+            $logText = if (Test-Path -LiteralPath $hostLog) { Get-Content -LiteralPath $hostLog -Raw -Encoding utf8 } else { '' }
+            if ($logText -match 'native app has no main\.js \(view-only\)') {
+                Write-Pass 'file-manager native entry runs view-only without main/preload'
+            } else {
+                Write-Fail 'file-manager native view-only log' ("logExists={0}" -f (Test-Path -LiteralPath $hostLog))
+            }
+            $lastRoot = Join-Path $pathsRoot 'file-manager\data\last-root.txt'
+            if (Test-Path -LiteralPath $lastRoot) { Write-Pass 'file-manager native entry uses host.paths data root' }
+            else { Write-Fail 'file-manager native data root' 'last-root.txt not written' }
+        }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'file-manager native fixture exits cleanly' }
+        else { Write-Fail 'file-manager native exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
 Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1-M6b native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
@@ -1760,7 +1828,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM7Test
     }
     if ($true) {
-        if (-not $SkipFileManager) { Invoke-FileManagerRegression }
+        if (-not $SkipFileManager) { Invoke-FileManagerRegression; Invoke-FileManagerNativeTest }
         if (-not $SkipArgus) { Invoke-ArgusSmoke }
     }
 }

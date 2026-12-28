@@ -41,6 +41,13 @@ $runDir = Join-Path $env:TEMP "agave-file-manager-test-$PID"
 if (Test-Path -LiteralPath $runDir) { Remove-Item -LiteralPath $runDir -Recurse -Force }
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
 
+# The repository directory now also carries the native app.manifest.json entry
+# (examples/app_host/file-manager/native/). This script keeps exercising the
+# legacy Electron/preload entry, so run it from a copy without app.manifest.json.
+$legacyAppDir = Join-Path $runDir 'app'
+Copy-Item -LiteralPath $appDir -Destination $legacyAppDir -Recurse
+Remove-Item -LiteralPath (Join-Path $legacyAppDir 'app.manifest.json') -Force -ErrorAction SilentlyContinue
+
 $fixture = Join-Path $runDir 'root'
 New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 if ($BootOnly) {
@@ -98,7 +105,7 @@ try {
 
     Write-Host "run dir : $runDir"
     Write-Host "exe     : $exe$(if ($lowIntegrity) { ' (low integrity; run dir labelled Low)' } else { '' })"
-    $argStr = '"{0}"' -f $appDir
+    $argStr = '"{0}"' -f $legacyAppDir
     $proc = Start-Process -FilePath $exe -ArgumentList $argStr -WorkingDirectory $root `
         -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 
