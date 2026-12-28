@@ -166,6 +166,8 @@ paused:       true --play()--> false --pause()--> true
 
 - **探测**：`MediaDecoder::isLiveURL()` 识别后跳过本地头解析与 `MediaDownloader`，直接 ffprobe；
   ffprobe/ffmpeg 对 RTSP 统一加 `-rtsp_transport tcp`；`runProbe` 15s 超时（超时杀进程按失败处理）；
+  对 live URL 遇到快速失败（≤4s 返回失败，常见于设备刚释放旧 RTSP 会话时的 5xx/无效数据）自动重试：
+  最多 3 次，间隔 350ms / 600ms；总耗时超过 4s 或任务被取消/替换则不再重试（日志 `ffprobe retry ...`）。
   `MediaInfo` 增加 `bool live`，`duration = 0`。
 - **管线**：`MediaPipeline::create(..., bool live, ...)`；live 时 `m_localPath` 为空、不走文件时钟：
   ffmpeg 直接打开 RTSP，不带 `-ss`，视频滤镜只 `scale=WxH`（不锁 25fps）；视频线程读到有帧就发布
@@ -180,6 +182,11 @@ paused:       true --play()--> false --pause()--> true
   仅对 RTSP 源生效：视频滤镜恢复 `fps=rate,scale=WxH`，视频线程按 `seekBase + frameIndex/rate` 节流，
   `frameStamp` 同位置，`pause()`/`play()` 冻结与恢复时钟；解码器自然 EOF 置 `streamEnded()`，元素 tick 转为
   `paused=1 ended=1` 并派发 `ended`（保留 `src`、不置 `error`，调试日志 `finite stream ended`）。
+  **单连接约束**：live 且 finite 的 `AudioVideo` 管线强制降为 `VideoOnly`（不创建音频进程/线程，调试日志
+  `finite stream: audio disabled (single RTSP connection)`），避免同时开视频+音频两个 ffmpeg 形成两条 RTSP
+  连接——不少设备（如海康回放）只允许单会话，第二条连接会把第一条踢断。无音频时时钟仍按墙钟/帧率推进，
+  `hasAudio()` 为 false。部分设备到片段 `endtime` 后不关闭 RTSP 流，ffmpeg 不会自然 EOF，页面应结合已知片段
+  时长自行收尾/续播，不能只依赖 `ended`。
   仍不支持 `currentTime` seek；定位由应用改写 URL 后重设 `src` 完成。
 - **回归**：`tools/rtsp_test_server.py` 作为本地 RTSP over TCP 夹具（可 `--close-after` 断链），
   `tools/run_media_live_tests.ps1` 覆盖元数据、实时出帧、暂停、seek 忽略、断链 error、重连恢复，

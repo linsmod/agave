@@ -283,6 +283,16 @@ MediaPipeline* MediaPipeline::create(const String& url, Kind kind, bool live, bo
     pipeline->m_kind = kind;
     pipeline->m_live = live;
     pipeline->m_finite = live && finite;
+    /* Finite RTSP (DVR/NVR playback) cameras commonly allow only ONE playback
+     * session per URL: spawning a second ffmpeg process for audio makes the
+     * device drop one or both connections, which surfaced as an instant EOF
+     * ("finite stream ended") and endless reconnect. Keep finite RTSP to a
+     * single RTSP connection (video-only, wall-clock driven). */
+    if (live && finite && pipeline->m_kind == AudioVideo) {
+        pipeline->m_kind = VideoOnly;
+        if (getenv("AGB_MEDIA_DEBUG"))
+            fprintf(stderr, "[media] finite stream: audio disabled (single RTSP connection)\n");
+    }
     pipeline->m_streaming = false;
     pipeline->m_rate = 1.0;
     pipeline->m_width = videoWidth;

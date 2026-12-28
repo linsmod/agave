@@ -838,6 +838,17 @@ static std::string toolArgumentForURL(const std::string& url)
     return url;
 }
 
+#if PLATFORM(WIN32)
+static bool jobCancelled(Job* job)
+{
+    bool cancelled;
+    lockJobs();
+    cancelled = job->element == 0;
+    unlockJobs();
+    return cancelled;
+}
+#endif
+
 static void runProbe(Job* job)
 {
     std::string exe;
@@ -845,7 +856,19 @@ static void runProbe(Job* job)
     if (!findTool("AGB_FFPROBE", "ffprobe.exe", exe))
         return;
 
-    {
+    const bool live = isLiveURL(job->url);
+#if PLATFORM(WIN32)
+    const int maxAttempts = live ? 3 : 1;
+#else
+    const int maxAttempts = 1;
+#endif
+
+    /* Live RTSP can fail transiently right after a previous session closes:
+     * DVR/NVR playback endpoints often need a few hundred ms to release the
+     * old session and answer the next DESCRIBE with a 5xx. Retry only fast
+     * failures (not a 15s unreachable/timeout probe) and stop as soon as the
+     * job is cancelled/superseded. */
+    for (int attempt = 1; ; ++attempt) {
         std::vector<std::string> args;
         std::vector<unsigned char> output;
 
@@ -858,7 +881,7 @@ static void runProbe(Job* job)
 
         /* Live streams: TCP interleaved avoids UDP port/NAT failures and is
          * what most RTSP servers/cameras support reliably. */
-        if (isLiveURL(job->url)) {
+        if (live) {
             args.push_back("-rtsp_transport");
             args.push_back("tcp");
         }
@@ -866,17 +889,23 @@ static void runProbe(Job* job)
         args.push_back(toolArgumentForURL(job->url));
 
         if (getenv("AGB_MEDIA_DEBUG"))
-            fprintf(stderr, "[media] ffprobe %s [%s]\n", exe.c_str(), args.back().c_str());
+            fprintf(stderr, "[media] ffprobe %s [%s] (attempt %d/%d)\n", exe.c_str(), args.back().c_str(), attempt, maxAttempts);
 
-        if (!runTool(exe, args, output)) {
+        long elapsedMs = 0;
+#if PLATFORM(WIN32)
+        DWORD startedAt = GetTickCount();
+#endif
+        bool toolOk = runTool(exe, args, output);
+#if PLATFORM(WIN32)
+        elapsedMs = (long)(GetTickCount() - startedAt);
+#endif
+
+        if (!toolOk) {
             if (getenv("AGB_MEDIA_DEBUG"))
-                fprintf(stderr, "[media] ffprobe failed, bytes=%d\n", (int)output.size());
+                fprintf(stderr, "[media] ffprobe failed, bytes=%d (%ldms)\n", (int)output.size(), elapsedMs);
             if (getenv("AGB_MEDIA_DEBUG"))
                 fprintf(stderr, "[media] ffprobe produced no output for %s\n", job->url.c_str());
-            return;
-        }
-
-        {
+        } else {
             std::string text(output.begin(), output.end());
             MediaInfo info;
             double value = 0;
@@ -894,16 +923,34 @@ static void runProbe(Job* job)
                          || text.find("\"codec_type\":\"audio\"") != std::string::npos;
 
             info.ok = info.duration > 0 || info.width > 0 || info.hasVideo || info.hasAudio;
-            info.live = isLiveURL(job->url);
+            info.live = live;
             info.mimeType = mediaMimeTypeForURL(String::fromUTF8(job->url.c_str()));
 
-            if (!info.ok && getenv("AGB_MEDIA_DEBUG"))
+            if (info.ok) {
+                job->info = info;
+                job->ok = true;
+                return;
+            }
+            if (getenv("AGB_MEDIA_DEBUG"))
                 fprintf(stderr, "[media] ffprobe unusable output (%d bytes): %.300s\n",
                         (int)text.size(), text.c_str());
-
-            job->info = info;
-            job->ok = info.ok;
         }
+
+#if PLATFORM(WIN32)
+        if (attempt >= maxAttempts || elapsedMs > 4000 || jobCancelled(job))
+            return;
+#else
+        if (attempt >= maxAttempts)
+            return;
+#endif
+        int delayMs = (attempt == 1) ? 350 : 600;
+        if (getenv("AGB_MEDIA_DEBUG"))
+            fprintf(stderr, "[media] ffprobe retry %d/%d in %dms\n", attempt + 1, maxAttempts, delayMs);
+#if PLATFORM(WIN32)
+        Sleep(delayMs);
+        if (jobCancelled(job))
+            return;
+#endif
     }
 }
 
