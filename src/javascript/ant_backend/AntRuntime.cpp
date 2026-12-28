@@ -269,6 +269,12 @@ struct RuntimeState {
      * window.__agbInfo() so a page and the host logs name the same view; the
      * process backend passes it on the renderer command line. */
     int                hostViewId;
+    /* Per-view bootstrap injection (setContextPreloadSource). When
+     * contextPreloadSet is non-zero this state ignores the process-wide legacy
+     * preload; contextPreloadSource == NULL/"" injects nothing. */
+    char*              contextPreloadSource;
+    int                contextPreloadTopOnly;
+    int                contextPreloadSet;
     /* The generation whose pinned nodes the *next* teardown of this state
      * releases. Per state, not process wide: one view's teardown must never
      * release the nodes another live view still uses (R141). */
@@ -5130,6 +5136,35 @@ void setContextHostId(void* context, int viewId)
         state->hostViewId = viewId;
 }
 
+void setContextPreloadSource(void* context, const char* source, int topLevelOnly)
+{
+    RuntimeState* state = (RuntimeState*)context;
+
+    assertContextThread("setContextPreloadSource");
+
+    if (!state || state == &g_emptyState)
+        return;
+
+    if (state->contextPreloadSource) {
+        free(state->contextPreloadSource);
+        state->contextPreloadSource = NULL;
+    }
+
+    if (!source) {
+        state->contextPreloadSet = 0;
+        state->contextPreloadTopOnly = 0;
+        return;
+    }
+
+    state->contextPreloadSource = (char*)malloc(strlen(source) + 1);
+
+    if (state->contextPreloadSource)
+        strcpy(state->contextPreloadSource, source);
+
+    state->contextPreloadTopOnly = topLevelOnly ? 1 : 0;
+    state->contextPreloadSet = 1;
+}
+
 bool contextInfo(void* context, ContextInfo* out)
 {
     RuntimeState* state = (RuntimeState*)context;
@@ -5228,6 +5263,8 @@ void destroyContext(void* context)
         activateState(&g_emptyState);
 
     delete state->bindStack;
+    if (state->contextPreloadSource)
+        free(state->contextPreloadSource);
     delete state;
 }
 
@@ -5288,6 +5325,9 @@ void stop()
             agbEngineTrace("destroy-all", state->engine);
             antb_engine_destroy(state->engine);
         }
+
+        if (state->contextPreloadSource)
+            free(state->contextPreloadSource);
 
         delete state;
     }
@@ -6270,9 +6310,26 @@ static void loadPreloadScript(void)
     char* buffer = NULL;
     FILE* file = NULL;
     long size = 0;
+    RuntimeState* viewState = g_currentState;
+    int contextPreload = (viewState && viewState != &g_emptyState &&
+                          viewState->contextPreloadSet);
 
-    if (!g_engine || (g_preloadScriptPath.empty() && g_preloadScriptSource.empty()))
+    if (!g_engine)
         return;
+
+    if (contextPreload) {
+        /* Per-view injection (host native API): empty source means "no host in
+         * this view"; top-level-only views never inject into iframe realms. */
+        if (!viewState->contextPreloadSource || !viewState->contextPreloadSource[0])
+            return;
+
+        if (viewState->contextPreloadTopOnly) {
+            if (!g_document || g_document->parentDocument())
+                return;
+        }
+    } else if (g_preloadScriptPath.empty() && g_preloadScriptSource.empty()) {
+        return;
+    }
 
     realm = antb_realm_current(g_engine);
     if (!realm)
@@ -6283,6 +6340,24 @@ static void loadPreloadScript(void)
     if (g_preloadedRealms->count(realm))
         return;
     g_preloadedRealms->insert(realm);
+
+    if (contextPreload) {
+        const char* source = viewState->contextPreloadSource;
+        size_t length = strlen(source);
+
+        buffer = (char*)malloc(length + 1);
+
+        if (buffer) {
+            memcpy(buffer, source, length);
+            buffer[length] = 0;
+
+            if (!antbEvalPage(buffer, (int)length, NULL))
+                fprintf(stderr, "[agave] per-view preload script failed to evaluate\n");
+
+            free(buffer);
+        }
+        return;
+    }
 
     if (!g_preloadScriptSource.empty()) {
         const std::string& source = g_preloadScriptSource;
@@ -15870,7 +15945,8 @@ int globalPostMessage(AntbEngine*, AntbValue*, AntbValue** args, int argc,
     char* message = (argc > 0) ? antb_to_utf8(args[0]) : NULL;
 
     if (g_postMessageHook)
-        g_postMessageHook(message ? message : "");
+        g_postMessageHook(g_currentState == &g_emptyState ? NULL : g_currentState,
+                          message ? message : "");
 
     antb_free(message);
     (void)out;

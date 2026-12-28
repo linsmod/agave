@@ -69,6 +69,14 @@ static DWORD agwQueueWaitType(int* type);
 #define AGW_MSG_RETIRE (WM_APP + 0x56)
 /* A newly published frame is ready for the host's agave_webview_paint_to(). */
 #define AGW_MSG_DAMAGE (WM_APP + 0x58)
+/* Asynchronous popup decision (new-style host): delivered on the UI thread
+ * that owns the origin control's window. */
+#define AGW_MSG_NEW_WINDOW (WM_APP + 0x59)
+
+typedef struct {
+    AgaveWebView* target;
+    char*         url;
+} AgwNewWindowPayload;
 
 /* Pending host callbacks, drained by the window proc (AGW_MSG_STATE). The engine
  * thread records title/url/status/progress and posts the message; the host
@@ -123,7 +131,7 @@ enum {
     AGW_CMD_RESIZE, AGW_CMD_UA, AGW_CMD_DL_DIR, AGW_CMD_MOUSE, AGW_CMD_KEY,
     AGW_CMD_CHAR, AGW_CMD_FOCUS, AGW_CMD_SEARCH, AGW_CMD_CONTEXT,
     AGW_CMD_DL_CANCEL, AGW_CMD_VISIBLE, AGW_CMD_EDITOR, AGW_CMD_REQUEST_FRAME,
-    AGW_CMD_DEVICE_SCALE
+    AGW_CMD_DEVICE_SCALE, AGW_CMD_PRELOAD
 };
 
 /* Commands that mean "the user wants the page to change": while one of them
@@ -195,6 +203,7 @@ static const char* agwCommandKindName(int type)
     case AGW_CMD_EDITOR:    return "editor";
     case AGW_CMD_REQUEST_FRAME: return "frame";
     case AGW_CMD_DEVICE_SCALE:  return "device-scale";
+    case AGW_CMD_PRELOAD:       return "preload";
     default:                return "command";
     }
 }
@@ -297,6 +306,12 @@ struct AgaveWebView {
      * every new backend view next to the zoom, so a tab created after the window
      * moved to a high-DPI monitor starts at the right scale. */
     int                deviceScale;
+    /* Per-view bootstrap injection (agave_webview_set_preload_source): the
+     * engine thread applies it when the backend view exists/re-creates; the
+     * host may queue it before the first navigation. */
+    char*              preloadSource;
+    int                preloadTopOnly;
+    int                preloadSet;
     int                pendingResize;
     /* Identity used by queued commands. Slots in g_views move when a view is
      * destroyed; this does not. */
@@ -606,6 +621,8 @@ static void agwDestroyNow(AgaveWebView* item)
         item->reapEvent = NULL;
     }
 
+    free(item->preloadSource);
+    item->preloadSource = NULL;
     free(item);
 }
 
@@ -854,16 +871,39 @@ static void agwOnInvalidate(MaCrossView* view, const MC_RECT* rect)
     }
 }
 
-/* window.agavePostMessage(): the engine does not say which view produced the
- * message, so we use the control whose view was updated last. */
-static void agwOnPostMessage(const char* message)
+/* Top-level navigation policy: routed to the owning control's callback. NULL
+ * keeps the legacy behavior (allow everything). Runs on the engine thread. */
+static MC_BOOL agwOnNavigatePolicy(MaCrossView* view, const char* url, MC_BOOL redirect)
 {
-    AgaveWebView* item = g_lastActive;
+    AgaveWebView* item = agwByView(view);
 
-    /* Headless hosts (probe mode) never focus the control, so g_lastActive
-     * stays NULL; with a single view there is no ambiguity. */
-    if (!item && g_viewCount == 1)
-        item = g_views[0];
+    if (item && item->callbacks.on_before_navigate)
+        return item->callbacks.on_before_navigate(item, url ? url : "",
+                                                 redirect ? 1 : 0, item->user) ? TRUE : FALSE;
+
+    return TRUE;
+}
+
+/* window.agavePostMessage(): the engine passes the per-view JS context of the
+ * view that actually sent the message. Resolve the control from that identity
+ * instead of guessing "last active view": with two windows, a message from B
+ * must never be attributed to A just because A was focused last. */
+static void agwOnPostMessage(void* context, const char* message)
+{
+    AgaveWebView* item = NULL;
+    int i;
+
+    if (context) {
+        for (i = 0; i < g_viewCount; ++i) {
+            AgaveWebView* candidate = g_views[i];
+
+            if (candidate && candidate->view &&
+                macross_view_js_context(candidate->view) == context) {
+                item = candidate;
+                break;
+            }
+        }
+    }
 
     if (!item)
         return;
@@ -1321,6 +1361,39 @@ static int agwCreateSurface(AgaveWebView* item, int width, int height)
     return item->bits != NULL;
 }
 
+/* Applies the stored per-view injection to the backend view (engine thread).
+ * Reads the host-written config under g_lock and hands a private copy to the
+ * backend so the engine never dereferences a string the host may replace. */
+static void agwApplyPreloadSource(AgaveWebView* item)
+{
+    const AgwViewBackend* backend = item ? item->backend : NULL;
+    char* source = NULL;
+    int set = 0;
+    int top = 0;
+
+    if (!item || !item->backendView || !backend || !backend->setPreload)
+        return;
+
+    agwLock();
+    set = item->preloadSet;
+    top = item->preloadTopOnly;
+    if (set) {
+        const char* stored = item->preloadSource ? item->preloadSource : "";
+
+        source = (char*)malloc(strlen(stored) + 1);
+        if (source)
+            strcpy(source, stored);
+    }
+    agwUnlock();
+
+    if (set)
+        backend->setPreload(item->backendView, source ? source : "", top);
+    else
+        backend->setPreload(item->backendView, NULL, 0);
+
+    free(source);
+}
+
 /* Brings the backend view up for a surface that already exists (the first
  * navigation creates both, a crash leaves the surface behind when the dead
  * backend is dropped). 
@@ -1336,6 +1409,11 @@ static void agwCreateBackendView(AgaveWebView* item, int width, int height, int 
 
     if (!item->backendView)
         return;
+
+    /* Injection must be in place before the backend view loads its first
+     * document: queued before the first navigation and re-applied after a
+     * crash recovery created a fresh context. */
+    agwApplyPreloadSource(item);
 
     if (item->zoom != 100)
         agwSubmitSimple(item, AGW_VIEW_CMD_ZOOM, item->zoom, 0, 0, 0);
@@ -2257,6 +2335,10 @@ static void agwDrainCommands(void)
             item->wantWidth = command.a;
             item->wantHeight = command.b;
             item->pendingResize = 1;
+            break;
+
+        case AGW_CMD_PRELOAD:
+            agwApplyPreloadSource(item);
             break;
 
         case AGW_CMD_UA:
@@ -3268,6 +3350,29 @@ static LRESULT CALLBACK agwProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         return 0;
     }
 
+    case AGW_MSG_NEW_WINDOW: {
+        AgwNewWindowPayload* payload = (AgwNewWindowPayload*)(INT_PTR)lParam;
+
+        if (payload) {
+            AgaveWebView* target = payload->target;
+            int keep = 1;
+
+            if (item && target && !target->destroyed && item->callbacks.on_new_window)
+                keep = item->callbacks.on_new_window(item, target,
+                                                     payload->url ? payload->url : "",
+                                                     item->user);
+
+            if (!keep && target && !target->destroyed) {
+                agbLog(AGB_LOG_NAV, "popup blocked by host");
+                agave_webview_destroy(target);
+            }
+
+            free(payload->url);
+            free(payload);
+        }
+        return 0;
+    }
+
     case AGW_MSG_RETIRE:
         /* agave_webview_destroy() was called from a thread other than the one
          * that created this window (popups live on the engine thread). Destroy
@@ -3564,6 +3669,24 @@ static AgaveWebView* agwCreatePopupControl(AgaveWebView* from)
                                    rect.bottom - rect.top,
                                    &from->callbacks, from->user);
 
+    /* New-style hosts: a popup starts with no injected host at all, even if a
+     * legacy process-wide preload exists in this process. The host explicitly
+     * injects a child capability set only after it accepts the popup through
+     * its own window API. */
+    if (created && from->callbacks.on_before_navigate) {
+        char* empty = (char*)malloc(1);
+
+        if (empty) {
+            empty[0] = 0;
+            agwLock();
+            free(created->preloadSource);
+            created->preloadSource = empty;
+            created->preloadSet = 1;
+            created->preloadTopOnly = 1;
+            agwUnlock();
+        }
+    }
+
     return created;
 }
 
@@ -3662,6 +3785,36 @@ static AgaveWebView* agwOpenWindowFor(AgaveWebView* origin, const char* url,
         agave_webview_navigate(target, url);
 
     if (origin->callbacks.on_new_window) {
+        if (origin->callbacks.on_before_navigate) {
+            /* New-style host: the popup view exists and may start loading, but
+             * the accept/reject decision is delivered asynchronously on the
+             * origin window's thread. The engine thread never waits for host
+             * GUI code; returning 0 from the callback destroys the popup. */
+            AgwNewWindowPayload* payload = (AgwNewWindowPayload*)calloc(1, sizeof(*payload));
+
+            if (!payload) {
+                agave_webview_destroy(target);
+                return NULL;
+            }
+
+            payload->target = target;
+            payload->url = (char*)malloc(strlen(url ? url : "") + 1);
+            if (payload->url)
+                strcpy(payload->url, url ? url : "");
+
+            if (!origin->hwnd || !PostMessageW(origin->hwnd, AGW_MSG_NEW_WINDOW, 0,
+                                               (LPARAM)payload)) {
+                free(payload->url);
+                free(payload);
+                agave_webview_destroy(target);
+                return NULL;
+            }
+
+            /* The host sees the popup through on_new_window on its own thread;
+             * the engine keeps the view alive and returns it to the caller. */
+            return target;
+        }
+
         if (!origin->callbacks.on_new_window(origin, target, url ? url : "", origin->user)) {
             agbLog(AGB_LOG_NAV, "popup blocked by host");
             agave_webview_destroy(target);
@@ -3908,6 +4061,7 @@ static void agwInstallCallbacks(void)
     info.cb_download         = agwOnDownload;
     info.cb_user_agent_custom = agwOnUserAgent;
     info.cb_open_window      = agwOnOpenWindow;
+    info.cb_allow_navigation = agwOnNavigatePolicy;
     info.cb_close_window     = agwOnCloseWindow;
     info.cb_clipboard_set_data = agwOnClipboardSetData;
     info.cb_clipboard_data_len = agwOnClipboardDataLen;
@@ -4171,6 +4325,34 @@ int agave_webview_eval(AgaveWebView* item, const char* script)
      * reported through on_command_dropped - the control does not guess that at
      * call time, because the document state lives on the engine thread. */
     return agwPost(AGW_CMD_EVAL, item, script, 0, 0, 0, 0);
+}
+
+int agave_webview_set_preload_source(AgaveWebView* item, const char* source,
+                                     int top_level_only)
+{
+    char* copy = NULL;
+
+    if (!item)
+        return AGW_CMD_ERR_BAD_ARGS;
+
+    if (item->destroyed)
+        return AGW_CMD_ERR_NO_VIEW;
+
+    if (source) {
+        copy = (char*)malloc(strlen(source) + 1);
+        if (!copy)
+            return AGW_CMD_ERR_BAD_ARGS;
+        strcpy(copy, source);
+    }
+
+    agwLock();
+    free(item->preloadSource);
+    item->preloadSource = copy;
+    item->preloadSet = source ? 1 : 0;
+    item->preloadTopOnly = source && top_level_only ? 1 : 0;
+    agwUnlock();
+
+    return agwPost(AGW_CMD_PRELOAD, item, "", 0, 0, 0, 0);
 }
 
 int agave_webview_editor_command(AgaveWebView* item, const char* command)

@@ -172,9 +172,18 @@ private:
      * ResourceError(). */
     ResourceError policyError(int code, const KURL& failingURL, const char* description) const;
 
+    bool navigationAllowedByHost(const KURL& url, int isRedirect) const;
+
     Frame *m_frame;
     ResourceResponse m_response;
     bool m_firstData;
+    /* Top-level navigation policy state between dispatchDidSetLocation() and
+     * dispatchDecidePolicyForNavigationAction() (same call stack): the first
+     * one must not update the page URL for a rejected navigation, so it asks
+     * the host first and the policy call consumes the cached answer. */
+    bool m_navPolicyChecked;
+    bool m_navPolicyAllowed;
+    bool m_redirectPending;
 };
 
 }

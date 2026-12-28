@@ -560,9 +560,12 @@ MACROSS_API void macross_set_open_window_hook(MC_OPEN_WINDOW_HOOK hook);
  * \brief Page-to-host message hook.
  *
  * Pages call window.agavePostMessage(text); the text is delivered verbatim to
- * this hook. Hosts usually surface it as an event on their webview control.
+ * this hook. `context` is the opaque per-view JS context
+ * (macross_view_js_context) that sent it, so a host never has to guess the
+ * source view from "last active". Hosts usually surface it as an event on
+ * their webview control.
  */
-typedef void (*MC_POST_MESSAGE_HOOK)(const char* utf8_message);
+typedef void (*MC_POST_MESSAGE_HOOK)(void* context, const char* utf8_message);
 MACROSS_API void macross_set_post_message_hook(MC_POST_MESSAGE_HOOK hook);
 
 /**
@@ -595,6 +598,20 @@ MACROSS_API void macross_set_preload_script(const char* utf8_path);
  * NULL or "" to clear.
  */
 MACROSS_API void macross_set_preload_script_source(const char* utf8_source);
+
+/**
+ * \brief Per-view bootstrap (preload) script.
+ *
+ * Overrides the process-wide bootstrap for this view only. `source` is inline
+ * UTF-8 JavaScript; NULL clears the override (back to the process-wide preload)
+ * and "" disables injection for this view. `top_level_only` non-zero injects
+ * only into the view's top-level document: iframe realms and Workers never
+ * receive it. Must be called on the engine thread (the control queues it as a
+ * view command).
+ */
+MACROSS_API MC_STATUS macross_view_set_preload_source(MaCrossView* view,
+                                                      const char* utf8_source,
+                                                      int top_level_only);
 
 /**
  * \fn MC_STATUS macross_view_get_scale_factor(MaCrossView* view, int* precent)
@@ -1534,6 +1551,20 @@ typedef struct _mc_callback_t {
      * \return TRUE if url is allowed to request, otherwise FALSE.
      */
 	MC_BOOL (*cb_allow_main_request)(const char* utf8_url);
+
+    /**
+     * \fn MC_BOOL (*cb_allow_navigation)(MaCrossView* view, const char* utf8_url, MC_BOOL is_redirect)
+     * \brief Per-view top-level navigation policy, consulted before the request
+     *        is sent (including each HTTP redirect target).
+     *
+     * \param view        The view whose main frame is navigating.
+     * \param utf8_url    Target URL (UTF-8).
+     * \param is_redirect Non-zero when this decision is for a redirect target.
+     *
+     * \return TRUE to allow, FALSE to reject (no request, no URL update).
+     *         NULL allows everything (legacy behavior).
+     */
+    MC_BOOL (*cb_allow_navigation)(MaCrossView* view, const char* utf8_url, MC_BOOL is_redirect);
 
     /**
      * \fn void (*cb_error)(int err, const char * utf8_url)

@@ -460,6 +460,16 @@ void macross_set_preload_script_source(const char* utf8_source)
     AntRuntime::setPreloadScriptSource(utf8_source);
 }
 
+MC_STATUS macross_view_set_preload_source(MaCrossView* view, const char* utf8_source,
+                                          int top_level_only)
+{
+    if (!view || !view->jscontext)
+        return MC_STATUS_FAILED;
+
+    AntRuntime::setContextPreloadSource(view->jscontext, utf8_source, top_level_only);
+    return MC_STATUS_SUCCESS;
+}
+
 MC_STATUS macross_view_set_scale_factor(MaCrossView* view, int scale)
 {
 	if (!view)

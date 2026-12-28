@@ -247,8 +247,9 @@ static void onHistoryStatus(MaCrossView* view, unsigned int backCount,
 
 /* agavePostMessage() is the page -> host channel (the probe reports its result
  * through it); it must cross the boundary like every other event. */
-static void onPostMessage(const char* message)
+static void onPostMessage(void* context, const char* message)
 {
+    (void)context;
     if (message)
         pushEvent(AGW_VIEW_EVENT_MESSAGE, 0, 0, 0, 0, message, (int)strlen(message));
 }

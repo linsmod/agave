@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>legacy-min</title></head>
+<body>
+<pre id="out">loading</pre>
+<script>
+(function () {
+  var out = document.getElementById('out');
+  if (!window.legacyFixture) {
+    out.textContent = 'missing preload bridge';
+    return;
+  }
+  out.textContent = 'ready';
+  window.legacyFixture.report({
+    ok: true,
+    bridge: typeof window.legacyFixture.report,
+    href: location.href,
+    title: document.title
+  }).then(function (res) {
+    out.textContent = 'reported ' + JSON.stringify(res);
+  }, function (err) {
+    out.textContent = 'report failed: ' + err;
+  });
+})();
+</script>
+</body>
+</html>

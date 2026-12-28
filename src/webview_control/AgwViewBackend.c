@@ -239,6 +239,14 @@ static int localContextInfo(void* view, MC_CONTEXT_INFO* out)
     return (view && out) ? (macross_view_context_info((MaCrossView*)view, out) ? 1 : 0) : 0;
 }
 
+static int localSetPreload(void* view, const char* source, int topLevelOnly)
+{
+    if (!view)
+        return 0;
+
+    return macross_view_set_preload_source((MaCrossView*)view, source, topLevelOnly) == MC_STATUS_SUCCESS;
+}
+
 static const AgwViewBackend g_localBackend = {
     "local",
     localProcessInit,
@@ -258,7 +266,8 @@ static const AgwViewBackend g_localBackend = {
     localCrashReport,
     localDocumentEpoch,
     NULL,  /* frame: local paints into the host's own buffer */
-    localContextInfo
+    localContextInfo,
+    localSetPreload
 };
 
 const AgwViewBackend* agwBackendLocal(void)

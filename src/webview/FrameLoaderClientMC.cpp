@@ -221,6 +221,25 @@ void FrameLoaderClientMC::dispatchDecidePolicyForNavigationAction(FramePolicyFun
     if (!policyFunction || !m_frame)
         return;
 
+    if (m_frame->page() && m_frame == m_frame->page()->mainFrame()) {
+        bool allowed;
+
+        if (m_navPolicyChecked) {
+            allowed = m_navPolicyAllowed;
+            m_navPolicyChecked = false;
+        } else {
+            int isRedirect = m_redirectPending ? 1 : 0;
+
+            m_redirectPending = false;
+            allowed = navigationAllowedByHost(request.url(), isRedirect);
+        }
+
+        if (!allowed) {
+            (m_frame->loader()->*policyFunction)(PolicyIgnore);
+            return;
+        }
+    }
+
     agbLog(AGB_LOG_NAV, "request %s type=%s method=%s url=%s",
               navFrameName(m_frame), navTypeName(action.type()),
               request.httpMethod().utf8().data(),
@@ -423,8 +442,44 @@ void FrameLoaderClientMC::willChangeTitle(DocumentLoader* loader)
     // no need for, dispatchDidReceiveTitle is the right callback
 }
 
+bool FrameLoaderClientMC::navigationAllowedByHost(const KURL& url, int isRedirect) const
+{
+    _mc_view* view;
+
+    if (!cb_allow_navigation || !m_frame)
+        return true;
+
+    view = m_frame->view() ? m_frame->view()->containingView() : 0;
+    if (!view)
+        return true;
+
+    if (!cb_allow_navigation(view, url.url().utf8().data(), isRedirect ? 1 : 0)) {
+        agbLog(AGB_LOG_NAV, "rejected by host url=%s redirect=%d",
+               url.url().utf8().data(), isRedirect ? 1 : 0);
+        return false;
+    }
+
+    return true;
+}
+
 void FrameLoaderClientMC::dispatchDidSetLocation(const KURL& location)
 {
+    m_navPolicyChecked = false;
+    m_navPolicyAllowed = true;
+
+    if (m_frame == m_frame->page()->mainFrame()) {
+        int isRedirect = m_redirectPending ? 1 : 0;
+
+        m_redirectPending = false;
+        m_navPolicyChecked = true;
+        m_navPolicyAllowed = navigationAllowedByHost(location, isRedirect);
+
+        /* A rejected navigation must not update the page URL; the policy call
+         * that follows consumes the cached rejection and ignores the load. */
+        if (!m_navPolicyAllowed)
+            return;
+    }
+
     if (cb_set_location && (m_frame == m_frame->page()->mainFrame())) 
         cb_set_location(m_frame->view()->containingView(), location.url().utf8().data());
 }
@@ -715,7 +770,11 @@ void FrameLoaderClientMC::detachedFromParent4()
 void FrameLoaderClientMC::dispatchWillSendRequest(DocumentLoader*, unsigned long identifier, ResourceRequest&, 
                                                                                      const ResourceResponse& redirectResponse)
 {
-    notImplemented();
+    /* Record whether the top-level policy check that follows is for a redirect
+     * target (MainResourceLoader::willSendRequest runs ResourceLoader::
+     * willSendRequest first, then checkNavigationPolicy on the new request). */
+    if (m_frame && m_frame->page() && m_frame == m_frame->page()->mainFrame())
+        m_redirectPending = !redirectResponse.isNull();
 }
 
 void FrameLoaderClientMC::dispatchDidReceiveAuthenticationChallenge(DocumentLoader*, unsigned long identifier, 

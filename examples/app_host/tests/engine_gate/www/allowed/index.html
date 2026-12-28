@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>gate-index</title></head>
+<body>
+<script>
+(function () {
+  var tag = (typeof __gateTag === 'undefined') ? 'undefined' : String(__gateTag);
+  var results = { frame: 'pending', worker: 'pending' };
+
+  function post(s) {
+    try { agavePostMessage(s); } catch (e) {}
+  }
+
+  function maybeDone() {
+    if (results.frame !== 'pending' && results.worker !== 'pending') {
+      post('summary:' + tag + '|frame=' + results.frame + '|worker=' + results.worker);
+    }
+  }
+
+  window.addEventListener('message', function (e) {
+    var data = String(e.data || '');
+    if (data.indexOf('frame:') === 0)
+      results.frame = data.substring(6);
+    maybeDone();
+  });
+
+  try {
+    var frame = document.createElement('iframe');
+    frame.src = '/allowed/frame.html';
+    document.body.appendChild(frame);
+  } catch (e) {
+    results.frame = 'iframe-error';
+  }
+
+  if (tag === 'B') {
+    results.worker = 'skip';
+    maybeDone();
+  } else {
+    try {
+      var worker = new Worker('/allowed/worker.js');
+      worker.onmessage = function (e) {
+        var data = String(e.data || '');
+        if (data.indexOf('worker:') === 0)
+          results.worker = data.substring(7);
+        maybeDone();
+      };
+      worker.onerror = function () {
+        results.worker = 'worker-error';
+        maybeDone();
+      };
+    } catch (e2) {
+      results.worker = 'worker-ctor-error';
+      maybeDone();
+    }
+  }
+
+  if (tag === 'A') {
+    window.__gateTicks = 0;
+    setInterval(function () {
+      window.__gateTicks++;
+      post('tick:' + window.__gateTicks);
+    }, 40);
+  }
+})();
+</script>
+</body>
+</html>

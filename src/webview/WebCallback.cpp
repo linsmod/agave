@@ -44,6 +44,7 @@ void (*cb_set_cursor)(_mc_cursor);
 void (*cb_set_ime_enable)(int);
 int (*cb_url_is_visited)(const char*);
 int (*cb_allow_main_request)(const char*);
+	int (*cb_allow_navigation)(_mc_view*, const char*, int);
 void (*cb_error)(int, const char*);
 int (*cb_choose_file)(char*, unsigned int, int);
 char* (*cb_user_agent_custom)(const char*);
@@ -90,6 +91,7 @@ void _init_callback(void)
 	cb_set_ime_enable		 = 0;
 	cb_url_is_visited		 = 0;
 	cb_allow_main_request	 = 0;
+	cb_allow_navigation		 = 0;
 	cb_error				 = 0;
 	cb_choose_file			 = 0;
 	cb_user_agent_custom	 = 0;
@@ -129,6 +131,7 @@ void _set_callback(const _mc_callback_t* cb)
 	cb_set_ime_enable		 = cb->cb_set_ime_enable;
 	cb_url_is_visited		 = cb->cb_url_is_visited;
 	cb_allow_main_request	 = cb->cb_allow_main_request;
+	cb_allow_navigation		 = cb->cb_allow_navigation;
 	cb_error				 = cb->cb_error;
 	cb_choose_file			 = cb->cb_choose_file;
 	cb_user_agent_custom	 = cb->cb_user_agent_custom;

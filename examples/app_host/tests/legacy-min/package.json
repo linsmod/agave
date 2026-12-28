@@ -1,0 +1,6 @@
+{
+  "name": "app-host-legacy-min",
+  "version": "0.1.0",
+  "description": "Minimal legacy Electron-style fixture (package.json main + preload + contextBridge)",
+  "main": "main.js"
+}

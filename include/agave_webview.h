@@ -59,7 +59,13 @@ typedef struct AgaveWebViewCallback {
     /* Page asked to open a new window. `new_view` is a freshly created control
      * (already parented to the same host window); the host may reparent or
      * resize it (e.g. into a new tab) and must return non-zero to keep it.
-     * Return 0 to block the popup - the control is destroyed for you. */
+     * Return 0 to block the popup - the control is destroyed for you.
+     *
+     * Legacy hosts (on_before_navigate == NULL): called synchronously on the
+     * engine thread. New-style hosts (on_before_navigate != NULL): delivered
+     * asynchronously on the origin control's UI thread; the engine keeps
+     * running while the host decides, and the popup starts with no injected
+     * host until the host accepts it and injects a child capability set. */
     int (*on_new_window)(AgaveWebView* view, AgaveWebView* new_view,
                          const char* url, void* user);
     /* Navigation failed. */
@@ -129,6 +135,16 @@ typedef struct AgaveWebViewCallback {
      * cheap and do not call back into the control synchronously. */
     void (*on_command_dropped)(AgaveWebView* view, const char* kind,
                                const char* reason, void* user);
+
+    /* Top-level navigation policy (before any network request is issued,
+     * including each HTTP redirect target). Runs on the engine thread, so keep
+     * it cheap and do not call back into the control synchronously. Return
+     * non-zero to allow the navigation, 0 to reject it: a rejected navigation
+     * sends no request, does not update the page URL, and is logged as
+     * "[nav] rejected by host". Optional; NULL allows everything (legacy).
+     * `is_redirect` is non-zero when this decision is for a redirect target. */
+    int (*on_before_navigate)(AgaveWebView* view, const char* url,
+                              int is_redirect, void* user);
 } AgaveWebViewCallback;
 
 /* Creates the control as a child of `parent`. Returns NULL on failure. */
@@ -211,6 +227,17 @@ typedef enum {
  * means "queued", not "ran". The outcome, when it fails, arrives through
  * on_command_dropped. */
 AGW_API int agave_webview_eval(AgaveWebView* view, const char* script);
+
+/* Per-view bootstrap injection (thread safe, queued). `source` is inline
+ * JavaScript evaluated in the view's top-level document realm before its own
+ * scripts; pass NULL to clear the per-view override (back to the legacy global
+ * preload) or "" to disable injection for this view. `top_level_only` non-zero
+ * keeps iframe realms and Workers free of the script. The setting survives a
+ * backend view re-create (crash recovery) and does not affect other views or
+ * popups. Process backend returns AGW_CMD_ERR_BAD_ARGS until its protocol
+ * carries the same field. */
+AGW_API int agave_webview_set_preload_source(AgaveWebView* view, const char* source,
+                                             int top_level_only);
 
 /* Runs an editing command on the focused frame (thread safe, queued): the same
  * names Editor::execCommand knows - "Copy", "Cut", "Paste", "SelectAll",

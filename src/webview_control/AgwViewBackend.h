@@ -95,6 +95,11 @@ struct AgwViewBackend {
      * and reports the same fields as an AGW_VIEW_EVENT_CONTEXT text event
      * instead. */
     int (*contextInfo)(void* view, MC_CONTEXT_INFO* out);
+
+    /* Per-view bootstrap injection (engine thread). NULL when the backend has
+     * no injection hook (the control then leaves the legacy global preload in
+     * charge). `source` NULL clears the override; "" disables injection. */
+    int (*setPreload)(void* view, const char* source, int topLevelOnly);
 };
 
 /* The in-process engine. */

@@ -18,8 +18,10 @@ namespace AntRuntime {
 typedef int (*OpenWindowHook)(const char* url, const char* name);
 void setOpenWindowHook(OpenWindowHook hook);
 
-/* window.agavePostMessage(str) hands a string to the embedding host. */
-typedef void (*PostMessageHook)(const char* message);
+/* window.agavePostMessage(str) hands a string to the embedding host. The
+ * context identifies the view whose page sent it (an opaque handle from
+ * createContext()), so a host never has to guess "last active view". */
+typedef void (*PostMessageHook)(void* context, const char* message);
 void setPostMessageHook(PostMessageHook hook);
 
 /* alert()/confirm()/prompt(): type 0/1/2, see macross_set_dialog_hook. */
@@ -35,6 +37,14 @@ void setPreloadScript(const char* path);
  * Preferred by hosts that already hold the merged preload source in memory:
  * it avoids writing a temporary JS file into %TEMP% or the install directory. */
 void setPreloadScriptSource(const char* source);
+
+/* Per-view bootstrap injection (engine thread): overrides the process-wide
+ * preload for `context` (opaque handle from createContext()). `source` is the
+ * inline script; NULL clears the per-view override (back to the legacy global
+ * preload). An empty string disables injection for that view. `topLevelOnly`
+ * non-zero means only the view's top-level document realm gets the script:
+ * iframe realms and Workers never see it. */
+void setContextPreloadSource(void* context, const char* source, int topLevelOnly);
 
 /* Creates the JS engine. Safe to call more than once; returns false on failure. */
 bool start();

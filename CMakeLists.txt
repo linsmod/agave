@@ -190,6 +190,14 @@ if (OPT_SHELL AND WIN32)
     target_compile_definitions(agave_multiview_probe PRIVATE AGW_USE_DLL)
     target_link_libraries(agave_multiview_probe PRIVATE ${LIB_NAME} user32 gdi32)
 
+# M0.5 engine hard-gate probe for the app_host native API plan: per-view
+# injection, top-level-only realms, navigation policy/redirect rejection,
+# async popup decision and postMessage source identity.
+add_executable(agave_engine_gate_probe ${PROJ_ROOT}/examples/app_host/tests/engine_gate_probe.c)
+target_include_directories(agave_engine_gate_probe PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT})
+target_compile_definitions(agave_engine_gate_probe PRIVATE AGW_USE_DLL)
+target_link_libraries(agave_engine_gate_probe PRIVATE ${LIB_NAME} user32 gdi32)
+
     add_executable(agave_embed WIN32 ${PROJ_ROOT}/examples/embed_demo/main.c)
     target_include_directories(agave_embed PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT})
     target_compile_definitions(agave_embed PRIVATE AGW_USE_DLL)

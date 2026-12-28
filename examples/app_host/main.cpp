@@ -3337,9 +3337,27 @@ static void pumpApp(void)
     agbHeapTrimProbe();
     agbMemStatsProbe();
     if (!g.appEngine) {
-        if (!g.quitPosted && GetTickCount() - g.lastWindowClosedTick > 2000) {
-            g.quitPosted = true;
-            PostQuitMessage(0);
+        /* No App Realm (new-style app without main.js, or before it exists):
+         * keep pumping the Win32 loop while windows are alive. lastWindowClosedTick
+         * is 0 until the last window actually closed; comparing against 0 made
+         * this branch post WM_QUIT immediately at startup. */
+        if (!g.quitPosted && g.lastWindowClosedTick &&
+            GetTickCount() - g.lastWindowClosedTick > 1500) {
+            bool anyAlive = false;
+
+            for (size_t i = 0; i < g.windows.size(); ++i) {
+                if (g.windows[i] && g.windows[i]->hwnd) {
+                    anyAlive = true;
+                    break;
+                }
+            }
+
+            if (!anyAlive) {
+                appLog("all windows closed and app did not quit; exiting");
+                g.quitting = true;
+                g.quitPosted = true;
+                PostQuitMessage(0);
+            }
         }
         return;
     }

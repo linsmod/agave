@@ -69,7 +69,7 @@ $build = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path 
 
 $artifacts = @('libagave.dll', 'antjsb.dll', 'agave_app.exe', 'agave_shell.exe', 'agave.exe',
                'agave_render_host.exe', 'agave_embed.exe', 'agave_view_host.exe',
-               'agave_multiview_probe.exe', 'net_probe_winhttp.exe', 'net_probe_curl.exe',
+               'agave_multiview_probe.exe', 'agave_engine_gate_probe.exe', 'net_probe_winhttp.exe', 'net_probe_curl.exe',
                'touchweb.exe', 'polyfills.js')
 
 function Fail([string]$message) {

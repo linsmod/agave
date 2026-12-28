@@ -1,0 +1,547 @@
+# 计划：app\_host 原生 API 体系（新应用接口）
+
+> 最后核对：2026-12-28。状态：
+>
+> **评审通过，开始执行（M0 → M0.5 硬件门槛）**
+>
+> （已按架构评审修订）。
+> 范围：
+>
+> `agave`
+>
+>  的 
+>
+> `examples/app_host`
+>
+> （
+>
+> `agave_app`
+>
+> ）新应用接口体系；旧 Electron 兼容层保留。
+> 关联：
+>
+> [plan-argus-app.md](plan-argus-app.md)
+>
+> （旧应用兼容与 UI 缺口）、
+>
+> [arch-media.md](arch-media.md)
+>
+> （引擎媒体能力）、
+> `E:\gitee-repos\hikLanPreview\docs\plan-pc-app-host.md`
+>
+> （新 API 的真实应用样例）。
+> 本次修订（2026-12-28）：新增 M0.5 引擎硬关卡；broker 异步传输原语入契约（§2.6）；
+> 关闭拦截提前到 M2；M6 拆成 M6a/M6b；M8 LanPreview 改为 “验收子集” 而非替换已发布版。
+> 评审补充（2026-12-28）：明确 App Realm 是受信边界；M0.5 覆盖弹窗 / 重定向 / 后续导航与 iframe/Worker；
+> M8 明确 “验收子集 → 主路径切换” 两阶段及退出条件。
+
+## 1. 目标与锁定决策
+
+新应用走 app\_host 自有 API：一个全局 `host`、manifest 声明能力、句柄化资源、main 可选；
+
+旧 Electron 应用继续走 `runtime/electron.js` + preload 兼容层，两者在运行时内部共用服务，但新 API 不依赖 Electron 语义。
+
+以下决策已拍板，实施中不回退：
+
+
+
+| #   | 决策                                                                                                                                                                                                          |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | **main（App Realm）可选**。只有后台任务、原生扩展、多窗口编排才需要 `main.js`；单窗口应用只放页面 + manifest。                                                                                                                                  |
+| D2  | **页面可以直接调平台能力**。`host` 在 View 顶层文档与 App Realm 都是同一个全局 `host`，不是 `window.host`；新应用不 `require`/`import` app\_host，避免 CJS/ESM 双轨。                                                                              |
+| D3  | **新应用不需要 preload**。`host` 由宿主在顶层文档脚本执行前注入；preload /contextBridge 只属于 Electron 兼容层，不再叫 “自动生成的 preload”。                                                                                                      |
+| D4  | **权限两层只留一层半**：manifest 是应用级总授权；`host.window.open({ capabilities })` 只能对子窗口做子集化，单窗口应用不用写。不做 “窗口 services 白名单” 的正交维度。未授权调用统一 `HostError`，`code = "E_CAPABILITY"`。                                             |
+| D5  | **平台能力直接走&#x20;**`host.<service>`**；应用私有模块走&#x20;**`host.services.provide`**&#x20;/ 调用 / 事件**。service 层只叫 `provide`，不用 `register`；平台能力不绕进 service。                                                          |
+| D6  | **取消语义分开**：dialog / 选择类返回 `{ canceled: true }` 结果（调用点本来就要分支）；长操作 / 任务通过 `AbortSignal` 取消并抛 `E_CANCELLED`。禁止混用。                                                                                              |
+| D7  | **文件资源句柄化**：`dialog` 返回 handle；`handle.path` 只读供 UI 展示；读写 / 列目录 / 监听走 handle 方法，不把裸路径当权限。                                                                                                                   |
+| D8  | **secrets 两级密钥**：per-app 随机密钥由 Windows DPAPI 保护；多值使用 AES-256-GCM 存储，格式版本化，为备份 / 迁移留余地；密钥不暴露给页面。                                                                                                             |
+| D9  | **注入范围由引擎保证**：`host` 只注入顶层应用窗口文档；iframe 与 worker 默认没有 `host`；顶层导航限制在资源根内，外链由 `host.shell.openExternal` 打开。该约束由引擎层实现，不是 host JS 模块自己过滤。                                                                      |
+| D10 | **lifecycle、tasks、log 是一等能力**：`second-instance`、`before-quit`、`host.tasks`、`host.log` 第一版就要有；关闭 / 退出时后台任务如何等待与取消必须明确，不能 “以后再说”。                                                                             |
+| D11 | **引擎能力不包进 host**：`-webkit-app-region`、`videoWidth/videoHeight`、`streamMode` 等仍归引擎；`host.http` 第一版不做，HTTP 走标准 `fetch`，日后确实缺代理 / 证书时做配置而不是新 API。                                                              |
+| D12 | **路径按应用隔离**：`host.paths` 提供 `data/cache/logs/temp/resources`，全部落在按 app id 隔离的目录下；`temp` 使用应用私有目录，不使用系统 `GetTempPathW`。                                                                                      |
+| D13 | **兼容层建在同一套服务之上，可退役**：旧 Electron 映射表（如 `safeStorage` → 加解密原语、`app.getPath` → `paths.*`）写进文档；兼容层不得反向决定新 API 形状。                                                                                               |
+| D14 | **受信边界在 App Realm，不在 View**：能力授权约束 View / 远程内容与跨 realm 请求；`main.js` 是应用自带受信代码，可 `require` Node 内置模块（`node:http` 等）及随包原生模块（`host.native.load` 是规范入口与生命周期协调，不是防 main 的沙箱）。平台能力的安全边界由 View 注入隔离、句柄权限、宿主来源判定保证。 |
+
+## 2. 对外契约基线
+
+### 2.1 Manifest
+
+新应用主入口为 `app.manifest.json`；`package.json` 的 `appHost` 段作为兼容入口（同一 schema，用于已有 package.json 的项目）。
+
+`package.json` 无 `appHost` 且存在 Electron `main`/`preload` 时仍走旧兼容路径，行为不变。
+
+
+
+```
+{
+  "id": "com.example.lanpreview",
+  "name": "LanPreview 电脑版",
+  "version": "0.4.2",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "web/index.html",
+    "title": "LanPreview",
+    "size": [1120, 720]
+  },
+  "capabilities": {
+    "window": ["current", "open"],
+    "secrets": true,
+    "dialog": ["openFile", "openFolder"],
+    "fs": ["user-selected", "$DATA"],
+    "native": ["lanpreview.node"]
+  }
+}
+```
+
+
+
+* `main` 可省略；省略时按 `window` 直接加载页面。
+
+* `capabilities` 按服务 / 方法声明；`true` 表示该服务 v1 全部方法，数组为白名单，未声明即未授权。
+
+* manifest 解析必须使用真正的递归 JSON 解析器并带错误定位（现有 `main.cpp` 的 `jsonString/jsonNumber` 是扁平 key 扫描，不认识嵌套对象 / 数组，不够解析能力表）。
+
+* `apiVersion` 是契约版本；运行时拒绝高于自身支持的 `apiVersion` 并给出明确错误。
+
+### 2.2 统一原语与错误
+
+
+
+* **query / command**：Promise；长操作支持 `AbortSignal`。
+
+* **resource handle**：自述方法 + `close()`；关闭后调用返回 `E_HANDLE_CLOSED`。
+
+* **subscription**：注册返回取消函数；窗口关闭 / 应用退出时自动清理。
+
+* **错误**：`HostError { code, message, detail? }`；至少固定 `E_CAPABILITY`、`E_BAD_ARG`、`E_CANCELLED`、`E_HANDLE_CLOSED`、`E_SERVICE_NOT_FOUND`、`E_NATIVE_DENIED`、`E_SECRET_DECRYPT`、`E_IO`。
+
+* **序列化边界**：跨 App Realm / View Realm 只传 JSON 可表示数据；handle 不跨 realm 传递，跨窗口访问由 main 通过同一授权重新打开或由 service 代办。
+
+### 2.3 `host.services`（应用私有模块）
+
+
+
+```
+// main.js（可选）
+const addon = host.native.load('lanpreview.node');
+const records = host.services.provide('records', {
+  query: async ({ date }, { signal }) => addon.queryRecords(date),
+  events: ['progress'],
+});
+records.emit('progress', { done: 3, total: 10 });
+
+// view
+const rows = await host.services.records.query({ date: '2026-12-28' });
+const off = host.services.records.on('progress', (p) => { /* ... */ });
+```
+
+
+
+* main 入口先于初始窗口加载执行；window 启动时已 `provide` 的 service 可直接调用；动态 `provide` 之前调用返回 `E_SERVICE_NOT_FOUND`。
+
+* 重名 `provide` 报错；`dispose()` 撤销服务并让 view 侧挂起 / 拒绝的调用返回 `E_SERVICE_NOT_FOUND`；`AbortSignal` 透传到 main 处理器；handler 抛错归一化为 `E_SERVICE`（或原样透传 `HostError.code`）；事件默认广播到本应用所有窗口，窗口关闭自动退订；进度类事件按 `(service, event)` 合并最新值后再投递。
+
+* service 是业务模块通道；平台能力测试与样例必须直接调用 `host.<service>`，不得借用 services 当 IPC 替代品。
+
+### 2.4 生命周期、任务与退出
+
+
+
+* `host.lifecycle`：v1 提供 `second-instance`（manifest `singleInstance: true` 时，第二次启动把 argv/cwd 交给首实例）与 `before-quit`。
+
+* 窗口关闭：`host.window.current.on('closing')` 是宿主发出的关闭请求，处理器可同步 / 异步确认、阻止或延迟；**宿主收到&#x20;**`WM_CLOSE`**&#x20;不再直接&#x20;**`DestroyWindow`，先走 closing 请求，确认或超时后才销毁。
+
+* `host.tasks`：后台长任务必须登记，任务命名、可取消（`AbortSignal`）、可等待完成；`before-quit` 处理器可异步准备、请求等待或阻止本次退出。
+
+* 退出流程固定：退出请求（最后窗口关闭 / `host.app.quit()` / 系统关机）→ `before-quit` → 对未完成任务发取消信号并按超时等待（默认 5s，可由 app 配置）→ 超时强制结束并写 warn 日志 → 销毁窗口退出。
+
+* 退出由宿主显式状态机驱动（详见 M6a），不再依赖 `WM_CLOSE` 同步销毁 + 容错兜底的隐式行为。
+
+* `host.log`：`info/warn/error` 写 `<logs>/<appId>.log`，带轮转；不自动 dump 敏感参数。
+
+### 2.5 注入与导航边界
+
+
+
+* App Realm：运行时在加载 `main.js` 前创建全局 `host`；没有 main 时不创建 App Realm 业务脚本。
+
+* View Realm：`host` 只在应用顶层窗口文档注入；`iframe`、`Worker`、非资源根 URL 均拿不到；页面导航出资源根被拒绝并记日志。
+
+* **注入与导航约束由引擎层保证**：
+
+
+  * `host` 只注入应用顶层窗口文档（`document_start`，页面脚本前）；iframe、Worker、非资源根 URL 均拿不到。
+
+  * 导航前裁决作用于**每一次顶层导航提交**，包括初始 `loadURL`、页面内 `location.href` /link 点击 / `history`、HTTP 重定向后的目标 URL；越界在发起网络请求前拒绝并记日志。
+
+  * 弹窗（`window.open` / `target=_blank` / 引擎 `on_new_window`）默认不注入 `host`、不继承能力；确需窗口只通过 `host.window.open({ capabilities })` 做 manifest 子集授权。`on_new_window` 裁决异步投递到 UI 线程，不阻塞引擎线程。
+
+  * 同源 iframe 也不注入；父子窗口通信不走 DOM 全局，走 `host.services` 或 `postMessage` 应用自有逻辑。
+
+* `host.shell.openExternal` 作为唯一提前到 M1 的最小外链出口；其余 shell/clipboard/notification/system 后置。
+
+### 2.6 Broker 传输原语（跨 realm 异步层）
+
+现有 `globalThis.__agaveAppNative.call(op, json)` 是**同步字符串**调用，只够旧兼容层；新 API 的 Promise、`AbortSignal`、长任务、事件都建立在下列异步原语上，必须在 M1 定型：
+
+
+
+* **信封**：请求 `{ id, kind: 'req', module, method, args }`；取消 `{ id, kind: 'cancel', reason? }`；应答 `{ id, ok: true, result }` / `{ id, ok: false, error: { code, message, detail? } }`；事件 `{ kind: 'event', name, payload }`。所有 `id` 由发起侧单调递增，宿主维护 pending 表。
+
+* **View → Host**：页面经 `agavePostMessage` 发信封；宿主应答经 `agave_webview_eval` 定向到**来源窗口**（不是第一个窗口）。取消可映射为宿主侧 `AbortSignal` 并转发给 main 处理器。
+
+* **App Realm → Host**：经异步 native 调用（请求入队、宿主处理完回调 / 轮询把应答送回 App Realm 的 pending Promise），**不得**让 App Realm 同步阻塞 UI 线程等待长操作；旧 `native.call` 只留给 legacy `electron.js` 兼容 op。
+
+* **窗口身份由宿主绑定**：宿主从来源 view 元数据确定窗口与能力集，不信任页面自报 `id`/ 窗口号；页面不能伪造别的窗口的身份调用。
+
+* **背压**：命令 / 查询默认 1 请求 1 应答；事件可选合并（最新值）与节流，避免刷爆页面。
+
+## 3. 分层与代码落点
+
+
+
+| 层         | 职责                                                                                                                | 不改的边界                                 |
+| --------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| agave 引擎  | 顶层文档脚本注入入口（按 view 配置）、iframe/worker 隔离、来源 view 身份回传、导航前钩子、`videoWidth` 等 Web 标准、`-webkit-app-region`、`streamMode` | 不出现应用业务词与 host 服务名                    |
+| app\_host | manifest / 能力投影、`host` 注入、broker、窗口 / 路径 / 密钥 / 文件 / 任务 / 日志 / 兼容层                                                | 不把 DOM / 媒体 / Canvas/HTTP 包成 host API |
+| 应用        | 业务协议（SADP/ISAPI 等）、配置与数据格式、UI 与状态、原生协议 addon                                                                      | 不需要自己实现 DPAPI、窗口句柄、任务退出等待             |
+
+预计落点：
+
+
+
+* `examples/app_host/main.cpp`：保留窗口 / 消息循环 / 现有 `nativeHandle`；新增 manifest 识别、host 运行脚本注入、导航策略、broker 分发、退出状态机。为避免继续膨胀，先拆：
+
+
+  * `examples/app_host/host/host_manifest.{h,cpp}`：manifest 读取、递归 JSON 解析、能力表与校验。
+
+  * `examples/app_host/host/host_broker.{h,cpp}`：异步信封收发、pending 表、能力检查、请求路由、handle 注册表、取消、任务 / 退出协调。
+
+  * 后续按需拆 `host_secrets` / `host_fs`，不要一次性大搬 `main.cpp`。
+
+* `examples/app_host/runtime/host/`（新目录）：
+
+
+  * `inject.js`（View 顶层文档的 `host` 对象 / 服务投影 / 错误类型 / 信封收发）
+
+  * `app.js`（App Realm 的 `host` 全局、services、lifecycle、tasks、native、异步 native 调用封装）
+
+  * `compat/` 保持 `runtime/electron.js` 与 `runtime/view_bridge.js` 原位置、原行为；M1–M7 不改它们。
+
+* `CMakeLists.txt`：把 `host/*.cpp` 加入 `agave_app`；`app_runtime` 拷贝列表加入 `runtime/host/*.js`。
+
+* `examples/app_host/runtime/bootstrap.js`：按 manifest 模式分支；新应用装 `host`，旧应用仍走 Electron 入口。
+
+* 引擎侧（M0.5 先做的通用能力，机制见 §4 M0.5；legacy 全局 preload 行为保持不变）。
+
+* 测试与夹具：`examples/app_host/tests/`（最小 native 夹具、legacy 夹具、引擎门控夹具）；脚本 `tools/run_app_host_api_tests.ps1`，纳入 `dev-tests.md`。
+
+* 文档：`docs/arch-app-host-api.md`（M1 起维护接口参考，含 Electron 兼容映射表）；`docs/README.md` 登记本计划与参考文档。
+
+## 4. 分阶段实施计划
+
+### M0 契约冻结与测试骨架
+
+
+
+* 将 §1 决策与 §2 契约写成 `docs/arch-app-host-api.md` 初版（含服务清单、错误码、取消语义、broker 信封、生命周期 / 任务退出时序、兼容映射表）。
+
+* 建立 `examples/app_host/tests/` 夹具目录与 `tools/run_app_host_api_tests.ps1` 入口；先放一个 legacy 夹具确认旧路径基线可跑。
+
+* 验收：文档评审通过；测试脚本当前至少确认 legacy Argus / 旧 file-manager 不受影响。
+
+### M0.5 引擎硬关卡：按 view 注入 + 来源身份 + 导航前拦截
+
+> **硬关卡：本阶段验收不过，不写 host JS（契约文档与夹具除外）。**
+>
+>  这是 D4/D9 的地基，不是普通平台服务。
+
+现状核准（2026-12-28 代码核对）：
+
+
+
+* preload 是**进程级全局**（`AntRuntime.cpp` 的 `g_preloadScriptSource`），多窗口互相覆盖，不能按窗口注入不同 `host`/ 能力集。
+
+* preload 在**每个 frame realm** 都执行（`bindFrameRealm` 也调 `loadPreloadScript`，per-frame realm 默认开）→ 现在 iframe 也会拿到注入。
+
+* 页面消息没有来源 view 身份：`AgaveWebView.c` 的 `agwOnPostMessage` 用 `g_lastActive` 猜（注释自认 engine 不说来自哪个 view）；host→view 注入只发给第一个有 view 的窗口；view→app 消息不带 sender 窗口。
+
+* 没有导航前钩子：`AgaveWebViewCallback` 只有事后 `on_url` 和弹窗 `on_new_window`（且 `on_new_window` 在引擎线程同步回调）；`loadURL` 目前接受任意 http (s)。
+
+* 无 main 模式还踩一个坑：`pumpApp` 在 `appEngine == NULL` 时会因 `lastWindowClosedTick == 0` 第一帧就发退出（M1 无 main 启动前要修）。
+
+本阶段交付（引擎通用能力，不出现 host 业务词）：
+
+
+
+1. **按 view 的注入配置**：每 view 可设置自己的注入源与 “仅顶层文档” 标志；未设置时回退现有全局 preload 行为（legacy 不变）。
+
+2. **子 frame 隔离**：带 “仅顶层” 标志的注入，在 iframe/worker 一律不执行。
+
+3. **来源 view 身份回传**：`on_message` 路径能识别来源 view（不再用最后激活猜）；host→view 的 eval 能定向指定 view。
+
+4. **导航前裁决钩子**：引擎在开始加载前同步 / 异步询问宿主是否允许；覆盖初始导航、页面内导航（`location.href`/ 链接 /`history`）及 HTTP 重定向后的目标，拒绝时不发起请求、记日志；弹窗 `on_new_window` 裁决异步投递到 UI 线程，不阻塞引擎线程，且弹窗默认不注入 `host`（除非宿主显式按 manifest 子集授权）。
+
+5. **无 main 探针**：`appEngine == NULL` 时宿主可正常创建窗口、跑消息循环、按窗口生命周期退出（最小探针才验）。
+
+验收（用带编号的探针 / 回归夹具，纳入 `run_app_host_api_tests.ps1`）：
+
+
+
+* 双窗口夹具：两个窗口注入不同标记 / 不同能力，window B 在 window A 激活状态下调用时，宿主看到的来源仍是 B（`g_lastActive` 不再影响归属）；发给 B 的事件不落到 A。
+
+* iframe 与 Worker 内 `typeof host === 'undefined'`；顶层文档有 `host`（含同源 iframe 也不注入）。
+
+* 顶层导航到 `https://example.com` 在发起前被拒（无网络请求、无 `on_url` 变化）；资源根内 `location.href`/ 链接导航正常；重定向到资源根外同样被拒。
+
+* `window.open` / `target=_blank` 弹窗默认无 `host` 且不继承父能力；`on_new_window` 裁决期间引擎线程仍能跑脚本 / 计时器；显式 `host.window.open` 子集授权另行覆盖（M2）。
+
+* legacy 全局 preload 路径零行为变化：Argus 启动链、旧 file-manager 回归通过。
+
+> **进展（2026-12-28）**：已完成并通过 `tools/run_app_host_api_tests.ps1`（legacy-min、引擎门控探针 `examples/app_host/tests/engine_gate_probe.c`、file-manager 回归、Argus 冒烟共 9 项全绿）。门控实测覆盖：双窗口独立注入、同源 iframe 无注入、A 视图 Worker 无注入、越界导航与 HTTP 重定向目标拒绝且服务器无请求、弹窗异步裁决不阻塞引擎且默认无注入、来源 view 归属。发现既有引擎问题（非本次改动）：同一进程第二个 view 使用 Worker 偶发崩溃/丢消息，已记入 `arch-app-host-api.md` §9，留待专项修复。
+
+### M1 manifest + broker 传输 + 能力投影 + `host` 注入
+
+
+
+* 实现 `app.manifest.json` 发现（优先级：显式参数 / 默认目录 → `app.manifest.json` → `package.json#appHost` → 旧 Electron 入口）；递归 JSON 解析与 manifest 校验；错误 manifest 明确报错退出。
+
+* 修 `pumpApp` 空引擎分支，支持无 main（只按 manifest 开窗）；有 main 时照旧启 App Realm。
+
+* 落 §2.6 broker 传输原语（Host 侧 pending 表 + 两个 realm 的 JS 信封层）；`host.app.info` 只作为最小验证服务跑在这套原语上。
+
+* 创建 `runtime/host/*.js`：View 顶层文档与 App Realm 注入全局 `host`；服务对象按 manifest 能力投影，未授权方法返回 `E_CAPABILITY`；实现 `HostError`。
+
+* `host.window.open` 只能开资源根内入口；`host.shell.openExternal`（仅 http/https 等白名单 scheme）作为被拦外链的最小出口。
+
+* 验收测试：
+
+
+  * native 夹具无 preload 可直接用全局 `host`（View 与 main 均是 `host`，无 `window.host`）；无 main 的纯页面应用能开窗、关窗退出。
+
+  * 未声明能力调用返回 `E_CAPABILITY`，不产生宿主副作用；页面自报的窗口号 / 能力无效（宿主按来源 view 判）。
+
+  * 长操作（模拟 500ms）经 broker 不阻塞 UI 线程与页面计时器；取消信封能传到宿主并得到 `E_CANCELLED`。
+
+  * 旧 Electron 夹具（Argus 启动链 / 旧 file-manager）行为不变。
+
+### M2 `host.app` / `host.window` / `host.paths`
+
+
+
+* `host.app`：`info`、`quit()`、启动参数；`singleInstance` 开关字段与 `second-instance` 事件骨架（锁与唤醒通道在 M6a 落）。
+
+* `host.window`：`current`（id/title/state、focus/blur/resize/minimize/maximize/enter-fullscreen/leave-fullscreen/closing 等事件、close/minimize/maximize/focus/setTitle）；`open({ entry, title, size, capabilities })` 返回窗口 handle；`capabilities` 必须是应用 manifest 的子集，超集直接拒绝；窗口 handle、事件取消与销毁清理。
+
+* 事件补齐：全屏能力（不只是事件）要在宿主端实现并维护状态；`isMinimized/isFullScreen` 等查询反映真实状态，不再硬编码 false。
+
+* **关闭拦截**：`WM_CLOSE` 改为发给应用 `closing` 请求 → 应用确认 / 阻止 / 延迟 → 宿主再销毁；确认握手走 broker 异步原语。没有 main 且没有 `closing` 订阅时直接关闭。
+
+* `host.paths`：`data/cache/logs/temp/resources` 按 app id 隔离目录（`SHGetKnownFolderPath` + app id，替代现在全部落 `GetTempPathW` 的行为），启动时创建并验证可写；测试环境可覆盖根目录。
+
+* 验收：
+
+
+  * 多窗口夹具：主窗口打开子窗口并子集化能力，子窗口未继承父窗口未声明能力；关闭子窗口事件正确、无句柄泄漏；多窗口消息与事件归属正确（依赖 M0.5）。
+
+  * `closing` 订阅可阻止关闭；异步延迟确认生效；不订阅时关窗行为与旧一致。
+
+  * `paths.*` 每个值在独立子目录且以 app id 隔离；不出现系统 temp 路径和 `%TEMP%\agave_app.log`。
+
+  * 窗口拖动区、媒体尺寸仍由 CSS / 引擎负责，不新增 host API。
+
+### M3 `host.secrets`
+
+
+
+* 新格式：`<data>/secrets/key.dat` 存 DPAPI 保护的 per-app 随机 32 字节密钥；`secrets.v1.json` 存 AES-256-GCM 密文条目（随机 nonce、AAD 绑定 app id 与条目 key、版本号）；原子写入 + 单进程串行化；CNG/bcrypt（`bcrypt.lib`）实现 AES-GCM。
+
+* API：`get/set/delete/has/clear`（只操作 key 与字符串值），不暴露密钥与 DPAPI 细节；`get` 缺失返回 `null`；解密 / 认证失败返回 `E_SECRET_DECRYPT` 并保留损坏文件供诊断，不静默清空。
+
+* 兼容：旧 Electron `safeStorage` 仍走原 DPAPI 路径，不强制迁移旧应用；新应用样例用新 `host.secrets`。
+
+* 验收：磁盘无明文；同用户可取回；换用户 / 损坏 key 或篡改密文失败关闭；并发写后文件完整；包内不出现明文测试口令。
+
+### M4 `host.dialog` + `host.fs` 句柄
+
+
+
+* dialog：`openFile` / `openFolder` / `saveFile`（按 manifest 方法授权），取消统一返回 `{ canceled: true }`，不抛错；成功返回 handle；原生对话框归属当前窗口；COM 对话框不可重入（同一时刻一个模态对话框，重入返回 `E_BUSY` 或排队）。
+
+* fs handle：
+
+
+  * 根 handle 来源：dialog 选择结果，或 `host.paths` 的 `$DATA` 等声明目录；
+
+  * 文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`；
+
+  * `handle.path` 只读展示属性，IO 只接受相对句柄根的路径；拒绝 `..` 逃逸与通过符号链接 / 重解析点逃出授权根（`realpath` 校验，Windows 重解析点专门测）；
+
+  * 句柄绑定 issuing realm/window，窗口销毁自动失效；不跨 `host.services` 序列化传递；长读写支持 `AbortSignal`，取消抛 `E_CANCELLED` 并停止写入。
+
+* 验收：
+
+
+  * 取消选择返回 `{ canceled: true }`，无异常；
+
+  * 授权目录外读写、`..` 逃逸、符号链接 / 重解析点逃逸均失败且返回 `E_CAPABILITY` 或 `E_IO`；
+
+  * 只读展示 `handle.path` 可行；关闭后操作返回 `E_HANDLE_CLOSED`；
+
+  * watch 事件可取消，窗口关闭后无回调和句柄泄漏。
+
+### M5 `host.services`
+
+
+
+* 基于 M1 的 broker 原语实现 main `provide`（方法处理器 + `events` 声明 + 返回 `{ emit, dispose }`）与 View `host.services.<name>.<method>` / `.on(event, fn)`；调用支持 `{ signal }`；AbortSignal 跨 realm 透传到 main 处理器；关闭窗口清理订阅；事件广播与进度合并。
+
+* 错误与取消遵循 §2.2/§2.3；平台能力不经过 services。
+
+* 验收：
+
+
+  * 查询 / 事件 / 取消 / 超时 / 重复 provide / 不存在 service / 处理器抛错均有契约测试；
+
+  * main 侧收到 abort 并停止工作；view 侧收到 `E_CANCELLED`；main handler 很慢时 UI 线程不卡；
+
+  * 窗口关闭后事件不再投递。
+
+### M6a 生命周期与退出状态机（硬关卡）
+
+> 现状：
+>
+> `WM_CLOSE`
+>
+>  直接 
+>
+> `DestroyWindow`
+>
+> ；最后窗口关闭后 
+>
+> `pumpApp`
+>
+>  有 1.5s 兜底自动退出；
+>
+> `main.cpp`
+>
+>  没有单实例锁 / 唤醒通道（
+>
+> `plan-argus-app.md`
+>
+>  中 “单实例已打通” 的描述与 host 代码不符，实施前核准来源）。
+
+
+
+* 宿主显式退出状态机：`running → quitting（before-quit）→ waiting-tasks（取消 + 超时倒计时）→ destroying → exited`；每条入口（最后窗口关闭 / `host.app.quit()` / 系统关机 `WM_QUERYENDSESSION` / 外部强杀）都收敛到同一条路径。
+
+* `before-quit` 完整接线：可异步准备、请求等待、阻止本次退出；阻止时状态回 `running`。
+
+* `second-instance`：named mutex 单实例锁 + 唤醒通道（如 `WM_COPYDATA` 或命名管道），第二次启动把 argv/cwd 交给首实例并退出自身；`singleInstance: false` 不建锁。
+
+* 与 M2 `closing` 的关系：窗口关闭请求先走 `closing`，最后一个窗口关闭后再进退出状态机。
+
+* 验收：
+
+
+  * 状态机单测式日志逐条可对；`before-quit` 阻止退出后应用继续运行、窗口可交互；
+
+  * `WM_QUERYENDSESSION` 走同一路径；超时强退前写 warn；
+
+  * 第二次启动首实例收到 `second-instance` 与 argv/cwd，无重复窗口；无 main 模式与 legacy 模式退出行为不回归。
+
+### M6b `host.native` + `host.tasks` + `host.log`
+
+
+
+* `host.native.load(name)`：仅 App Realm 可用（页面 realm 没有 node `require`）；必须列入 manifest `native` 白名单且位于应用目录内；路径 / 扩展名校验；加载失败返回 `E_NATIVE_DENIED` / 明确错误；View 侧未投影（拿不到）。
+
+* `host.tasks`：后台任务登记 / 状态 / 进度 / 取消（`AbortSignal`）/ 等待完成；progress 事件按任务合并最新值；退出与关窗的协调按 §2.4 与 M6a 状态机接线；无归属裸后台线程不豁免。
+
+* `host.log`：应用日志写 `<logs>/<appId>.log`，带轮转；日志路径来自 `host.paths.logs`；不自动 dump 敏感参数。
+
+* 验收：
+
+
+  * 长任务运行中退出：按 M6a 状态机先发 `before-quit`，任务收到取消并可完成，未超时不被强杀；超时记录 warn 后退出；
+
+  * 未声明 addon 被拒；声明后可在 main 成功加载并回调；
+
+  * 日志轮转与写入位置正确，旧应用日志行为不回归。
+
+### M7 其余平台服务（按真实应用需要）
+
+
+
+* `host.clipboard`、`host.shell` 其余方法、`host.notification`、`host.system`（主题 / 外观 / 电源 / 网络事件按需要）逐一按 “有样例应用需要才加” 原则加入；每个方法都必须有 manifest 能力与拒绝测试。
+
+* 明确不做：`host.http`（App Realm 可直接 `require('node:http'/'node:https')`，页面走 `fetch`）；也不为 `-webkit-app-region` / `videoWidth` / `streamMode` 增加 host 包装。
+
+* 验收：新增每个能力均有对应 capability 与测试；无未使用者不进入 v1 服务清单。
+
+### M8 新 API 样例验收与兼容层收敛
+
+
+
+* file-manager：增加新 API 入口（`app.manifest.json`、无 preload、View 直接 `host.paths` / `host.dialog` / `host.fs`；需要原生 / 后台时才加 main），保留旧 Electron 入口作为兼容回归夹具。
+
+* LanPreview：**两阶段推进，不直接把在发布的 v0.4.2 切走**。
+
+
+  * 阶段 1（验收子集）：在 `hikLanPreview` 另起新 API 版目录 / 分支做验收样例（`app.manifest.json`；View 用 `host.window` / `host.secrets` / `host.services`，main 选装 `lanpreview.node` 与 `host.tasks`），覆盖：设备发现、登录记忆、实时预览主 / 子码流与分辨率、录像查询、回放起播 / 定位 / 自动续播。现有 v0.4.2 保持稳定，作为回滚基线。
+
+  * 阶段 2（主路径切换）：阶段 1 全部通过且至少一次完整真机验收（主 / 子码流切换、分辨率、回放定位 / 续播、凭据保存、日志）后，再把 LanPreview 默认入口切到新 API（保留旧 Electron 入口作兼容回归），退出条件是 `runtime/electron.js`/`runtime/view_bridge.js` 对新样例零参与且旧样例行不回归。
+
+  * 硬验收：M8 期间 `runtime/electron.js` 与 `runtime/view_bridge.js` **零修改**；两个样例都跑通，说明新 API 出生即完整。
+
+* 兼容层收敛：把旧 Electron 映射表登记进 `docs/arch-app-host-api.md`；能由原生服务实现的兼容 API（window/dialog/safeStorage 原语 /clipboard/getPath）逐步改为调用同一 broker，但旧应用外部可见行为与 `require('electron')` 形状不变；Argus 回归仍通过。
+
+## 5. 测试与验收矩阵
+
+
+
+| 范围              | 用例                                                                                    | 通过标准                                                |
+| --------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| 引擎门控（M0.5）      | 双窗口不同注入、来源 view 归属、定向投递、iframe/Worker、导航前拦截、弹窗异步裁决                                    | 注入按 view 生效；来源归属正确；越界导航未发起即被拒；引擎线程不被弹窗裁决阻塞          |
+| 模式识别            | 无 manifest / `app.manifest.json` / `package.json#appHost` / 旧 Electron `package.json` | 前三者按预期进入 native 或报错；旧路径不回归                          |
+| 注入边界            | 顶层文档、iframe、Worker、导航出资源根、target=\_blank                                              | 仅顶层文档有 `host`；越界导航被拒；外链走 `shell.openExternal`       |
+| 权限              | 未声明、声明、子窗口 capabilities 子集、超集、伪造窗口身份                                                  | 未授权 `E_CAPABILITY`；子集生效；超集打开失败；伪造无效                 |
+| 取消              | dialog 取消、fs 长操作 abort、service 调用 abort、任务取消                                          | dialog 返回 `{canceled:true}`；其余 `E_CANCELLED` 且副作用停止 |
+| secrets         | 明文落盘检查、DPAPI/AES 篡改、并发、跨用户                                                            | 无明文、篡改失败关闭、文件完整                                     |
+| fs              | 目录读写、越界 `..`、符号链接 / 重解析点、关闭句柄                                                         | 越界拒绝；关闭后 `E_HANDLE_CLOSED`                          |
+| window/closing  | 关闭拦截、异步延迟确认、阻止关闭、多窗口事件归属                                                              | `closing` 生效；多窗口事件不串窗                               |
+| tasks/lifecycle | 退出等待、超时、阻止退出、second-instance、无 main 退出                                                | 按 §2.4 与 M6a 状态机；日志有记录                              |
+| 兼容回归            | Argus 启动与基本交互、旧 file-manager                                                          | 行为不变；兼容层映射文档完整                                      |
+
+## 6. 风险与缓解
+
+
+
+* **范围膨胀**：不要把 Electron 全量 API 照抄成 host；每个服务必须由真实样例驱动，按 M0–M8 顺序增量落。
+
+* **引擎门控不过关**：M0.5 是硬关卡；`host` 隔离、来源 view 身份、导航拦截依赖引擎改完并通过夹具，不能只在 host JS 里用 `=== window` 之类判断凑合，否则权限模型是虚的。
+
+* **同步桥不适用于新 API**：`native.call` 是同步字符串调用；新 API 必须走 §2.6 异步信封，避免把长操作硬套同步桥阻塞 UI 线程。
+
+* **退出状态机**：M6a 是第二个硬关卡；tasks 未接线前不发布 native API 给真实应用。单实例锁在 host 里目前不存在，需从零实现并核准 `plan-argus-app.md` 的描述。
+
+* **多窗口现状是半成品**：消息归属、定向投递、按窗口能力都依赖 M0.5；M2 多窗口验收必须等 M0.5 过。
+
+* **C++&#x20;**`main.cpp`**&#x20;膨胀**：manifest 解析 /broker 先独立成 `host/*.cpp`；不一次性搬动窗口与兼容代码，避免回归。
+
+* **路径与逃逸**：Windows 重解析点 / 符号链接和大小写不敏感需专门测试；句柄绑定 realm/window，不序列化跨窗口传递。
+
+* **兼容层分叉**：新原生服务与 legacy Electron 映射必须写同一条映射表；M8 硬性禁止修改 `runtime/electron.js` / `view_bridge.js` 来完成样例，反向验证 API 完整性。
+
+## 7. 完成定义
+
+
+
+* `docs/arch-app-host-api.md` 成为唯一接口参考（含决策、错误码、broker 信封、退出时序、Electron 映射表），`docs/README.md` 已登记。
+
+* `tools/run_app_host_api_tests.ps1` 全绿（含 M0.5 引擎门控夹具与 M6a 退出夹具）；Argus 与旧 file-manager 兼容回归全绿。
+
+* 新 API file-manager 样例与 LanPreview 验收子集跑通；两者不需要 preload、不需要改兼容层。
+
+* 新应用 manifest 能同时声明能力并被子窗口子集化；未授权能力、伪造窗口身份、越界导航、跨目录访问和未声明 native 加载都被宿主拒绝且可测。

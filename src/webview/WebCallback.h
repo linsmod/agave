@@ -47,6 +47,7 @@ extern void (*cb_set_cursor)(_mc_cursor cursor);
 extern void (*cb_set_ime_enable)(int);
 extern int (*cb_url_is_visited)(const char*);
 extern int (*cb_allow_main_request)(const char*);
+extern int (*cb_allow_navigation)(_mc_view*, const char*, int);
 extern void (*cb_error)(int, const char*);
 extern int (*cb_choose_file)(char*, unsigned int, int);
 extern char* (*cb_user_agent_custom)(const char*);
