@@ -548,6 +548,7 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 > - 阶段 2 主路径切换完成（2026-12-28，LanPreview v0.5.0）：验收通过后将 `hikLanPreview/next/` 提升为默认 `pc/`（`app.manifest.json` + `main.js` + `lib/isapi.js` + `native/lanpreview.node` + 无 preload 的 View，删除 `package.json`/`preload.js`），旧 Electron 入口移入 `pc-legacy/` 仅作兼容回归基线（`pc-legacy/tools/run_selftest.ps1` `PC-SELFTEST=PASS`）；`runtime/electron.js`/`runtime/view_bridge.js` 对新样例零参与且 M8 期间零修改。新 `pc/tools/run_selftest.ps1` `PC-SELFTEST=PASS`（vendor 9 files、native 15、ISAPI 逻辑 31、虚拟探针 34、宿主虚拟媒体 34、宿主 21），`pc/tools/run_real_acceptance.ps1` `REAL-ACCEPTANCE=PASS`（13+3），`pc/tools/publish.ps1` 改为按新 manifest 组装 `resources\app` 并完成 `E:\hikLanPreview_INSTALLED` 发布（`PUBLISH-OK`，安装包 host 21 项 + 虚拟媒体 34 项冒烟通过）。
 
 * 兼容层收敛：把旧 Electron 映射表登记进 `docs/arch-app-host-api.md`；能由原生服务实现的兼容 API（window/dialog/safeStorage 原语 /clipboard/getPath）逐步改为调用同一 broker，但旧应用外部可见行为与 `require('electron')` 形状不变；Argus 回归仍通过。
+* 存量 Electron 应用的渐进迁移路线（盘点 → 补契约 → 新入口验收 → 切换默认入口 → 兼容层收敛）见 [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md)；LanPreview 与 file-manager 已作为已完成样板登记在该文档。
 
 ## 5. 测试与验收矩阵
 

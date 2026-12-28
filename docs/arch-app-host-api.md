@@ -251,6 +251,8 @@ running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) �
 ## 11. Electron 兼容层映射表（现状）
 
 兼容层保持 `require('electron')` 形状与旧应用外部行为不变；下表只记录当前实现与目标新服务，逐步收敛。
+存量 Electron 应用按应用渐进迁移到新 API 的路线、批次和验收清单见
+[plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md)。
 
 | Electron 兼容 API（`runtime/electron.js` / `view_bridge.js`） | 当前实现 | 目标原生服务 |
 |---|---|---|
