@@ -1,0 +1,96 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Child</title></head>
+<body>
+<h1>native-main-m2 child</h1>
+<script>
+(function () {
+  var R = {
+    host: (typeof host === 'object' && !!host && host.__agaveHost === true),
+    realm: host.realm,
+    currentId: host.window.current ? host.window.current.id : null,
+    state: null,
+    afterTitle: null,
+    openLocal: null,
+    openRaw: null,
+    pathsLocal: null,
+    pathsRaw: null,
+    dataPath: null,
+    closingCount: 0
+  };
+  var allowClose = false;
+  var blocks = 0;
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+
+  host.window.current.on('closing', function (ev) {
+    blocks++;
+    if (!allowClose) {
+      ev.preventDefault();
+      return;
+    }
+    return sleep(320);
+  });
+
+  function stepChecks() {
+    return host.window.current.getState().then(function (s) {
+      R.state = { id: s.id, title: s.title };
+      return host.window.current.setTitle('Child Renamed');
+    }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterTitle = { id: s.id, title: s.title, currentTitle: host.window.current.title };
+      return host.window.open({ entry: 'child.html' });
+    }).then(function () {
+      R.openLocal = 'resolved';
+    }, function (e) {
+      R.openLocal = codeOf(e);
+    }).then(function () {
+      return host.__test.rawCall('window', 'open', [{ entry: 'child.html' }]);
+    }).then(function () {
+      R.openRaw = 'resolved';
+    }, function (e) {
+      R.openRaw = codeOf(e);
+    }).then(function () {
+      return host.paths.logs();
+    }).then(function () {
+      R.pathsLocal = 'resolved';
+    }, function (e) {
+      R.pathsLocal = codeOf(e);
+    }).then(function () {
+      return host.__test.rawCall('paths', 'logs', []);
+    }).then(function () {
+      R.pathsRaw = 'resolved';
+    }, function (e) {
+      R.pathsRaw = codeOf(e);
+    }).then(function () {
+      return host.paths.data();
+    }).then(function (p) {
+      R.dataPath = p;
+      return host.__test.report('child-checks', R);
+    });
+  }
+
+  function stepCloseSequence() {
+    return host.window.current.close().then(function () {
+      return sleep(260);
+    }).then(function () {
+      return host.__test.report('child-blocked', {
+        alive: true,
+        closingCount: blocks,
+        stateClosed: host.window.current.state.closed
+      });
+    }).then(function () {
+      allowClose = true;
+      return host.__test.report('child-allow', { at: Date.now(), closingCount: blocks });
+    }).then(function () {
+      return host.window.current.close();
+    });
+  }
+
+  stepChecks().then(stepCloseSequence, stepCloseSequence);
+})();
+</script>
+</body>
+</html>

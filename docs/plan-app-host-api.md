@@ -356,6 +356,12 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
   * 窗口拖动区、媒体尺寸仍由 CSS / 引擎负责，不新增 host API。
 
+> **进展（2026-12-28）**：M2 已落地并通过 `tools/run_app_host_api_tests.ps1` 全量 27 项（含 M2 新增 11 项、legacy、引擎门控、M1、file-manager、Argus，0 失败）。实现：
+> - `host.app`：`singleInstance` 与 `args` 从 manifest/宿主启动参数进入配置并暴露为 `host.app.args` / `host.app.singleInstance`；`host.app.on('second-instance')` 与 `host.lifecycle.on('second-instance')` 事件别名骨架就位（named mutex 唤醒通道仍在 M6a）。
+> - `host.window.current`：宿主按来源窗口注入 id/title/size/state；实现 `state/getState`、`close/minimize/maximize/restore/focus/setTitle/setFullscreen`，并维护 minimized/maximized/fullscreen/focused/visible/closed 状态；向 View 与 App Realm 投递 `window.focus/blur/resize/minimize/restore/maximize/unmaximize/enter-fullscreen/leave-fullscreen/title/closed` 事件（按 windowId 精确路由；App Realm 用 `host.window.on` 监听全部窗口）。窗口关闭先发 `window.closing` 请求，页面 `host.window.current.on('closing', ev => { ... })` 可 `preventDefault()` 阻止或返回 Promise 延迟确认；宿主 5s 超时兜底，无监听时立即放行；旧应用仍直接 DestroyWindow。
+> - `host.paths`：按 app id 在 `%LOCALAPPDATA%\AgaveApps\<appId>\{data,cache,logs,temp,resources}` 创建并验证可写（测试用 `AGAVE_HOST_PATHS_ROOT` 覆盖根目录）；新式应用宿主日志改写到私有 `logs\host.log`，不再落系统临时目录；broker 返回各自目录并按 manifest `paths` 能力投影。
+> - 测试夹具：`native-m2`（无 main 页面验证 current 状态/控件/事件/全屏/paths/args）、`native-main-m2`（App Realm 验证 args/paths、子窗口能力子集、`closing` 阻止与 320ms 异步延迟、`closed` 事件归属）。
+
 ### M3 `host.secrets`
 
 

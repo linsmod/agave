@@ -137,6 +137,98 @@
 
   var eventListeners = Object.create(null);
 
+  function addListener(name, fn) {
+    var list = eventListeners[name] || (eventListeners[name] = []);
+    list.push(fn);
+    return function () {
+      var idx = list.indexOf(fn);
+      if (idx !== -1) list.splice(idx, 1);
+    };
+  }
+
+  function dispatchEvent(name, payload) {
+    var list = eventListeners[name];
+    if (!list || !list.length)
+      return;
+    var copy = list.slice(0);
+    for (var i = 0; i < copy.length; ++i) {
+      try { copy[i](payload); } catch (e) {}
+    }
+  }
+
+  var currentWindow = null;
+
+  function normalizeWindowState(s) {
+    s = s || {};
+    return {
+      minimized: s.minimized === true,
+      maximized: s.maximized === true,
+      fullscreen: s.fullscreen === true,
+      focused: s.focused === true,
+      visible: s.visible === true,
+      closed: s.closed === true
+    };
+  }
+
+  function applyWindowEvent(name, payload) {
+    if (!currentWindow || !payload || payload.windowId !== currentWindow.id)
+      return;
+    var st = currentWindow.state;
+    if (name === 'window.maximize') st.maximized = true;
+    else if (name === 'window.unmaximize') st.maximized = false;
+    else if (name === 'window.minimize') st.minimized = true;
+    else if (name === 'window.restore') st.minimized = false;
+    else if (name === 'window.enter-fullscreen') st.fullscreen = true;
+    else if (name === 'window.leave-fullscreen') st.fullscreen = false;
+    else if (name === 'window.focus') st.focused = true;
+    else if (name === 'window.blur') st.focused = false;
+    else if (name === 'window.resize') {
+      if (typeof payload.width === 'number') st.width = payload.width;
+      if (typeof payload.height === 'number') st.height = payload.height;
+    } else if (name === 'window.title') {
+      if (typeof payload.title === 'string') currentWindow.title = payload.title;
+    } else if (name === 'window.closed') {
+      st.closed = true;
+    }
+  }
+
+  function handleClosing(payload) {
+    var ev = {
+      type: 'closing',
+      windowId: payload.windowId,
+      requestId: payload.requestId,
+      defaultPrevented: false,
+      preventDefault: function () { this.defaultPrevented = true; }
+    };
+    var list = eventListeners['window.closing'];
+    var promises = [];
+    if (list) {
+      var copy = list.slice(0);
+      for (var i = 0; i < copy.length; ++i) {
+        try {
+          var r = copy[i](ev);
+          if (r && typeof r.then === 'function')
+            promises.push(r);
+        } catch (e) {}
+      }
+    }
+    function done() {
+      try {
+        sendEnvelope({ kind: 'closeResp', id: payload.requestId, allow: !ev.defaultPrevented });
+      } catch (e2) {}
+    }
+    if (!promises.length) {
+      done();
+      return;
+    }
+    var wrapped = [];
+    for (var k = 0; k < promises.length; ++k) {
+      wrapped.push(Promise.resolve(promises[k]).then(function () { return null; },
+                                                     function () { return null; }));
+    }
+    Promise.all(wrapped).then(done, done);
+  }
+
   function deliver(raw) {
     var msg;
 
@@ -161,14 +253,13 @@
     }
 
     if (msg.kind === 'event') {
-      var list = eventListeners[msg.name];
-      if (!list || !list.length)
-        return;
       var payload = msg.payload;
-      var copy = list.slice(0);
-      for (var i = 0; i < copy.length; ++i) {
-        try { copy[i](payload); } catch (e2) {}
+      applyWindowEvent(msg.name, payload);
+      if (msg.name === 'window.closing' && currentWindow) {
+        handleClosing(payload || {});
+        return;
       }
+      dispatchEvent(msg.name, payload);
     }
   }
 
@@ -184,12 +275,72 @@
 
   host.app = {
     info: function () { return req('app', 'info', []); },
-    quit: function () { return req('app', 'quit', []); }
+    quit: function () { return req('app', 'quit', []); },
+    singleInstance: !!(CFG.app && CFG.app.singleInstance),
+    args: (CFG.app && Array.isArray(CFG.app.args)) ? CFG.app.args.slice(0) : [],
+    on: function (name, fn) { return addListener('app.' + String(name), fn); }
   };
 
+  function makeWindowHandle(info) {
+    var handle = {
+      id: info.id,
+      title: typeof info.title === 'string' ? info.title : '',
+      state: normalizeWindowState(info.state)
+    };
+    handle.on = function (name, fn) {
+      return addListener('window.' + String(name), function (payload) {
+        if (payload && typeof payload.windowId === 'number' && payload.windowId !== handle.id)
+          return undefined;
+        return fn(payload);
+      });
+    };
+    handle.getState = function () {
+      return req('window', 'state', []).then(function (s) {
+        if (s && typeof s === 'object') {
+          if (typeof s.title === 'string') handle.title = s.title;
+          if (typeof s.width === 'number') handle.state.width = s.width;
+          if (typeof s.height === 'number') handle.state.height = s.height;
+          if (typeof s.minimized === 'boolean') handle.state.minimized = s.minimized;
+          if (typeof s.maximized === 'boolean') handle.state.maximized = s.maximized;
+          if (typeof s.fullscreen === 'boolean') handle.state.fullscreen = s.fullscreen;
+          if (typeof s.focused === 'boolean') handle.state.focused = s.focused;
+          if (typeof s.visible === 'boolean') handle.state.visible = s.visible;
+          if (typeof s.closed === 'boolean') handle.state.closed = s.closed;
+        }
+        return s;
+      });
+    };
+    handle.close = function () { return req('window', 'close', []); };
+    handle.minimize = function () { return req('window', 'minimize', []); };
+    handle.maximize = function () { return req('window', 'maximize', []); };
+    handle.restore = function () { return req('window', 'restore', []); };
+    handle.focus = function () { return req('window', 'focus', []); };
+    handle.setTitle = function (title) {
+      title = String(title);
+      return req('window', 'setTitle', [title]).then(function () {
+        handle.title = title;
+        return true;
+      });
+    };
+    handle.setFullscreen = function (enabled) {
+      return req('window', 'setFullscreen', [!!enabled]);
+    };
+    return handle;
+  }
+
   host.window = {
-    open: function (options) { return req('window', 'open', [options || {}]); }
+    open: function (options) { return req('window', 'open', [options || {}]); },
+    on: function (name, fn) { return addListener('window.' + String(name), fn); }
   };
+
+  if (CFG.window && typeof CFG.window === 'object' && typeof CFG.window.id === 'number') {
+    currentWindow = makeWindowHandle(CFG.window);
+    if (typeof CFG.window.width === 'number') currentWindow.state.width = CFG.window.width;
+    if (typeof CFG.window.height === 'number') currentWindow.state.height = CFG.window.height;
+    host.window.current = currentWindow;
+  } else {
+    host.window.current = null;
+  }
 
   host.paths = {
     data: function () { return req('paths', 'data', []); },
@@ -231,13 +382,9 @@
 
   host.lifecycle = {
     on: function (name, fn) {
-      var list = eventListeners['lifecycle.' + String(name)] ||
-                 (eventListeners['lifecycle.' + String(name)] = []);
-      list.push(fn);
-      return function () {
-        var idx = list.indexOf(fn);
-        if (idx !== -1) list.splice(idx, 1);
-      };
+      var key = String(name) === 'second-instance' ? 'app.second-instance'
+                                                   : 'lifecycle.' + String(name);
+      return addListener(key, fn);
     }
   };
 

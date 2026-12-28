@@ -56,6 +56,7 @@ using namespace Gdiplus;
 /* ------------------------------------------------------------------------- */
 
 static FILE* g_logFile = NULL;
+static std::string g_earlyLogBuffer;
 
 static void appLog(const char* fmt, ...)
 {
@@ -79,6 +80,8 @@ static void appLog(const char* fmt, ...)
     if (g_logFile) {
         fputs(line, g_logFile);
         fflush(g_logFile);
+    } else if (g_earlyLogBuffer.size() < 131072) {
+        g_earlyLogBuffer.append(line);
     }
 }
 
@@ -904,6 +907,15 @@ struct AppWindow {
     bool shown = false;
     bool readySent = false;
     int lastMaximized = 0;
+    bool minimized = false;
+    bool fullscreen = false;
+    bool focused = false;
+    bool closingPending = false;
+    int closeRequestId = 0;
+    DWORD closeDeadline = 0;
+    LONG savedStyle = 0;
+    LONG savedExStyle = 0;
+    RECT savedRect = { 0, 0, 0, 0 };
     std::string title;
     std::string iconPath;
     HICON hIcon = NULL;
@@ -938,6 +950,13 @@ struct AppEvent {
     std::string arg;
 };
 
+struct HostEvent {
+    bool appRealm = false;
+    int windowId = 0;
+    std::string name;
+    std::string payloadJson;
+};
+
 struct AppState {
     HINSTANCE instance = NULL;
     std::string exeDir;
@@ -954,6 +973,11 @@ struct AppState {
     apphost::HostManifest manifest;
     std::deque<BrokerInboxItem> brokerInbox;
     std::vector<PendingBrokerTask> pendingBrokerTasks;
+    std::deque<HostEvent> pendingHostEvents;
+    int nextCloseRequestId = 1;
+    std::string pathsRoot;
+    bool pathsReady = false;
+    std::vector<std::string> launchArgs;
 
     AntbEngine* appEngine = NULL;
     std::vector<AppWindow*> windows;
@@ -1371,12 +1395,77 @@ static int frameBorder(HWND hwnd)
     return b < 4 ? 4 : b;
 }
 
+static void queueHostEvent(bool appRealm, int windowId, const std::string& name,
+                           const std::string& payloadJson)
+{
+    HostEvent ev;
+    ev.appRealm = appRealm;
+    ev.windowId = windowId;
+    ev.name = name;
+    ev.payloadJson = payloadJson;
+    g.pendingHostEvents.push_back(ev);
+}
+
+static void queueWindowEventData(AppWindow* w, const char* type,
+                                 const apphost::Json* extra)
+{
+    if (!w)
+        return;
+    if (!g.newStyle) {
+        char json[160];
+        _snprintf(json, sizeof(json) - 1, "{\"type\":\"%s\",\"id\":%d}", type, w->id);
+        json[sizeof(json) - 1] = 0;
+        queueAppEvent("__agaveAppOnWindowEvent", json);
+        return;
+    }
+
+    apphost::Json payload = apphost::Json::makeObject();
+    payload.set("windowId", apphost::Json::makeNumber(w->id));
+    payload.set("type", apphost::Json::makeString(type));
+    if (extra && extra->isObject()) {
+        for (size_t i = 0; i < extra->props.size(); ++i)
+            payload.set(extra->props[i].first, extra->props[i].second);
+    }
+    std::string name = std::string("window.") + type;
+    std::string pj = payload.dump();
+    if (g.appEngine)
+        queueHostEvent(true, 0, name, pj);
+    if (w->view)
+        queueHostEvent(false, w->id, name, pj);
+}
+
 static void queueWindowEvent(AppWindow* w, const char* type)
 {
-    char json[160];
-    _snprintf(json, sizeof(json) - 1, "{\"type\":\"%s\",\"id\":%d}", type, w->id);
-    json[sizeof(json) - 1] = 0;
-    queueAppEvent("__agaveAppOnWindowEvent", json);
+    queueWindowEventData(w, type, NULL);
+}
+
+static void requestCloseWindow(AppWindow* w)
+{
+    if (!w || !w->hwnd)
+        return;
+
+    if (!g.newStyle) {
+        DestroyWindow(w->hwnd);
+        return;
+    }
+    if (w->closingPending)
+        return;
+
+    if (!w->view) {
+        DestroyWindow(w->hwnd);
+        return;
+    }
+
+    w->closingPending = true;
+    w->closeRequestId = g.nextCloseRequestId++;
+    w->closeDeadline = GetTickCount() + 5000;
+
+    apphost::Json payload = apphost::Json::makeObject();
+    payload.set("windowId", apphost::Json::makeNumber(w->id));
+    payload.set("type", apphost::Json::makeString("closing"));
+    payload.set("requestId", apphost::Json::makeNumber(w->closeRequestId));
+    queueHostEvent(false, w->id, "window.closing", payload.dump());
+    appLog("[window] closing request id=%d window=%d", w->closeRequestId, w->id);
 }
 
 /* The webview child covers the entire client area (including the custom
@@ -1576,23 +1665,45 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
         if (!w)
             return 0;
 
-        if (!w->view)
-            return 0;
-
         if (wParam == SIZE_MINIMIZED) {
-            agave_webview_set_visible(w->view, 0);
+            if (!w->minimized) {
+                w->minimized = true;
+                if (g.newStyle)
+                    queueWindowEvent(w, "minimize");
+            }
+            if (w->view)
+                agave_webview_set_visible(w->view, 0);
             return 0;
         }
+
+        if (w->minimized) {
+            w->minimized = false;
+            if (g.newStyle)
+                queueWindowEvent(w, "restore");
+        }
+
+        if (!w->view)
+            return 0;
 
         {
             int width = LOWORD(lParam);
             int height = HIWORD(lParam);
 
             if (width > 0 && height > 0) {
+                int dpi = windowDpi(hwnd);
+                w->width = MulDiv(width, 96, dpi);
+                w->height = MulDiv(height, 96, dpi);
                 agave_webview_set_rect(w->view, 0, 0, width, height);
 
                 if (w->shown)
                     agave_webview_set_visible(w->view, 1);
+
+                if (g.newStyle && w->shown) {
+                    apphost::Json extra = apphost::Json::makeObject();
+                    extra.set("width", apphost::Json::makeNumber(w->width));
+                    extra.set("height", apphost::Json::makeNumber(w->height));
+                    queueWindowEventData(w, "resize", &extra);
+                }
             }
         }
 
@@ -1607,6 +1718,18 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             }
         }
         return 0;
+    }
+
+    case WM_ACTIVATE: {
+        if (w) {
+            bool active = (LOWORD(wParam) != WA_INACTIVE);
+            if (active != w->focused) {
+                w->focused = active;
+                if (g.newStyle)
+                    queueWindowEvent(w, active ? "focus" : "blur");
+            }
+        }
+        break;
     }
 
     case WM_SETFOCUS:
@@ -1643,11 +1766,15 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
     }
 
     case WM_CLOSE:
-        DestroyWindow(hwnd);
+        if (w)
+            requestCloseWindow(w);
+        else
+            DestroyWindow(hwnd);
         return 0;
 
     case WM_DESTROY:
         if (w) {
+            w->closingPending = false;
             if (w->view) {
                 agave_webview_destroy(w->view);
                 w->view = NULL;
@@ -1708,7 +1835,8 @@ static bool buildPreloadBundle(const std::string& appPreloadUtf8, std::string* o
 /* ------------------------------------------------------------------------- */
 
 static std::string makeHostConfigJson(const std::string& realm, int windowId,
-                                      const apphost::CapabilitySet& caps)
+                                      const apphost::CapabilitySet& caps,
+                                      const AppWindow* win = NULL)
 {
     using apphost::Json;
 
@@ -1721,7 +1849,29 @@ static std::string makeHostConfigJson(const std::string& realm, int windowId,
     app.set("name", Json::makeString(g.manifest.name));
     app.set("version", Json::makeString(g.manifest.version));
     app.set("apiVersion", Json::makeNumber(g.manifest.apiVersion));
+    app.set("singleInstance", Json::makeBool(g.manifest.singleInstance));
+    Json args = Json::makeArray();
+    for (size_t i = 0; i < g.launchArgs.size(); ++i)
+        args.push(Json::makeString(g.launchArgs[i]));
+    app.set("args", args);
     cfg.set("app", app);
+    if (win && windowId > 0) {
+        Json w = Json::makeObject();
+        w.set("id", Json::makeNumber(win->id));
+        w.set("title", Json::makeString(win->title));
+        w.set("width", Json::makeNumber(win->width));
+        w.set("height", Json::makeNumber(win->height));
+        Json st = Json::makeObject();
+        st.set("minimized", Json::makeBool(win->minimized));
+        st.set("maximized", Json::makeBool(win->hwnd ? IsZoomed(win->hwnd) != 0
+                                                     : win->lastMaximized != 0));
+        st.set("fullscreen", Json::makeBool(win->fullscreen));
+        st.set("focused", Json::makeBool(win->focused));
+        st.set("visible", Json::makeBool(win->shown));
+        st.set("closed", Json::makeBool(false));
+        w.set("state", st);
+        cfg.set("window", w);
+    }
     cfg.set("capabilities", caps.raw);
     cfg.set("testApi", Json::makeBool(g.hostTestApi));
     return cfg.dump();
@@ -1749,7 +1899,7 @@ static bool injectHostIntoView(AppWindow* w)
     }
 
     std::string source = "globalThis.__agaveHostConfig = " +
-        makeHostConfigJson("view", w->id, caps) + ";\n" + hostJs;
+        makeHostConfigJson("view", w->id, caps, w) + ";\n" + hostJs;
     int rc = agave_webview_set_preload_source(w->view, source.c_str(), 1);
     if (rc != AGW_CMD_OK) {
         appLog("window %d host preload not queued (%d)", w->id, rc);
@@ -1757,6 +1907,148 @@ static bool injectHostIntoView(AppWindow* w)
     }
     appLog("host runtime injected window=%d caps=%s", w->id, capsJson.c_str());
     return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* per-app private paths (M2)                                                */
+/* ------------------------------------------------------------------------- */
+
+static bool ensureDirExists(const std::string& dir)
+{
+    std::wstring wide = utf8ToWide(dir);
+    if (wide.empty())
+        return false;
+    int rc = SHCreateDirectoryExW(NULL, wide.c_str(), NULL);
+    if (rc == ERROR_SUCCESS || rc == ERROR_ALREADY_EXISTS || rc == ERROR_FILE_EXISTS)
+        return true;
+    appLog("cannot create directory %s (err=%d)", dir.c_str(), rc);
+    return false;
+}
+
+static bool prepareAppPaths(std::string* error)
+{
+    if (g.pathsReady)
+        return true;
+
+    std::string base;
+    const char* overrideRoot = getenv("AGAVE_HOST_PATHS_ROOT");
+    if (overrideRoot && overrideRoot[0]) {
+        base = overrideRoot;
+    } else {
+        wchar_t* known = NULL;
+        HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, NULL, &known);
+        if (FAILED(hr) || !known) {
+            if (error)
+                *error = "cannot resolve LocalAppData for host.paths";
+            if (known)
+                CoTaskMemFree(known);
+            return false;
+        }
+        base = joinPath(wideToUtf8(known), "AgaveApps");
+        CoTaskMemFree(known);
+    }
+
+    std::string root = joinPath(base, g.manifest.id);
+    static const char* subdirs[] = { "data", "cache", "logs", "temp", "resources" };
+    for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); ++i) {
+        if (!ensureDirExists(joinPath(root, subdirs[i]))) {
+            if (error)
+                *error = "cannot create host.paths directory: " + joinPath(root, subdirs[i]);
+            return false;
+        }
+    }
+
+    std::string probe = joinPath(root, ".agave_write_probe");
+    HANDLE f = CreateFileW(utf8ToWide(probe).c_str(), GENERIC_WRITE, 0, NULL,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        if (error)
+            *error = "host.paths directory is not writable: " + root;
+        return false;
+    }
+    DWORD written = 0;
+    WriteFile(f, "ok", 2, &written, NULL);
+    CloseHandle(f);
+    DeleteFileW(utf8ToWide(probe).c_str());
+
+    g.pathsRoot = root;
+    g.pathsReady = true;
+    appLog("host.paths root=%s", root.c_str());
+    return true;
+}
+
+static std::string appPathFor(const std::string& name)
+{
+    if (!g.pathsReady || g.pathsRoot.empty())
+        return std::string();
+    return joinPath(g.pathsRoot, name);
+}
+
+static apphost::Json windowStateJson(const AppWindow* w)
+{
+    using apphost::Json;
+    Json st = Json::makeObject();
+    st.set("id", Json::makeNumber(w->id));
+    st.set("title", Json::makeString(w->title));
+    st.set("width", Json::makeNumber(w->width));
+    st.set("height", Json::makeNumber(w->height));
+    st.set("minimized", Json::makeBool(w->minimized));
+    st.set("maximized", Json::makeBool(w->hwnd ? IsZoomed(w->hwnd) != 0
+                                               : w->lastMaximized != 0));
+    st.set("fullscreen", Json::makeBool(w->fullscreen));
+    st.set("focused", Json::makeBool(w->focused));
+    st.set("visible", Json::makeBool(w->shown));
+    st.set("closed", Json::makeBool(w->hwnd == NULL));
+    return st;
+}
+
+static void setWindowFullscreen(AppWindow* w, bool enable)
+{
+    if (!w || !w->hwnd || w->fullscreen == enable)
+        return;
+
+    if (enable) {
+        w->savedStyle = (LONG)GetWindowLongPtrW(w->hwnd, GWL_STYLE);
+        w->savedExStyle = (LONG)GetWindowLongPtrW(w->hwnd, GWL_EXSTYLE);
+        GetWindowRect(w->hwnd, &w->savedRect);
+
+        HMONITOR monitor = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        if (!monitor || !GetMonitorInfoW(monitor, &mi))
+            return;
+
+        LONG newStyle = (w->savedStyle & ~(WS_OVERLAPPEDWINDOW | WS_CAPTION | WS_THICKFRAME |
+                                           WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP;
+        SetWindowLongPtrW(w->hwnd, GWL_STYLE, newStyle);
+        SetWindowPos(w->hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        w->fullscreen = true;
+        queueWindowEvent(w, "enter-fullscreen");
+    } else {
+        SetWindowLongPtrW(w->hwnd, GWL_STYLE, w->savedStyle);
+        SetWindowLongPtrW(w->hwnd, GWL_EXSTYLE, w->savedExStyle);
+        SetWindowPos(w->hwnd, NULL, w->savedRect.left, w->savedRect.top,
+                     w->savedRect.right - w->savedRect.left,
+                     w->savedRect.bottom - w->savedRect.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        w->fullscreen = false;
+        queueWindowEvent(w, "leave-fullscreen");
+    }
+}
+
+static void setWindowTitle(AppWindow* w, const std::string& title)
+{
+    if (!w || !w->hwnd)
+        return;
+    w->title = title;
+    SetWindowTextW(w->hwnd, utf8ToWide(title).c_str());
+    apphost::Json extra = apphost::Json::makeObject();
+    extra.set("title", apphost::Json::makeString(title));
+    queueWindowEventData(w, "title", &extra);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3607,6 +3899,17 @@ static std::string brokerRespErr(int id, const std::string& code,
     return o.dump();
 }
 
+static std::string brokerEventJson(const std::string& name,
+                                   const std::string& payloadJson)
+{
+    std::string env = "{\"kind\":\"event\",\"name\":";
+    env += apphost::jsonQuote(name);
+    env += ",\"payload\":";
+    env += payloadJson.empty() ? "null" : payloadJson;
+    env += "}";
+    return env;
+}
+
 static void deliverHostBroker(bool appRealm, int windowId, const std::string& envelope)
 {
     if (appRealm) {
@@ -3857,6 +4160,125 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
         return;
     }
 
+    if (module == "window") {
+        static const char* methods[] = { "state", "close", "minimize", "maximize", "restore",
+                                         "focus", "setTitle", "setFullscreen" };
+        bool known = false;
+        for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
+            if (method == methods[i]) { known = true; break; }
+        }
+        if (!known) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "service method not available: window." + method);
+            return;
+        }
+
+        AppWindow* target = NULL;
+        const Json* val = NULL;
+        if (src.appRealm) {
+            int wid = 0;
+            if (arg0 && arg0->isNumber())
+                wid = (int)arg0->number;
+            else if (arg0 && arg0->isObject()) {
+                const Json* widv = arg0->find("windowId");
+                if (widv && widv->isNumber())
+                    wid = (int)widv->number;
+            }
+            target = findWindow(wid);
+            val = arg1;
+        } else {
+            target = findWindow(src.windowId);
+            val = arg0;
+        }
+        if (!target || !target->hwnd) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "target window is not available");
+            return;
+        }
+
+        if (method == "state") {
+            respondBrokerOk(src.appRealm, src.windowId, id, windowStateJson(target));
+            return;
+        }
+        if (method == "close") {
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            PostMessageW(target->hwnd, WM_CLOSE, 0, 0);
+            return;
+        }
+        if (method == "minimize") {
+            ShowWindow(target->hwnd, SW_MINIMIZE);
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "maximize") {
+            ShowWindow(target->hwnd, SW_MAXIMIZE);
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "restore") {
+            ShowWindow(target->hwnd, SW_RESTORE);
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "focus") {
+            if (!target->shown)
+                showAppWindow(target, false);
+            SetForegroundWindow(target->hwnd);
+            if (target->view)
+                agave_webview_set_focus(target->view);
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "setTitle") {
+            if (!val || !val->isString()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "window.setTitle expects a string");
+                return;
+            }
+            setWindowTitle(target, val->string);
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "setFullscreen") {
+            if (!val || !val->isBool()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "window.setFullscreen expects a boolean");
+                return;
+            }
+            setWindowFullscreen(target, val->boolean);
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+    }
+
+    if (module == "paths") {
+        static const char* names[] = { "data", "cache", "logs", "temp", "resources" };
+        bool known = false;
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+            if (method == names[i]) { known = true; break; }
+        }
+        if (!known) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "unknown paths method: " + method);
+            return;
+        }
+        if (!g.pathsReady) {
+            std::string perr;
+            if (!prepareAppPaths(&perr)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", perr);
+                return;
+            }
+        }
+        std::string dir = appPathFor(method);
+        if (dir.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "app path is unavailable");
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeString(dir));
+        return;
+    }
+
     if (module == "shell" && method == "openExternal") {
         if (!arg0 || !arg0->isString()) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
@@ -3886,6 +4308,13 @@ static void pumpHostBroker(void)
 {
     using apphost::Json;
 
+    while (!g.pendingHostEvents.empty()) {
+        HostEvent ev = g.pendingHostEvents.front();
+        g.pendingHostEvents.pop_front();
+        std::string env = brokerEventJson(ev.name, ev.payloadJson);
+        deliverHostBroker(ev.appRealm, ev.windowId, env);
+    }
+
     for (int guard = 0; guard < 128 && !g.brokerInbox.empty(); ++guard) {
         BrokerInboxItem src = g.brokerInbox.front();
         g.brokerInbox.pop_front();
@@ -3899,6 +4328,24 @@ static void pumpHostBroker(void)
         }
         const Json* kindv = env.find("kind");
         std::string kind = (kindv && kindv->isString()) ? kindv->string : "";
+        if (kind == "closeResp") {
+            const Json* idv = env.find("id");
+            int id = (idv && idv->isNumber()) ? (int)idv->number : 0;
+            const Json* allowv = env.find("allow");
+            bool allow = allowv && allowv->isBool() && allowv->boolean;
+            AppWindow* w = findWindow(src.windowId);
+            if (w && w->closingPending && w->closeRequestId == id) {
+                w->closingPending = false;
+                if (allow) {
+                    appLog("[window] closing allowed id=%d window=%d", id, w->id);
+                    if (w->hwnd)
+                        DestroyWindow(w->hwnd);
+                } else {
+                    appLog("[window] closing blocked id=%d window=%d", id, w->id);
+                }
+            }
+            continue;
+        }
         if (kind == "cancel") {
             const Json* idv = env.find("id");
             int id = (idv && idv->isNumber()) ? (int)idv->number : 0;
@@ -3937,6 +4384,17 @@ static void pumpHostBroker(void)
             respondBrokerOk(task.appRealm, task.windowId, task.id, result);
         } else {
             ++i;
+        }
+    }
+
+    for (size_t i = 0; i < g.windows.size(); ++i) {
+        AppWindow* w = g.windows[i];
+        if (w && w->closingPending && (LONG)(now - w->closeDeadline) >= 0) {
+            appLog("[window] closing timeout id=%d window=%d; closing anyway",
+                   w->closeRequestId, w->id);
+            w->closingPending = false;
+            if (w->hwnd)
+                DestroyWindow(w->hwnd);
         }
     }
 }
@@ -4286,6 +4744,32 @@ static std::string findDefaultAppDir()
     return std::string();
 }
 
+static void initHostLogFile()
+{
+    if (g.newStyle) {
+        g.logPath = joinPath(appPathFor("logs"), "host.log");
+    } else {
+        wchar_t tempDir[MAX_PATH];
+        DWORD n = GetTempPathW(MAX_PATH, tempDir);
+        if (n > 0 && n < MAX_PATH)
+            g.logPath = wideToUtf8(std::wstring(tempDir, n) + L"agave_app.log");
+        else
+            g.logPath = joinPath(g.exeDir, "agave_app.log");
+    }
+
+    g_logFile = _wfopen(utf8ToWide(g.logPath).c_str(), L"a");
+    if (!g_logFile)
+        g_logFile = fopen(g.logPath.c_str(), "a");
+    if (!g_logFile)
+        OutputDebugStringA("agave_app: log open failed\n");
+
+    if (g_logFile && !g_earlyLogBuffer.empty()) {
+        fputs(g_earlyLogBuffer.c_str(), g_logFile);
+        fflush(g_logFile);
+        g_earlyLogBuffer.clear();
+    }
+}
+
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
 {
     (void)previous;
@@ -4300,36 +4784,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
 
     agbMallocTraceInstall();
 
-    {
-        wchar_t tempDir[MAX_PATH];
-        DWORD n = GetTempPathW(MAX_PATH, tempDir);
-
-        if (n > 0 && n < MAX_PATH) {
-            g.logPath = wideToUtf8(std::wstring(tempDir, n) + L"agave_app.log");
-            g_logFile = fopen(g.logPath.c_str(), "a");
-
-            if (!g_logFile)
-                OutputDebugStringA("agave_app: temp log open failed\n");
-        }
-
-        if (!g_logFile) {
-            g.logPath = joinPath(g.exeDir, "agave_app.log");
-            g_logFile = fopen(g.logPath.c_str(), "a");
-        }
-    }
-
     appLog("=== agave_app start (pid %lu) ===", (unsigned long)GetCurrentProcessId());
     appLog("resourceDir=%s", g.resourceDir.c_str());
-
-    if (!checkRequiredRuntime(g.resourceDir)) {
-        std::string msg = "Missing required app runtime resources in:\n" + g.resourceDir +
-                          "\n\nA complete agave_app distribution needs prelude.js, polyfills.js "
-                          "and app_runtime\\{bootstrap,electron,view_bridge}.js.";
-        appLog("FATAL: %s", msg.c_str());
-        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - missing runtime",
-                    MB_ICONERROR | MB_OK);
-        return 1;
-    }
 
     /* Keep libagave's bootstrap loader pointed at the resolved resource dir
      * (it defaults to the exe directory, which is wrong for the agave\ layout). */
@@ -4352,10 +4808,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
 
     if (argv && argc > 1) {
         for (int i = 1; i < argc; ++i) {
-            if (argv[i][0] == L'-')
+            if (g.appDir.empty() && argv[i][0] != L'-') {
+                g.appDir = resolveFullPath(argv[i]);
                 continue;
-            g.appDir = resolveFullPath(argv[i]);
-            break;
+            }
+            std::string arg = wideToUtf8(argv[i]);
+            if (!arg.empty())
+                g.launchArgs.push_back(arg);
         }
     }
 
@@ -4402,6 +4861,19 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
                    g.manifest.id.c_str(), g.manifest.name.c_str(), g.manifest.version.c_str(),
                    g.manifest.apiVersion, g.mainPath.empty() ? "(none)" : g.mainPath.c_str(),
                    g.manifest.hasWindow ? g.manifest.windowEntry.c_str() : "(none)");
+
+            std::string pathsErr;
+            if (!prepareAppPaths(&pathsErr)) {
+                std::string msg = "Cannot prepare app-private paths in:\n" + g.appDir + "\n\n" + pathsErr;
+                appLog("FATAL paths: %s", msg.c_str());
+                fprintf(stderr, "agave_app: %s\n", msg.c_str());
+                fflush(stderr);
+                if (!getenv("AGAVE_APP_NO_DIALOG"))
+                    MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - paths", MB_ICONERROR | MB_OK);
+                return 1;
+            }
+            initHostLogFile();
+            appLog("=== app host log %s ===", g.logPath.c_str());
         } else {
             if (!readPackageMeta()) {
                 std::string msg = "Cannot read package.json or app.manifest.json in:\n" + g.appDir;
@@ -4410,8 +4882,19 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
                     MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App", MB_ICONERROR | MB_OK);
                 return 1;
             }
+            initHostLogFile();
             appLog("manifest style=legacy main=%s version=%s", g.mainPath.c_str(), g.version.c_str());
         }
+    }
+
+    if (!checkRequiredRuntime(g.resourceDir)) {
+        std::string msg = "Missing required app runtime resources in:\n" + g.resourceDir +
+                          "\n\nA complete agave_app distribution needs prelude.js, polyfills.js "
+                          "and app_runtime\\{bootstrap,electron,view_bridge,host\\host}.js.";
+        appLog("FATAL: %s", msg.c_str());
+        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - missing runtime",
+                    MB_ICONERROR | MB_OK);
+        return 1;
     }
 
     appLog("appDir=%s main=%s version=%s", g.appDir.c_str(), g.mainPath.c_str(), g.version.c_str());

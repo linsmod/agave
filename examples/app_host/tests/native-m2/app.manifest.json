@@ -1,0 +1,16 @@
+{
+  "id": "native-m2",
+  "name": "Native M2",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M2 Main",
+    "size": [640, 420]
+  },
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "paths": true
+  }
+}

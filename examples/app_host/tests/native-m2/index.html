@@ -1,0 +1,189 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Native M2</title></head>
+<body>
+<h1>native-m2</h1>
+<script>
+(function () {
+  var R = {
+    host: (typeof host === 'object' && !!host && host.__agaveHost === true),
+    realm: host.realm,
+    hasCurrent: !!host.window.current,
+    currentId: host.window.current ? host.window.current.id : null,
+    initialTitle: host.window.current ? host.window.current.title : null,
+    hasState: host.window.current ? (typeof host.window.current.state === 'object' && host.window.current.state !== null) : false,
+    args: host.app.args,
+    info: null,
+    state0: null,
+    afterTitle: null,
+    afterMax: null,
+    afterRestoreMax: null,
+    afterMin: null,
+    afterRestoreMin: null,
+    afterFullscreen: null,
+    afterLeaveFullscreen: null,
+    focusedState: null,
+    events: [],
+    paths: null,
+    secretsRaw: null,
+    closeResult: null
+  };
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function waitEvent(name, timeoutMs) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var off = host.window.current.on(name, function () {
+        if (done) return;
+        done = true;
+        try { off(); } catch (e) {}
+        resolve(true);
+      });
+      setTimeout(function () {
+        if (done) return;
+        done = true;
+        try { off(); } catch (e2) {}
+        resolve(false);
+      }, timeoutMs || 1200);
+    });
+  }
+
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+
+  function setupEvents() {
+    var names = ['title', 'maximize', 'unmaximize', 'minimize', 'restore',
+                 'enter-fullscreen', 'leave-fullscreen', 'focus', 'blur', 'resize'];
+    for (var i = 0; i < names.length; ++i) {
+      (function (name) {
+        host.window.current.on(name, function (payload) {
+          R.events.push({ name: name, type: payload && payload.type });
+        });
+      })(names[i]);
+    }
+  }
+
+  function stepInfo() {
+    return host.app.info().then(function (info) { R.info = info; });
+  }
+
+  function stepState0() {
+    return host.window.current.getState().then(function (s) { R.state0 = s; });
+  }
+
+  function stepTitle() {
+    var w = waitEvent('title', 1500);
+    return host.window.current.setTitle('M2 Renamed').then(function () {
+      return w;
+    }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterTitle = { title: s.title, currentTitle: host.window.current.title };
+    });
+  }
+
+  function stepMaximize() {
+    var w = waitEvent('maximize', 1500);
+    return host.window.current.maximize().then(function () { return w; }).then(function () {
+      return sleep(120);
+    }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterMax = { maximized: s.maximized };
+    });
+  }
+
+  function stepRestoreMax() {
+    return host.window.current.restore().then(function () { return sleep(200); }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterRestoreMax = { maximized: s.maximized };
+    });
+  }
+
+  function stepMinimize() {
+    var w = waitEvent('minimize', 1500);
+    return host.window.current.minimize().then(function () { return w; }).then(function () {
+      return sleep(150);
+    }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterMin = { minimized: s.minimized };
+    });
+  }
+
+  function stepRestoreMin() {
+    var w = waitEvent('restore', 1500);
+    return host.window.current.restore().then(function () { return w; }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterRestoreMin = { minimized: s.minimized };
+    });
+  }
+
+  function stepFullscreen() {
+    var enter = waitEvent('enter-fullscreen', 1500);
+    var leave;
+    return host.window.current.setFullscreen(true).then(function () { return enter; }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterFullscreen = { fullscreen: s.fullscreen };
+      leave = waitEvent('leave-fullscreen', 1500);
+      return host.window.current.setFullscreen(false);
+    }).then(function () { return leave; }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.afterLeaveFullscreen = { fullscreen: s.fullscreen };
+    });
+  }
+
+  function stepFocus() {
+    return host.window.current.focus().then(function () { return sleep(150); }).then(function () {
+      return host.window.current.getState();
+    }).then(function (s) {
+      R.focusedState = { focused: s.focused };
+    });
+  }
+
+  function stepPaths() {
+    return Promise.all([
+      host.paths.data(), host.paths.cache(), host.paths.logs(),
+      host.paths.temp(), host.paths.resources()
+    ]).then(function (vals) {
+      R.paths = { data: vals[0], cache: vals[1], logs: vals[2], temp: vals[3], resources: vals[4] };
+    }).then(function () {
+      return host.__test.rawCall('secrets', 'get', ['x']);
+    }).then(function () {
+      R.secretsRaw = 'resolved';
+    }, function (e) {
+      R.secretsRaw = codeOf(e);
+    });
+  }
+
+  function finish() {
+    return host.__test.report('native-m2', R).then(function () {
+      R.closeResult = 'requested';
+      return host.window.current.close();
+    }).then(function () {
+      return sleep(150);
+    });
+  }
+
+  setupEvents();
+  stepInfo()
+    .then(stepState0)
+    .then(stepTitle)
+    .then(stepMaximize)
+    .then(stepRestoreMax)
+    .then(stepMinimize)
+    .then(stepRestoreMin)
+    .then(stepFullscreen)
+    .then(stepFocus)
+    .then(stepPaths)
+    .then(finish, finish);
+})();
+</script>
+</body>
+</html>

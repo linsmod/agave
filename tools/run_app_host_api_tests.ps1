@@ -8,6 +8,9 @@
 # M1: native manifest discovery/validation, no-main window startup, App Realm
 #     global host, broker capability enforcement, window.open/shell allowlist,
 #     cancellation and tick progress, invalid manifest error exit.
+# M2: host.app args, host.window.current state/controls/events/fullscreen,
+#     host.paths per-app dirs, closing interception/async confirmation,
+#     child capability subset.
 #
 # Usage:
 #   pwsh -File tools/run_app_host_api_tests.ps1
@@ -350,6 +353,7 @@ function Invoke-NativeMinTest {
             AGAVE_HOST_TEST_API = '1'
             AGAVE_HOST_TEST_REPORT = $report
             AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = (Join-Path $runDir 'paths')
         } $saved
         $proc = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $appDir) -WorkingDirectory $root `
             -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -406,6 +410,7 @@ function Invoke-NativeMainMinTest {
             AGAVE_HOST_TEST_API = '1'
             AGAVE_HOST_TEST_REPORT = $report
             AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = (Join-Path $runDir 'paths')
         } $saved
         $proc = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $appDir) -WorkingDirectory $root `
             -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -455,7 +460,7 @@ function Invoke-BadManifestTest {
     $saved = @{}
     $proc = $null
     try {
-        Set-TestEnv @{ AGAVE_APP_NO_DIALOG = '1'; AGAVE_HOST_TEST_API = $null; AGAVE_HOST_TEST_REPORT = $null } $saved
+        Set-TestEnv @{ AGAVE_APP_NO_DIALOG = '1'; AGAVE_HOST_TEST_API = $null; AGAVE_HOST_TEST_REPORT = $null; AGAVE_HOST_PATHS_ROOT = $null } $saved
         $proc = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $appDir) -WorkingDirectory $root `
             -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $exited = Wait-ProcessExit $proc 8
@@ -473,7 +478,177 @@ function Invoke-BadManifestTest {
     }
 }
 
-Write-Host "app_host API tests (exe=$exe, M0 legacy baseline + engine gate + M1 native API)"
+# ---------------------------------------------------------------------------
+# M2: host.app args, host.window.current controls/events/fullscreen,
+#     host.paths isolation, closing interception + async delay, child subset
+# ---------------------------------------------------------------------------
+function Test-SamePath([string]$actual, [string]$expected) {
+    if (-not $actual -or -not $expected) { return $false }
+    return ($actual.TrimEnd('\') -ieq $expected.TrimEnd('\'))
+}
+
+function Invoke-NativeM2Test {
+    $appDir = Join-Path $root 'examples\app_host\tests\native-m2'
+    $runDir = New-RunDir 'native-m2'
+    $pathsRoot = Join-Path $runDir 'paths'
+    $report = Join-Path $runDir 'report.jsonl'
+    $stdout = Join-Path $runDir 'out.txt'
+    $stderr = Join-Path $runDir 'err.txt'
+    $saved = @{}
+    $proc = $null
+    try {
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_HOST_TEST_REPORT = $report
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $proc = Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f $appDir), '--m2-echo') `
+            -WorkingDirectory $root -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            if ((Test-Path -LiteralPath $report) -and @(Read-JsonLines $report).Count -gt 0) { Start-Sleep -Milliseconds 300; break }
+            Start-Sleep -Milliseconds 150
+        }
+        $r = @(Read-JsonLines $report) | Where-Object { $_.tag -eq 'native-m2' } | Select-Object -First 1
+        if (-not $r) {
+            Write-Fail 'native-m2 report' "missing report (exited=$($proc.HasExited))"
+            return
+        }
+        $d = $r.data
+        $events = @($d.events | ForEach-Object { $_.name })
+
+        $okIdentity = ($d.host -eq $true) -and ($d.realm -eq 'view') -and
+            ($d.hasCurrent -eq $true) -and ($d.currentId -eq 1) -and
+            ($d.initialTitle -eq 'M2 Main') -and ($d.hasState -eq $true) -and
+            (@($d.args) -contains '--m2-echo') -and
+            ($d.info.id -eq 'native-m2') -and
+            ($d.state0.id -eq 1) -and ($d.state0.closed -eq $false) -and ($d.state0.visible -eq $true)
+        if ($okIdentity) { Write-Pass 'native-m2 window.current identity/state/args' }
+        else { Write-Fail 'native-m2 identity/state/args' ($r | ConvertTo-Json -Depth 6 -Compress) }
+
+        $needEvents = @('title', 'maximize', 'unmaximize', 'minimize', 'restore',
+                        'enter-fullscreen', 'leave-fullscreen')
+        $missingEvents = @($needEvents | Where-Object { $events -notcontains $_ })
+        $okControls = ($d.afterTitle.title -eq 'M2 Renamed') -and
+            ($d.afterTitle.currentTitle -eq 'M2 Renamed') -and
+            ($d.afterMax.maximized -eq $true) -and ($d.afterRestoreMax.maximized -eq $false) -and
+            ($d.afterMin.minimized -eq $true) -and ($d.afterRestoreMin.minimized -eq $false) -and
+            ($d.afterFullscreen.fullscreen -eq $true) -and
+            ($d.afterLeaveFullscreen.fullscreen -eq $false) -and
+            ($d.focusedState.focused -eq $true) -and ($missingEvents.Count -eq 0)
+        if ($okControls) { Write-Pass 'native-m2 title/maximize/minimize/fullscreen/focus + events' }
+        else { Write-Fail 'native-m2 window controls/events' ("missingEvents={0} data={1}" -f ($missingEvents -join ','), ($r | ConvertTo-Json -Depth 6 -Compress)) }
+
+        $expectedApp = Join-Path $pathsRoot 'native-m2'
+        $subNames = @('data', 'cache', 'logs', 'temp', 'resources')
+        $pathsOk = $true
+        $pathDetail = @()
+        foreach ($n in $subNames) {
+            $actual = $d.paths.$n
+            $expected = Join-Path $expectedApp $n
+            if (-not (Test-SamePath $actual $expected) -or -not (Test-Path -LiteralPath $expected -PathType Container)) {
+                $pathsOk = $false; $pathDetail += "$n=$actual"
+            }
+        }
+        $logOk = Test-Path -LiteralPath (Join-Path $expectedApp 'logs\host.log')
+        $distinct = (@($subNames | ForEach-Object { $d.paths.$_ } | Select-Object -Unique).Count -eq 5)
+        if ($pathsOk -and $logOk -and $distinct) { Write-Pass 'native-m2 host.paths isolated per-app dirs + app log' }
+        else { Write-Fail 'native-m2 host.paths' ("detail={0} log={1} distinct={2}" -f ($pathDetail -join ';'), $logOk, $distinct) }
+
+        if ($d.secretsRaw -eq 'E_CAPABILITY') { Write-Pass 'native-m2 undeclared service rejected by host' }
+        else { Write-Fail 'native-m2 undeclared service' "secretsRaw=$($d.secretsRaw)" }
+
+        $exited = Wait-ProcessExit $proc 8
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m2 window.close exits cleanly' }
+        else { Write-Fail 'native-m2 exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+function Invoke-NativeMainM2Test {
+    $appDir = Join-Path $root 'examples\app_host\tests\native-main-m2'
+    $runDir = New-RunDir 'native-main-m2'
+    $pathsRoot = Join-Path $runDir 'paths'
+    $report = Join-Path $runDir 'report.jsonl'
+    $stdout = Join-Path $runDir 'out.txt'
+    $stderr = Join-Path $runDir 'err.txt'
+    $saved = @{}
+    $proc = $null
+    try {
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_HOST_TEST_REPORT = $report
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $proc = Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f $appDir), '--m2-main-arg') `
+            -WorkingDirectory $root -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            $cur = @(Read-JsonLines $report)
+            if (($cur | Where-Object { $_.tag -eq 'native-main-m2' }).Count -gt 0 -and
+                ($cur | Where-Object { $_.tag -eq 'main-child-closed' }).Count -gt 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
+        $lines = @(Read-JsonLines $report)
+        function Pick([string]$tag) { return ($lines | Where-Object { $_.tag -eq $tag } | Select-Object -First 1) }
+        $main = Pick 'native-main-m2'
+        $checks = Pick 'child-checks'
+        $blocked = Pick 'child-blocked'
+        $allow = Pick 'child-allow'
+        $closed = Pick 'main-child-closed'
+        if (-not ($main -and $checks -and $blocked -and $allow -and $closed)) {
+            Write-Fail 'native-main-m2 reports' ("main={0} checks={1} blocked={2} allow={3} closed={4}" -f [bool]$main, [bool]$checks, [bool]$blocked, [bool]$allow, [bool]$closed)
+            return
+        }
+        $expectedData = Join-Path (Join-Path $pathsRoot 'native-main-m2') 'data'
+        $dm = $main.data
+        $okMain = ($dm.host -eq $true) -and ($dm.realm -eq 'app') -and ($dm.currentIsNull -eq $true) -and
+            (@($dm.args) -contains '--m2-main-arg') -and ($dm.info.id -eq 'native-main-m2') -and
+            (Test-SamePath $dm.paths $expectedData) -and ($dm.secretsRaw -eq 'E_CAPABILITY') -and
+            ($dm.opened.windowId -gt 0)
+        if ($okMain) { Write-Pass 'native-main-m2 App Realm args/paths/open child' }
+        else { Write-Fail 'native-main-m2 main report' ($main | ConvertTo-Json -Depth 6 -Compress) }
+
+        $dc = $checks.data
+        $okChild = ($dc.host -eq $true) -and ($dc.realm -eq 'view') -and
+            ($dc.currentId -eq $dm.opened.windowId) -and ($dc.state.id -eq $dc.currentId) -and
+            ($dc.state.title -eq 'Child') -and ($dc.afterTitle.title -eq 'Child Renamed') -and
+            ($dc.afterTitle.currentTitle -eq 'Child Renamed') -and
+            ($dc.openLocal -eq 'E_CAPABILITY') -and ($dc.openRaw -eq 'E_CAPABILITY') -and
+            ($dc.pathsLocal -eq 'E_CAPABILITY') -and ($dc.pathsRaw -eq 'E_CAPABILITY') -and
+            (Test-SamePath $dc.dataPath $expectedData)
+        if ($okChild) { Write-Pass 'native-main-m2 child capability subset enforced (local + host)' }
+        else { Write-Fail 'native-main-m2 child checks' ($checks | ConvertTo-Json -Depth 6 -Compress) }
+
+        $db = $blocked.data
+        $okBlocked = ($db.alive -eq $true) -and ($db.closingCount -eq 1) -and ($db.stateClosed -eq $false)
+        if ($okBlocked) { Write-Pass 'native-main-m2 closing listener blocks close' }
+        else { Write-Fail 'native-main-m2 close block' ($blocked | ConvertTo-Json -Depth 6 -Compress) }
+
+        $da = $allow.data
+        $dx = $closed.data
+        $delta = [double]$dx.at - [double]$da.at
+        $okAsync = ($dx.windowId -eq $dc.currentId) -and ($delta -ge 200)
+        if ($okAsync) { Write-Pass 'native-main-m2 async closing delay honored + closed event' "deltaMs=$([int]$delta)" }
+        else { Write-Fail 'native-main-m2 async closing' ("delta={0} closedWindow={1} childWindow={2}" -f $delta, $dx.windowId, $dc.currentId) }
+
+        $logOk = Test-Path -LiteralPath (Join-Path (Join-Path $pathsRoot 'native-main-m2') 'logs\host.log')
+        if ($logOk) { Write-Pass 'native-main-m2 app-private host log' } else { Write-Fail 'native-main-m2 app-private host log' 'missing logs\host.log' }
+
+        $exited = Wait-ProcessExit $proc 8
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-main-m2 exits cleanly after child closes' }
+        else { Write-Fail 'native-main-m2 exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2 native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
 } else {
@@ -483,6 +658,8 @@ if ($EngineGateOnly) {
         Invoke-NativeMinTest
         Invoke-NativeMainMinTest
         Invoke-BadManifestTest
+        Invoke-NativeM2Test
+        Invoke-NativeMainM2Test
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }

@@ -1,0 +1,12 @@
+{
+  "id": "native-main-m2",
+  "name": "Native Main M2",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "capabilities": {
+    "app": true,
+    "window": true,
+    "paths": true
+  }
+}
