@@ -173,3 +173,58 @@
 - [ ] 根据盘点结果决定第一批需要补充的平台服务（仅真实需要才加）；
 - [ ] 选取一个存量应用完成阶段 2–3 全流程作为第二个完整迁移样板；
 - [ ] 迁移完成后同步更新 `plan-app-host-api.md` 的进展与 `arch-app-host-api.md` 的映射表。
+
+## 8. 阶段 0 首份盘点：Argus
+
+盘点对象（只读源）：
+`H:\迅雷下载\山寨版Argus-win32-x64 (1)\resources\app`（`package.json` + `main.js` + `preload.js` +
+`src/renderer.js` + `native/argus.node`，Argus 0.8.0 Electron 版）。
+
+### 8.1 现有 `host.*` 可覆盖、只需改写调用
+
+| Argus 当前 Electron 用法 | 迁移到新 API |
+|---|---|
+| `app.whenReady` / `BrowserWindow` / `loadFile` / `show` | `app.manifest.json` 的 `window.entry/title/size`，宿主自动创建并加载窗口 |
+| `win.on('maximize'/'unmaximize')` + `win.webContents.send('window:state')` | `host.window.current.on('maximize'/'unmaximize')`，渲染侧直接更新最大化按钮状态 |
+| `win.minimize/maximize/unmaximize/close/isMaximized` | `host.window.current.minimize/maximize/restore/close` + `state.maximized`；点击最大化按钮按当前状态切换 |
+| `ipcMain.on('win:control')` | `host.window.current` 方法 |
+| `ipcRenderer.invoke` 的 `proc:action` / `svc:action` / `startup:action` / `startup:list` / `conn:close` | `main.js` 中 `host.services.provide('argus', { ... })` + View 调用 `host.services.argus.*` |
+| `argus.node` 7 个导出（SADP 无关，进程/服务/启动项/连接） | `host.native.load('native/argus.node')`，manifest `capabilities.native` 白名单声明 |
+| 采样回调线程 `win.webContents.send('hello'/'sample'/'startup')` | `host.services` 声明并推送 `hello/sample/startup` 事件，View 订阅 `host.services.argus.on(...)` |
+| `app.getVersion()` | `host.app.info().version` |
+| `shell.openExternal(url)` | `host.shell.openExternal(url)`（已有） |
+| `app.on('before-quit')` 停采样 | `host.lifecycle.on('before-quit', ...)` 调用 `addon.stop()`；必要时用 `ctx.wait(Promise)` |
+| `preload.js` + `contextBridge.exposeInMainWorld('argus', ...)` | 页面内 `native-bridge.js` 使用全局 `host.services.argus` / `host.window.current`，无 preload |
+| `win.webContents.setWindowOpenHandler(() => deny)` + 越界导航 | 由宿主导航策略默认拦截，无需应用实现 |
+| `app.on('window-all-closed', () => app.quit())` | 宿主默认关闭最后一个窗口即退出流程；确认行为后无需应用显式处理 |
+| `app.whenReady().then(...)` | 宿主按 manifest 启动后自动进入窗口加载 |
+| `path` / `fs`（Node 内建） | App Realm 可直接 `require('node:path'/'node:fs')`；`getFileIcon` 若由宿主提供则 `fs.existsSync` 也可移除 |
+
+### 8.2 需要补的 host 缺口（用真实 Argus 需求驱动）
+
+| 编号 | Electron API / 行为 | Argus 用途 | 建议落点 | 优先级 |
+|---|---|---|---|---|
+| G1 | `clipboard.writeText(text)` | 进程 PID/路径、服务名称、连接地址、诊断信息、QQ/Telegram 链接等复制按钮 | 新增 `host.clipboard`（至少 `writeText`，capability `clipboard`，允许/拒绝测试） | P0 |
+| G2 | `shell.showItemInFolder(filePath)` | 进程右键“打开文件位置”、服务右键“打开文件位置” | 扩展 `host.shell`（如 `showItemInFolder(path)`；仅对已存在路径打开 Explorer 定位，不返回文件内容） | P0 |
+| G3 | `app.getFileIcon(filePath, {size:'normal'})` -> `nativeImage.toDataURL()` | 进程列表图标（按 exe 路径缓存 400 条） | 新增 `host.shell.getFileIcon(path, {size})` 返回 data URL（或同职责平台服务）；capability 与拒绝测试；无图标/路径不存在返回 `null` | P0 |
+| G4 | `BrowserWindow` 选项：`minWidth:1000`、`minHeight:540`、`backgroundColor:'#f3f3f3'`、`icon:assets/icon.png`、`show:false` + `ready-to-show` | 最小窗口尺寸、首帧背景色、窗口/任务栏图标、首屏显示时机 | 扩展 manifest `window`：至少 `minSize:[w,h]`、`backgroundColor`、`icon`；`show:false`/`ready-to-show` 由宿主统一在首帧/加载就绪后显示（避免白屏闪烁）；不增加应用侧 API | P1 |
+| G5 | `app.setAppUserModelId('dev.argus.electron')` | Windows 任务栏分组/通知身份 | 不在应用侧暴露 API：宿主按 manifest `id` 统一设置 AppUserModelId（迁移时移除该调用） | P1（决策项） |
+
+说明：
+
+- G1/G2/G3 是 Argus 真实需要的平台能力缺口，其中 G2/G3 涉及“进程/服务给出的任意 exe/路径”，
+  失败只返回空结果，打开资源管理器或读取图标元数据，不读取文件内容；需在 `arch-app-host-api.md`
+  的 §5 与 Electron 映射表中登记后实现。
+- G4 是窗口外观/约束缺口，不改变业务行为；若 Argus 迁移先跑通可先降级为可接受的默认窗口外观，
+  但最小尺寸与首帧背景色建议在正式切换前补齐。
+- G5 由宿主自动完成，不增加 `host.app` 方法，避免把 Windows 特有 API 带入应用层。
+- Argus 当前 `preload.js` 的 15 个方法全部可映射到现有 `host.services` / `host.window` /
+  `host.shell` / `host.clipboard`（G1 补齐后），不需要 Electron `webContents`/`session`/`menu`/`tray` 等价物。
+
+### 8.3 Argus 迁移顺序建议
+
+1. 先补 G1 `host.clipboard.writeText`（最小、影响多个 UI 操作，且可独立测试）。
+2. 再补 G2/G3 `host.shell.showItemInFolder` / `getFileIcon`（合在一次 shell 平台服务扩展里做能力声明和拒绝测试）。
+3. 补 G4 manifest 窗口选项（最小尺寸/背景/图标/首帧显示）。
+4. 新建 Argus 新 API 入口（`app.manifest.json` + `main.js` 的 `host.services.provide('argus', ...)`
+   + 页面 `host` 桥），保留旧 Electron 入口做回归，直到新入口全部验收通过后再切默认入口。
