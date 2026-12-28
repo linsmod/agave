@@ -1,0 +1,21 @@
+{
+  "id": "native-m7-shell",
+  "name": "Native M7 Shell",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M7 Shell",
+    "size": [300, 200],
+    "minSize": [360, 240],
+    "icon": "icon.png",
+    "backgroundColor": "#f3f3f3"
+  },
+  "capabilities": {
+    "app": true,
+    "paths": ["data"],
+    "window": ["state", "close"],
+    "clipboard": ["writeText"],
+    "shell": ["getFileIcon", "reveal"]
+  }
+}

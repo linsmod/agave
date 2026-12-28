@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -203,6 +204,46 @@ bool validateManifestObject(const Json& root, HostManifest* out, std::string* er
                 return fail(error, "window.size width and height must be >= 100");
             out->width = w;
             out->height = h;
+        }
+        if (const Json* minSize = window->find("minSize")) {
+            if (!minSize->isArray() || minSize->items.size() != 2 ||
+                !minSize->items[0].isNumber() || !minSize->items[1].isNumber())
+                return fail(error, "window.minSize must be [width, height]");
+            int w = (int)minSize->items[0].number;
+            int h = (int)minSize->items[1].number;
+            if (w < 100 || h < 100 || minSize->items[0].number != (double)w ||
+                minSize->items[1].number != (double)h)
+                return fail(error, "window.minSize width and height must be integers >= 100");
+            out->minWidth = w;
+            out->minHeight = h;
+        }
+        if (const Json* icon = window->find("icon")) {
+            if (!icon->isString())
+                return fail(error, "window.icon must be a relative path string");
+            std::string normIcon;
+            std::string iwhy;
+            if (!normalizeRelativeEntry(icon->string, &normIcon, &iwhy))
+                return fail(error, "window.icon: " + iwhy);
+            std::string low = normIcon;
+            for (size_t i = 0; i < low.size(); ++i)
+                low[i] = (char)tolower((unsigned char)low[i]);
+            if (low.size() < 4 ||
+                (low.compare(low.size() - 4, 4, ".png") != 0 &&
+                 low.compare(low.size() - 4, 4, ".ico") != 0))
+                return fail(error, "window.icon must be a .png or .ico file");
+            out->windowIcon = normIcon;
+        }
+        if (const Json* bg = window->find("backgroundColor")) {
+            if (!bg->isString() || bg->string.size() != 7 || bg->string[0] != '#')
+                return fail(error, "window.backgroundColor must be #RRGGBB");
+            for (size_t i = 1; i < bg->string.size(); ++i) {
+                char c = bg->string[i];
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                           (c >= 'A' && c <= 'F');
+                if (!hex)
+                    return fail(error, "window.backgroundColor must be #RRGGBB");
+            }
+            out->windowBackground = bg->string;
         }
     }
 

@@ -1235,9 +1235,37 @@
     };
   }
 
+  host.clipboard = {
+    writeText: function (text, opts) {
+      if (typeof text !== 'string')
+        return Promise.reject(new HostError('E_BAD_ARG',
+          'clipboard.writeText expects a string'));
+      return req('clipboard', 'writeText', [text], opts || {});
+    }
+  };
+
   host.shell = {
     openExternal: function (url, opts) {
       return req('shell', 'openExternal', [String(url)], opts || {});
+    },
+    reveal: function (path, opts) {
+      if (typeof path !== 'string')
+        return Promise.reject(new HostError('E_BAD_ARG',
+          'shell.reveal expects a path string'));
+      return req('shell', 'reveal', [path], opts || {});
+    },
+    getFileIcon: function (path, opts) {
+      if (typeof path !== 'string')
+        return Promise.reject(new HostError('E_BAD_ARG',
+          'shell.getFileIcon expects a path string'));
+      if (opts !== undefined && opts !== null && typeof opts !== 'object')
+        return Promise.reject(new HostError('E_BAD_ARG',
+          'shell.getFileIcon options must be an object'));
+      opts = opts || {};
+      var arg = {};
+      if (opts.size !== undefined)
+        arg.size = opts.size;
+      return req('shell', 'getFileIcon', [path, arg], opts);
     }
   };
 

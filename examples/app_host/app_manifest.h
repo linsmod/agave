@@ -23,8 +23,12 @@ struct HostManifest {
     std::string main;        /* relative path or empty */
     std::string windowEntry; /* relative path */
     std::string windowTitle;
+    std::string windowIcon;  /* relative path, png/ico */
+    std::string windowBackground; /* #RRGGBB */
     int width = 1120;
     int height = 720;
+    int minWidth = 0;
+    int minHeight = 0;
     int apiVersion = 1;
     bool singleInstance = false;
     int quitTimeoutMs = 5000;

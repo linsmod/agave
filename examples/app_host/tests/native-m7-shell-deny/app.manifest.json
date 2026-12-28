@@ -1,0 +1,15 @@
+{
+  "id": "native-m7-shell-deny",
+  "name": "Native M7 Shell Deny",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M7 Shell Deny",
+    "size": [420, 260]
+  },
+  "capabilities": {
+    "app": true,
+    "window": ["close"]
+  }
+}

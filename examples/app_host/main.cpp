@@ -724,10 +724,19 @@ static int getEncoderClsid(const WCHAR* mime, CLSID* clsid)
     return -1;
 }
 
-static std::string getFileIconDataUrl(const std::string& utf8Path)
+static int systemDpi();
+
+static std::string getFileIconDataUrl(const std::string& utf8Path, int logicalSize = 32)
 {
     if (utf8Path.empty())
         return std::string();
+
+    if (logicalSize < 8 || logicalSize > 512)
+        logicalSize = 32;
+
+    int targetPx = MulDiv(logicalSize, systemDpi(), 96);
+    if (targetPx < 8)
+        targetPx = 8;
 
     std::wstring wpath = utf8ToWide(utf8Path);
     std::wstring key;
@@ -735,7 +744,7 @@ static std::string getFileIconDataUrl(const std::string& utf8Path)
     for (size_t i = 0; i < wpath.size(); ++i)
         key.push_back((wchar_t)towlower(wpath[i]));
 
-    std::string keyUtf8 = wideToUtf8(key);
+    std::string keyUtf8 = wideToUtf8(key) + "#" + std::to_string(targetPx);
     std::string cached;
 
     if (g_iconCache.get(keyUtf8, &cached))
@@ -746,9 +755,9 @@ static std::string getFileIconDataUrl(const std::string& utf8Path)
 
     SHFILEINFOW sfi;
     memset(&sfi, 0, sizeof(sfi));
+    DWORD flags = SHGFI_ICON | (targetPx <= 16 ? SHGFI_SMALLICON : SHGFI_LARGEICON);
 
-    if (!SHGetFileInfoW(wpath.c_str(), 0, &sfi, sizeof(sfi),
-                        SHGFI_ICON | SHGFI_LARGEICON) || !sfi.hIcon)
+    if (!SHGetFileInfoW(wpath.c_str(), 0, &sfi, sizeof(sfi), flags) || !sfi.hIcon)
         return std::string();
 
     Bitmap* bmp = Bitmap::FromHICON(sfi.hIcon);
@@ -756,6 +765,18 @@ static std::string getFileIconDataUrl(const std::string& utf8Path)
 
     if (!bmp)
         return std::string();
+
+    if ((int)bmp->GetWidth() != targetPx || (int)bmp->GetHeight() != targetPx) {
+        Bitmap* scaled = new Bitmap(targetPx, targetPx, PixelFormat32bppARGB);
+        if (scaled) {
+            Graphics g(scaled);
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.SetSmoothingMode(SmoothingModeHighQuality);
+            g.DrawImage(bmp, 0, 0, targetPx, targetPx);
+            delete bmp;
+            bmp = scaled;
+        }
+    }
 
     std::string url;
     CLSID pngClsid;
@@ -800,15 +821,23 @@ static std::string getFileIconDataUrl(const std::string& utf8Path)
 static bool clipboardWriteText(const std::string& utf8, HWND owner)
 {
     std::wstring w = utf8ToWide(utf8);
+    bool opened = false;
 
     for (int attempt = 0; attempt < 5; ++attempt) {
-        if (OpenClipboard(owner))
+        if (OpenClipboard(owner)) {
+            opened = true;
             break;
+        }
         Sleep(5);
     }
 
-    if (!EmptyClipboard())
+    if (!opened)
         return false;
+
+    if (!EmptyClipboard()) {
+        CloseClipboard();
+        return false;
+    }
 
     size_t bytes = (w.size() + 1) * sizeof(wchar_t);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -887,6 +916,19 @@ static bool shellOpenExternal(const std::string& url)
     return (INT_PTR)r > 32;
 }
 
+/* Paths accepted by host.shell.reveal / getFileIcon are local drive-absolute
+ * paths (C:\...); URLs, relative paths and UNC shares are rejected. */
+static bool isLocalAbsolutePath(const std::string& path)
+{
+    if (path.size() < 3 || path.find('\0') != std::string::npos)
+        return false;
+    unsigned char c = (unsigned char)path[0];
+    bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    if (!alpha || path[1] != ':')
+        return false;
+    return path[2] == '\\' || path[2] == '/';
+}
+
 /* ------------------------------------------------------------------------- */
 /* host state                                                                */
 /* ------------------------------------------------------------------------- */
@@ -907,8 +949,12 @@ struct AppWindow {
     int minWidth = 0;
     int minHeight = 0;
     bool shown = false;
+    bool showPending = false;
+    DWORD showDeadline = 0;
+    DWORD lastFrameRequestTick = 0;
     bool readySent = false;
     bool hostReady = false;
+    bool loadFinished = false;
     int lastMaximized = 0;
     bool minimized = false;
     bool fullscreen = false;
@@ -922,6 +968,9 @@ struct AppWindow {
     std::string title;
     std::string iconPath;
     HICON hIcon = NULL;
+    bool hasBackgroundColor = false;
+    COLORREF backgroundColor = 0;
+    HBRUSH backgroundBrush = NULL;
     std::string preloadBundle;
     /* New-style app windows: capability set projected to this window (JSON
      * object with the same shape as manifest.capabilities). The host checks
@@ -1261,6 +1310,10 @@ static void onViewProgress(AgaveWebView* view, int percent, int finished, void* 
 
     if (finished) {
         appLog("[view] load finished (%d%%)", percent);
+        w->loadFinished = true;
+
+        if (w->showPending && w->view)
+            agave_webview_request_frame(w->view);
 
         if (!w->readySent) {
             w->readySent = true;
@@ -2174,13 +2227,21 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
         return 0;
     }
 
-    case WM_ERASEBKGND:
+    case WM_ERASEBKGND: {
+        if (w && w->backgroundBrush) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FillRect((HDC)wParam, &rc, w->backgroundBrush);
+        }
         return 1;
+    }
 
     case WM_PAINT: {
         PAINTSTRUCT ps;
 
-        BeginPaint(hwnd, &ps);
+        HDC dc = BeginPaint(hwnd, &ps);
+        if (w && w->backgroundBrush && dc)
+            FillRect(dc, &ps.rcPaint, w->backgroundBrush);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -2220,6 +2281,10 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             if (w->hIcon) {
                 DestroyIcon(w->hIcon);
                 w->hIcon = NULL;
+            }
+            if (w->backgroundBrush) {
+                DeleteObject(w->backgroundBrush);
+                w->backgroundBrush = NULL;
             }
             invalidateWindowFsResources(w->id);
             invalidateWindowServiceResources(w->id);
@@ -3572,19 +3637,34 @@ static bool createAppWindow(AppWindow* w)
      * taskbar and Alt-Tab show the app icon instead of agave_app.exe's. */
     if (!w->iconPath.empty()) {
         std::wstring iconFile = utf8ToWide(w->iconPath);
-        Bitmap iconBitmap(iconFile.c_str());
+        std::string low = w->iconPath;
+        for (size_t i = 0; i < low.size(); ++i)
+            low[i] = (char)tolower((unsigned char)low[i]);
+        HICON icon = NULL;
 
-        if (iconBitmap.GetLastStatus() == Ok) {
-            HICON icon = NULL;
-            if (iconBitmap.GetHICON(&icon) == Ok && icon) {
-                SendMessageW(w->hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
-                SendMessageW(w->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
-                w->hIcon = icon;
-            }
+        if (low.size() >= 4 && low.compare(low.size() - 4, 4, ".ico") == 0) {
+            icon = (HICON)LoadImageW(NULL, iconFile.c_str(), IMAGE_ICON, 0, 0,
+                                     LR_LOADFROMFILE | LR_DEFAULTSIZE);
+            if (!icon)
+                appLog("window icon load failed: %s", w->iconPath.c_str());
         } else {
-            appLog("window icon decode failed: %s", w->iconPath.c_str());
+            Bitmap iconBitmap(iconFile.c_str());
+
+            if (iconBitmap.GetLastStatus() == Ok)
+                iconBitmap.GetHICON(&icon);
+            if (!icon)
+                appLog("window icon decode failed: %s", w->iconPath.c_str());
+        }
+
+        if (icon) {
+            SendMessageW(w->hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+            SendMessageW(w->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+            w->hIcon = icon;
         }
     }
+
+    if (w->hasBackgroundColor && !w->backgroundBrush)
+        w->backgroundBrush = CreateSolidBrush(w->backgroundColor);
 
     if (!g.newStyle && !w->preloadBundle.empty())
         macross_set_preload_script_source(w->preloadBundle.c_str());
@@ -3643,6 +3723,7 @@ static void showAppWindow(AppWindow* w, bool focusOnly)
 
     if (!w->shown) {
         w->shown = true;
+        w->showPending = false;
         w->lastMaximized = IsZoomed(w->hwnd) ? 1 : 0;
         ShowWindow(w->hwnd, SW_SHOW);
         UpdateWindow(w->hwnd);
@@ -3667,13 +3748,71 @@ static void showAppWindow(AppWindow* w, bool focusOnly)
     }
 }
 
-/* Creates a native-API window with its capability set, shows it and navigates
- * to an entry relative to the app resource root. UI thread only. */
+static const DWORD kShowFrameTimeoutMs = 1500;
+
+static void finishPendingShow(AppWindow* w, const char* source)
+{
+    if (!w)
+        return;
+    if (w->shown) {
+        w->showPending = false;
+        return;
+    }
+    w->showPending = false;
+    appLog("[window] show id=%d source=%s", w->id, source ? source : "explicit");
+    if (w->hwnd)
+        showAppWindow(w, false);
+}
+
+/* New-style windows are created hidden and revealed only when the first frame
+ * exists (or after the timeout), so the first visible paint is not blank. */
+static void scheduleWindowShow(AppWindow* w)
+{
+    if (!w || !w->hwnd)
+        return;
+    w->showPending = true;
+    w->showDeadline = GetTickCount() + kShowFrameTimeoutMs;
+    w->lastFrameRequestTick = 0;
+    if (w->view)
+        agave_webview_request_frame(w->view);
+}
+
+static void pumpWindowShows(void)
+{
+    if (!g.newStyle)
+        return;
+    DWORD now = GetTickCount();
+    for (size_t i = 0; i < g.windows.size(); ++i) {
+        AppWindow* w = g.windows[i];
+        if (!w || !w->hwnd || !w->showPending)
+            continue;
+        if (w->loadFinished && w->view && agave_webview_has_frame(w->view)) {
+            finishPendingShow(w, "frame");
+            continue;
+        }
+        if ((LONG)(now - w->showDeadline) >= 0) {
+            appLog("[window] warn first frame timeout id=%d after %lums",
+                   w->id, (unsigned long)kShowFrameTimeoutMs);
+            finishPendingShow(w, "timeout");
+            continue;
+        }
+        if (w->view && (w->lastFrameRequestTick == 0 ||
+                        (now - w->lastFrameRequestTick) >= 100)) {
+            w->lastFrameRequestTick = now;
+            agave_webview_request_frame(w->view);
+        }
+    }
+}
+
+/* Creates a native-API window with its capability set, queues its first show
+ * (after the first frame or timeout) and navigates to an entry relative to the
+ * app resource root. UI thread only. */
 static AppWindow* createHostWindow(const std::string& entryRel,
                                    const std::string& title,
                                    int width, int height,
                                    const std::string& capsJson,
-                                   bool show)
+                                   bool show,
+                                   const apphost::HostManifest* defaults = NULL)
 {
     AppWindow* w = new AppWindow();
 
@@ -3681,6 +3820,23 @@ static AppWindow* createHostWindow(const std::string& entryRel,
     w->title = title.empty() ? g.manifest.name : title;
     w->width = width >= 100 ? width : 800;
     w->height = height >= 100 ? height : 600;
+    if (defaults) {
+        if (defaults->minWidth > 0)
+            w->minWidth = defaults->minWidth;
+        if (defaults->minHeight > 0)
+            w->minHeight = defaults->minHeight;
+        if (w->minWidth > 0 && w->width < w->minWidth)
+            w->width = w->minWidth;
+        if (w->minHeight > 0 && w->height < w->minHeight)
+            w->height = w->minHeight;
+        if (!defaults->windowIcon.empty())
+            w->iconPath = joinPath(g.appDir, defaults->windowIcon);
+        if (!defaults->windowBackground.empty()) {
+            unsigned long rgb = strtoul(defaults->windowBackground.c_str() + 1, NULL, 16);
+            w->hasBackgroundColor = true;
+            w->backgroundColor = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        }
+    }
     w->capabilitiesJson = capsJson.empty() ? g.manifest.capabilities.raw.dump() : capsJson;
 
     if (!createAppWindow(w)) {
@@ -3693,7 +3849,7 @@ static AppWindow* createHostWindow(const std::string& entryRel,
            entryRel.c_str());
 
     if (show)
-        showAppWindow(w, false);
+        scheduleWindowShow(w);
 
     if (!entryRel.empty()) {
         std::string entryPath = joinPath(g.appDir, entryRel);
@@ -3706,6 +3862,8 @@ static AppWindow* createHostWindow(const std::string& entryRel,
         std::string url = fileUrlFromPath(entryPath);
         appLog("window %d loadFile -> %s", w->id, url.c_str());
         agave_webview_navigate(w->view, url.c_str());
+        if (w->view)
+            agave_webview_request_frame(w->view);
     }
 
     return w;
@@ -7224,23 +7382,33 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
             return;
         }
         if (method == "minimize") {
+            if (target->showPending)
+                finishPendingShow(target, "explicit");
             ShowWindow(target->hwnd, SW_MINIMIZE);
             respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
             return;
         }
         if (method == "maximize") {
+            if (target->showPending)
+                finishPendingShow(target, "explicit");
             ShowWindow(target->hwnd, SW_MAXIMIZE);
             respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
             return;
         }
         if (method == "restore") {
+            if (target->showPending)
+                finishPendingShow(target, "explicit");
             ShowWindow(target->hwnd, SW_RESTORE);
             respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
             return;
         }
         if (method == "focus") {
-            if (!target->shown)
-                showAppWindow(target, false);
+            if (!target->shown) {
+                if (target->showPending)
+                    finishPendingShow(target, "explicit");
+                else
+                    showAppWindow(target, false);
+            }
             SetForegroundWindow(target->hwnd);
             if (target->view)
                 agave_webview_set_focus(target->view);
@@ -7317,25 +7485,105 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
         return;
     }
 
-    if (module == "shell" && method == "openExternal") {
+    if (module == "clipboard" && method == "writeText") {
         if (!arg0 || !arg0->isString()) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
-                             "shell.openExternal expects a URL string");
+                             "clipboard.writeText expects a string");
             return;
         }
-        std::string url = arg0->string;
-        if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
-                             "shell.openExternal scheme is not allowed");
-            return;
+        HWND owner = NULL;
+        if (!src.appRealm) {
+            AppWindow* ow = findWindow(src.windowId);
+            if (ow)
+                owner = ow->hwnd;
         }
-        if (!shellOpenExternal(url)) {
+        if (!clipboardWriteText(arg0->string, owner)) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
-                             "shell.openExternal failed");
+                             "clipboard.writeText failed");
             return;
         }
         respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
         return;
+    }
+
+    if (module == "shell") {
+        if (method == "openExternal") {
+            if (!arg0 || !arg0->isString()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "shell.openExternal expects a URL string");
+                return;
+            }
+            std::string url = arg0->string;
+            if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                 "shell.openExternal scheme is not allowed");
+                return;
+            }
+            if (!shellOpenExternal(url)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 "shell.openExternal failed");
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "reveal") {
+            if (!arg0 || !arg0->isString() || !isLocalAbsolutePath(arg0->string)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "shell.reveal expects a local absolute path");
+                return;
+            }
+            std::string path = arg0->string;
+            std::wstring wpath = utf8ToWide(path);
+            if (GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(false));
+                return;
+            }
+            if (!shellRevealPath(path)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 "shell.reveal failed");
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "getFileIcon") {
+            if (!arg0 || !arg0->isString() || !isLocalAbsolutePath(arg0->string)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "shell.getFileIcon expects a local absolute path");
+                return;
+            }
+            int size = 32;
+            if (arg1 && !arg1->isNull()) {
+                if (!arg1->isObject()) {
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                     "shell.getFileIcon options must be an object");
+                    return;
+                }
+                const Json* sv = arg1->find("size");
+                if (sv) {
+                    if (!sv->isNumber() || sv->number != (double)(int)sv->number ||
+                        sv->number < 8 || sv->number > 512) {
+                        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                         "shell.getFileIcon size must be an integer in 8..512");
+                        return;
+                    }
+                    size = (int)sv->number;
+                }
+            }
+            std::string path = arg0->string;
+            std::wstring wpath = utf8ToWide(path);
+            if (GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                respondBrokerOk(src.appRealm, src.windowId, id, Json::makeNull());
+                return;
+            }
+            std::string url = getFileIconDataUrl(path, size);
+            if (url.empty())
+                respondBrokerOk(src.appRealm, src.windowId, id, Json::makeNull());
+            else
+                respondBrokerOk(src.appRealm, src.windowId, id, Json::makeString(url));
+            return;
+        }
     }
 
     respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
@@ -7685,6 +7933,7 @@ static void pumpHostBroker(void)
 static void pumpApp(void)
 {
     pumpSecondInstance();
+    pumpWindowShows();
     pumpHostBroker();
     agbMemMapProbe();
     agbMemHeapProbe();
@@ -8144,6 +8393,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
                 CoUninitialize();
                 return 0;
             }
+            {
+                std::wstring appId = utf8ToWide(g.manifest.id);
+                HRESULT hr = SetCurrentProcessExplicitAppUserModelID(appId.c_str());
+                appLog("AppUserModelId=%s hr=0x%08lx", g.manifest.id.c_str(),
+                       (unsigned long)hr);
+            }
         } else {
             if (!readPackageMeta()) {
                 std::string msg = "Cannot read package.json or app.manifest.json in:\n" + g.appDir;
@@ -8211,7 +8466,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
         if (g.manifest.hasWindow) {
             AppWindow* w = createHostWindow(g.manifest.windowEntry, g.manifest.windowTitle,
                                             g.manifest.width, g.manifest.height,
-                                            g.manifest.capabilities.raw.dump(), true);
+                                            g.manifest.capabilities.raw.dump(), true,
+                                            &g.manifest);
             if (!w) {
                 appLog("initial native window creation failed");
                 if (g.appEngine) {

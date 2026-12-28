@@ -169,10 +169,10 @@
 
 ## 7. 待推进事项
 
-- [ ] 对下一批存量 Electron 应用（优先 Argus）执行阶段 0 盘点并填入缺口表；
-- [ ] 根据盘点结果决定第一批需要补充的平台服务（仅真实需要才加）；
-- [ ] 选取一个存量应用完成阶段 2–3 全流程作为第二个完整迁移样板；
-- [ ] 迁移完成后同步更新 `plan-app-host-api.md` 的进展与 `arch-app-host-api.md` 的映射表。
+- [x] 对下一批存量 Electron 应用（优先 Argus）执行阶段 0 盘点并填入缺口表（见 §8）；
+- [x] 根据盘点结果补齐第一批真实需要的平台服务（G1–G5：clipboard/shell 文件定位与图标、窗口 manifest 选项/首帧显示、AppUserModelId）；
+- [ ] 选取一个存量应用（Argus 下一个）完成阶段 2–3 全流程作为第二个完整迁移样板；
+- [x] 迁移完成后同步更新 `plan-app-host-api.md` 的进展与 `arch-app-host-api.md` 的映射表（Argus 新入口迁移完成后再次同步）。
 
 ## 8. 阶段 0 首份盘点：Argus
 
@@ -204,27 +204,28 @@
 
 | 编号 | Electron API / 行为 | Argus 用途 | 建议落点 | 优先级 |
 |---|---|---|---|---|
-| G1 | `clipboard.writeText(text)` | 进程 PID/路径、服务名称、连接地址、诊断信息、QQ/Telegram 链接等复制按钮 | 新增 `host.clipboard`（至少 `writeText`，capability `clipboard`，允许/拒绝测试） | P0 |
-| G2 | `shell.showItemInFolder(filePath)` | 进程右键“打开文件位置”、服务右键“打开文件位置” | 扩展 `host.shell`（如 `showItemInFolder(path)`；仅对已存在路径打开 Explorer 定位，不返回文件内容） | P0 |
-| G3 | `app.getFileIcon(filePath, {size:'normal'})` -> `nativeImage.toDataURL()` | 进程列表图标（按 exe 路径缓存 400 条） | 新增 `host.shell.getFileIcon(path, {size})` 返回 data URL（或同职责平台服务）；capability 与拒绝测试；无图标/路径不存在返回 `null` | P0 |
-| G4 | `BrowserWindow` 选项：`minWidth:1000`、`minHeight:540`、`backgroundColor:'#f3f3f3'`、`icon:assets/icon.png`、`show:false` + `ready-to-show` | 最小窗口尺寸、首帧背景色、窗口/任务栏图标、首屏显示时机 | 扩展 manifest `window`：至少 `minSize:[w,h]`、`backgroundColor`、`icon`；`show:false`/`ready-to-show` 由宿主统一在首帧/加载就绪后显示（避免白屏闪烁）；不增加应用侧 API | P1 |
-| G5 | `app.setAppUserModelId('dev.argus.electron')` | Windows 任务栏分组/通知身份 | 不在应用侧暴露 API：宿主按 manifest `id` 统一设置 AppUserModelId（迁移时移除该调用） | P1（决策项） |
+| G1 | `clipboard.writeText(text)` | 进程 PID/路径、服务名称、连接地址、诊断信息、QQ/Telegram 链接等复制按钮 | `host.clipboard.writeText(text) -> Promise<true>`；capability `"clipboard": ["writeText"]`；非字符串 `E_BAD_ARG`，写失败 `E_IO`；**已实现** | P0 |
+| G2 | `shell.showItemInFolder(filePath)` | 进程右键“打开文件位置”、服务右键“打开文件位置” | `host.shell.reveal(path) -> Promise<boolean>`：只接受本机盘符绝对路径（拒绝相对路径/URL/UNC），仅文件不存在返回 `false`，定位失败 `E_IO`；不读取文件内容；**已实现** | P0 |
+| G3 | `app.getFileIcon(filePath, {size:'normal'})` -> `nativeImage.toDataURL()` | 进程列表图标（按 exe 路径缓存 400 条） | `host.shell.getFileIcon(path, {size}) -> Promise<string|null>`：`size` 为整数逻辑像素 8..512（默认 32，不接受 Electron 枚举），返回 PNG data URL；路径不存在或无图标返回 `null`；非法参数 `E_BAD_ARG`；**已实现** | P0 |
+| G4 | `BrowserWindow` 选项：`minWidth:1000`、`minHeight:540`、`backgroundColor:'#f3f3f3'`、`icon:assets/icon.png`、`show:false` + `ready-to-show` | 最小窗口尺寸、首帧背景色、窗口/任务栏图标、首屏显示时机 | manifest `window` 增加 `minSize:[w,h]`（整数 >=100，初始尺寸不足时抬到最小值）、`icon`（资源根内相对路径，PNG/ICO）、`backgroundColor`（`#RRGGBB`）；`show:false`/`ready-to-show` 不暴露，宿主统一隐藏创建并在导航完成且首帧就绪后显示，1.5s 超时兜底；**已实现** | P1 |
+| G5 | `app.setAppUserModelId('dev.argus.electron')` | Windows 任务栏分组/通知身份 | 不在应用侧暴露 API：宿主按 manifest `id` 调用 `SetCurrentProcessExplicitAppUserModelID` 并记录日志；**已实现** | P1（决策项） |
 
 说明：
 
-- G1/G2/G3 是 Argus 真实需要的平台能力缺口，其中 G2/G3 涉及“进程/服务给出的任意 exe/路径”，
-  失败只返回空结果，打开资源管理器或读取图标元数据，不读取文件内容；需在 `arch-app-host-api.md`
-  的 §5 与 Electron 映射表中登记后实现。
-- G4 是窗口外观/约束缺口，不改变业务行为；若 Argus 迁移先跑通可先降级为可接受的默认窗口外观，
-  但最小尺寸与首帧背景色建议在正式切换前补齐。
-- G5 由宿主自动完成，不增加 `host.app` 方法，避免把 Windows 特有 API 带入应用层。
+- G1/G2/G3 已作为 `host.clipboard.writeText` 与 `host.shell.reveal/getFileIcon` 落地的平台服务，
+  均在本地投影与 raw broker 两侧按 capability 校验，并有允许/拒绝测试；G2/G3 对进程/服务给出的
+  任意 exe/路径只读取存在性与图标元数据或打开资源管理器定位，不读取文件内容；需在
+  `arch-app-host-api.md` 的 §5 与 Electron 映射表中登记。
+- G4 已落地 manifest 窗口选项与隐藏创建/首帧显示/超时兜底；`icon` 为 `.png`/`.ico`，
+  相对资源根解析；应用不再控制初始显示时机。
+- G5 已由宿主自动完成，不增加 `host.app` 方法，避免把 Windows 特有 API 带入应用层。
 - Argus 当前 `preload.js` 的 15 个方法全部可映射到现有 `host.services` / `host.window` /
-  `host.shell` / `host.clipboard`（G1 补齐后），不需要 Electron `webContents`/`session`/`menu`/`tray` 等价物。
+  `host.shell` / `host.clipboard`，不需要 Electron `webContents`/`session`/`menu`/`tray` 等价物。
 
 ### 8.3 Argus 迁移顺序建议
 
-1. 先补 G1 `host.clipboard.writeText`（最小、影响多个 UI 操作，且可独立测试）。
-2. 再补 G2/G3 `host.shell.showItemInFolder` / `getFileIcon`（合在一次 shell 平台服务扩展里做能力声明和拒绝测试）。
-3. 补 G4 manifest 窗口选项（最小尺寸/背景/图标/首帧显示）。
+1. ~~补 G1 `host.clipboard.writeText`~~（已完成）。
+2. ~~补 G2/G3 `host.shell.reveal` / `host.shell.getFileIcon`~~（已完成，含能力声明与拒绝测试）。
+3. ~~补 G4 manifest 窗口选项 + 隐藏创建/首帧显示/超时兜底 + G5 宿主设置 AppUserModelId~~（已完成）。
 4. 新建 Argus 新 API 入口（`app.manifest.json` + `main.js` 的 `host.services.provide('argus', ...)`
    + 页面 `host` 桥），保留旧 Electron 入口做回归，直到新入口全部验收通过后再切默认入口。

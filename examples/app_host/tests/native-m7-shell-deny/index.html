@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M7 Shell Deny</title></head>
+<body>
+<h1>native-m7-shell-deny</h1>
+<script>
+(async function () {
+  var R = {};
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function codeResult(p) {
+    return Promise.resolve(p).then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  R.clipLocal = await codeResult(host.clipboard.writeText('deny'));
+  R.clipRaw = await codeResult(host.__test.rawCall('clipboard', 'writeText', ['deny']));
+  R.revealLocal = await codeResult(host.shell.reveal('C:\\Windows\\win.ini'));
+  R.revealRaw = await codeResult(host.__test.rawCall('shell', 'reveal', ['C:\\Windows\\win.ini']));
+  R.iconLocal = await codeResult(host.shell.getFileIcon('C:\\Windows\\win.ini'));
+  R.iconRaw = await codeResult(host.__test.rawCall('shell', 'getFileIcon', ['C:\\Windows\\win.ini', { size: 32 }]));
+  try { await host.__test.report('m7-shell-deny', R); } catch (e) {}
+  try { await host.window.current.close(); } catch (e2) {}
+})();
+</script>
+</body>
+</html>

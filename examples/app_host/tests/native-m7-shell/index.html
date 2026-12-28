@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M7 Shell</title></head>
+<body>
+<h1>native-m7-shell</h1>
+<script>
+(async function () {
+  var R = { errors: [] };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function codeResult(p) {
+    return Promise.resolve(p).then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function waitVisible() {
+    var st = null;
+    for (var i = 0; i < 80; ++i) {
+      st = await host.window.current.getState();
+      if (st.visible) return st;
+      await sleep(50);
+    }
+    return st;
+  }
+
+  try {
+    R.clipOk = await host.clipboard.writeText('agave-clipboard-m7-probe');
+    R.clipBad = await codeResult(host.clipboard.writeText(123));
+
+    var dataDir = await host.paths.data();
+    var target = dataDir + '\\icon-target.png';
+    var icon = await host.shell.getFileIcon(target, { size: 32 });
+    R.iconPrefix = (typeof icon === 'string') ? icon.slice(0, 22) : String(icon);
+    R.iconLen = (typeof icon === 'string') ? icon.length : 0;
+    var iconDefault = await host.shell.getFileIcon(target);
+    R.iconDefaultPrefix = (typeof iconDefault === 'string') ? iconDefault.slice(0, 22) : String(iconDefault);
+    var iconSmall = await host.shell.getFileIcon(target, { size: 16 });
+    R.iconSmallPrefix = (typeof iconSmall === 'string') ? iconSmall.slice(0, 22) : String(iconSmall);
+    R.iconMissing = await host.shell.getFileIcon(target + '.missing', { size: 32 });
+    R.iconRelative = await codeResult(host.shell.getFileIcon('relative.png', { size: 32 }));
+    R.iconBadSize = await codeResult(host.shell.getFileIcon(target, { size: 'normal' }));
+    R.iconTooBig = await codeResult(host.shell.getFileIcon(target, { size: 999 }));
+    R.iconBadOptions = await codeResult(host.shell.getFileIcon(target, 32));
+
+    R.revealMissing = await host.shell.reveal(dataDir + '\\does-not-exist.txt');
+    R.revealRelative = await codeResult(host.shell.reveal('relative.txt'));
+    R.revealUnc = await codeResult(host.shell.reveal('\\\\server\\share\\x'));
+    R.revealUrl = await codeResult(host.shell.reveal('https://example.com/x'));
+    R.revealBadType = await codeResult(host.shell.reveal(123));
+
+    var st = await waitVisible();
+    R.state = { width: st.width, height: st.height, visible: st.visible };
+  } catch (e) {
+    R.fatal = codeOf(e);
+  }
+
+  try { await host.__test.report('m7-shell', R); } catch (e2) {}
+  try { await host.window.current.close(); } catch (e3) {}
+})();
+</script>
+</body>
+</html>

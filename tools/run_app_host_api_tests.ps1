@@ -1739,6 +1739,178 @@ function Invoke-NativeM7Test {
     }
 }
 
+function Invoke-NativeM7ShellTest {
+    $saved = @{}
+    $proc = $null
+    $savedClipboard = $null
+    $clipboardSaved = $false
+    try {
+        # 1) clipboard + shell APIs + manifest window appearance options
+        $dir = Join-Path $root 'examples\app_host\tests\native-m7-shell'
+        $runDir = New-RunDir 'native-m7-shell'
+        $pathsRoot = Join-Path $runDir 'paths'
+        $dataDir = Join-Path $pathsRoot 'native-m7-shell\data'
+        New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+        Copy-Item -LiteralPath (Join-Path $dir 'icon.png') -Destination (Join-Path $dataDir 'icon-target.png') -Force
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        try { $savedClipboard = Get-Clipboard -Raw -ErrorAction Stop; $clipboardSaved = $true } catch { $clipboardSaved = $false }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 8
+        $lines = @(Read-JsonLines $report)
+        $res = $lines | Where-Object { $_.tag -eq 'm7-shell' } | Select-Object -First 1
+        if (-not $res) {
+            Write-Fail 'native-m7-shell report' "missing report (exited=$($proc.HasExited) code=$($proc.ExitCode))"
+        } else {
+            $d = $res.data
+            $clipNow = ''
+            try { $clipNow = (Get-Clipboard -Raw -ErrorAction Stop) } catch {}
+            $iconPrefix = 'data:image/png;base64,'
+            $iconOk = ($d.iconPrefix -eq $iconPrefix) -and ($d.iconLen -gt 100) -and
+                ($d.iconDefaultPrefix -eq $iconPrefix) -and ($d.iconSmallPrefix -eq $iconPrefix)
+            $iconErrorsOk = ($null -eq $d.iconMissing) -and
+                ($d.iconRelative -eq 'E_BAD_ARG') -and ($d.iconBadSize -eq 'E_BAD_ARG') -and
+                ($d.iconTooBig -eq 'E_BAD_ARG') -and ($d.iconBadOptions -eq 'E_BAD_ARG')
+            $revealOk = ($d.revealMissing -eq $false) -and
+                ($d.revealRelative -eq 'E_BAD_ARG') -and ($d.revealUnc -eq 'E_BAD_ARG') -and
+                ($d.revealUrl -eq 'E_BAD_ARG') -and ($d.revealBadType -eq 'E_BAD_ARG')
+            $clipOk = ($d.clipOk -eq $true) -and ($d.clipBad -eq 'E_BAD_ARG') -and
+                (($clipNow -eq 'agave-clipboard-m7-probe') -or ($clipNow.Trim() -eq 'agave-clipboard-m7-probe'))
+            $stateOk = ($d.state.visible -eq $true) -and ($d.state.width -eq 360) -and ($d.state.height -eq 240)
+            if ($clipOk) { Write-Pass 'native-m7 host.clipboard.writeText writes text and rejects non-string' }
+            else { Write-Fail 'native-m7 clipboard' ("clipOk={0} clipBad={1} clip={2}" -f $d.clipOk, $d.clipBad, $clipNow) }
+            if ($iconOk) { Write-Pass 'native-m7 host.shell.getFileIcon returns PNG data URL for default/32/16 sizes' }
+            else { Write-Fail 'native-m7 getFileIcon ok' (($d | Select-Object iconPrefix,iconLen,iconDefaultPrefix,iconSmallPrefix | ConvertTo-Json -Compress)) }
+            if ($iconErrorsOk) { Write-Pass 'native-m7 getFileIcon returns null for missing and E_BAD_ARG for bad path/size/options' }
+            else { Write-Fail 'native-m7 getFileIcon errors' (($d | Select-Object iconMissing,iconRelative,iconBadSize,iconTooBig,iconBadOptions | ConvertTo-Json -Compress)) }
+            if ($revealOk) { Write-Pass 'native-m7 host.shell.reveal returns false for missing and rejects bad paths/types' }
+            else { Write-Fail 'native-m7 reveal' (($d | Select-Object revealMissing,revealRelative,revealUnc,revealUrl,revealBadType | ConvertTo-Json -Compress)) }
+            if ($stateOk) { Write-Pass 'native-m7 manifest minSize/icon/backgroundColor accepted; initial size clamped to minSize; window shown after first frame' }
+            else { Write-Fail 'native-m7 window state' (($d | Select-Object state,fatal | ConvertTo-Json -Compress)) }
+            $hostLog = Join-Path (Join-Path $pathsRoot 'native-m7-shell') 'logs\host.log'
+            $logText = if (Test-Path -LiteralPath $hostLog) { Get-Content -LiteralPath $hostLog -Raw -Encoding utf8 } else { '' }
+            $logOk = ($logText -match 'host window created id=1 size=360x240') -and
+                ($logText -match '\[window\] show id=1 source=frame') -and
+                ($logText -match 'AppUserModelId=native-m7-shell hr=0x0*0') -and
+                ($logText -notmatch 'window icon decode failed') -and
+                ($logText -notmatch 'window icon load failed')
+            if ($logOk) { Write-Pass 'native-m7 window options applied (clamped size, icon decoded, deferred frame show, AppUserModelId)' }
+            else { Write-Fail 'native-m7 host log' ($logText.Substring([Math]::Max(0, $logText.Length - 700))) }
+            if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m7 shell fixture exits cleanly' }
+            else { Write-Fail 'native-m7 shell exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+        }
+
+        # 2) clipboard/shell capabilities are opt-in on local and raw broker paths
+        $denyDir = Join-Path $root 'examples\app_host\tests\native-m7-shell-deny'
+        $runDir2 = New-RunDir 'native-m7-shell-deny'
+        $pathsRoot2 = Join-Path $runDir2 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot2 | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot2 /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot2
+        } $saved
+        $report2 = Join-Path $runDir2 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $denyDir $report2 (Join-Path $runDir2 'out.txt') (Join-Path $runDir2 'err.txt')
+        $exited2 = Wait-ProcessExit $proc 8
+        $lines2 = @(Read-JsonLines $report2)
+        $deny = $lines2 | Where-Object { $_.tag -eq 'm7-shell-deny' } | Select-Object -First 1
+        $okDeny = [bool]$deny -and
+            ($deny.data.clipLocal -eq 'E_CAPABILITY') -and
+            ($deny.data.clipRaw -eq 'E_CAPABILITY') -and
+            ($deny.data.revealLocal -eq 'E_CAPABILITY') -and
+            ($deny.data.revealRaw -eq 'E_CAPABILITY') -and
+            ($deny.data.iconLocal -eq 'E_CAPABILITY') -and
+            ($deny.data.iconRaw -eq 'E_CAPABILITY')
+        if ($okDeny) { Write-Pass 'native-m7 clipboard/shell capabilities are denied on local and raw broker paths' }
+        else { Write-Fail 'native-m7 shell deny' ($deny | ConvertTo-Json -Depth 5 -Compress) }
+        if ($exited2 -and $proc.ExitCode -eq 0) { Write-Pass 'native-m7 shell-deny fixture exits cleanly' }
+        else { Write-Fail 'native-m7 shell-deny exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 3) first-frame timeout fallback still reveals a window
+        $hangDir = Join-Path $runDir 'hang-app'
+        New-Item -ItemType Directory -Force -Path $hangDir | Out-Null
+        $hangManifest = @{
+            id = 'native-m7-window-timeout'
+            name = 'Native M7 Window Timeout'
+            version = '1.0.0'
+            apiVersion = 1
+            window = @{ entry = 'missing.html'; title = 'Timeout'; size = @(320, 220) }
+            capabilities = @{ app = $true }
+        } | ConvertTo-Json -Depth 8
+        [IO.File]::WriteAllText((Join-Path $hangDir 'app.manifest.json'), $hangManifest, [Text.UTF8Encoding]::new($false))
+        $hangPaths = Join-Path $runDir 'hang-paths'
+        New-Item -ItemType Directory -Force -Path $hangPaths | Out-Null
+        if ($script:lowIntegrity) { & $icacls $hangPaths /setintegritylevel '(OI)(CI)Low' | Out-Null }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $hangPaths
+            AGAVE_HOST_TEST_REPORT = (Join-Path $runDir 'hang-report.jsonl')
+        } $saved
+        $proc = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $hangDir) -WorkingDirectory $root `
+            -PassThru -RedirectStandardOutput (Join-Path $runDir 'hang-out.txt') -RedirectStandardError (Join-Path $runDir 'hang-err.txt')
+        $hangLog = Join-Path (Join-Path $hangPaths 'native-m7-window-timeout') 'logs\host.log'
+        $hangShown = $false
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            if (Test-Path -LiteralPath $hangLog) {
+                $t = Get-Content -LiteralPath $hangLog -Raw -Encoding utf8 -ErrorAction SilentlyContinue
+                if ($t -match '\[window\] show id=1 source=timeout') { $hangShown = $true; break }
+            }
+            Start-Sleep -Milliseconds 120
+        }
+        Stop-TestProcess $proc
+        $hangText = if (Test-Path -LiteralPath $hangLog) { Get-Content -LiteralPath $hangLog -Raw -Encoding utf8 } else { '' }
+        if ($hangShown -and ($hangText -match 'warn first frame timeout id=1 after 1500ms')) {
+            Write-Pass 'native-m7 window show falls back to timeout when first frame never arrives'
+        } else {
+            Write-Fail 'native-m7 window timeout fallback' ("shown={0} tail={1}" -f $hangShown, $hangText.Substring([Math]::Max(0, $hangText.Length - 500)))
+        }
+
+        # 4) invalid window manifest options are rejected explicitly
+        $badCases = @(
+            @{ name = 'minSize'; manifest = @{ id = 'bad-win-minsize'; apiVersion = 1; window = @{ entry = 'index.html'; minSize = @(10, 200) } }; expect = 'window.minSize' },
+            @{ name = 'icon'; manifest = @{ id = 'bad-win-icon'; apiVersion = 1; window = @{ entry = 'index.html'; icon = 'icon.gif' } }; expect = 'window.icon must be a .png or .ico file' },
+            @{ name = 'backgroundColor'; manifest = @{ id = 'bad-win-bg'; apiVersion = 1; window = @{ entry = 'index.html'; backgroundColor = '#12345' } }; expect = 'window.backgroundColor must be #RRGGBB' }
+        )
+        Set-TestEnv @{ AGAVE_APP_NO_DIALOG = '1'; AGAVE_HOST_TEST_API = $null; AGAVE_HOST_TEST_REPORT = $null; AGAVE_HOST_PATHS_ROOT = $null } $saved
+        foreach ($bc in $badCases) {
+            $bd = Join-Path $runDir ("bad-" + $bc.name)
+            New-Item -ItemType Directory -Force -Path $bd | Out-Null
+            [IO.File]::WriteAllText((Join-Path $bd 'app.manifest.json'), ($bc.manifest | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $bd 'index.html'), '<!doctype html><html></html>', [Text.UTF8Encoding]::new($false))
+            $bout = Join-Path $runDir ("bad-" + $bc.name + '-out.txt')
+            $berr = Join-Path $runDir ("bad-" + $bc.name + '-err.txt')
+            $bp = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $bd) -WorkingDirectory $root -PassThru -RedirectStandardOutput $bout -RedirectStandardError $berr
+            $bx = Wait-ProcessExit $bp 8
+            $berrText = if (Test-Path -LiteralPath $berr) { Get-Content -LiteralPath $berr -Raw -Encoding utf8 } else { '' }
+            if ($bx -and $bp.ExitCode -ne 0 -and $berrText -match [regex]::Escape($bc.expect)) {
+                Write-Pass ("native-m7 invalid manifest window." + $bc.name + " rejected")
+            } else {
+                Write-Fail ("native-m7 invalid manifest window." + $bc.name) ("exited={0} code={1} err={2}" -f $bx, $bp.ExitCode, ($berrText -replace "`r?`n", ' | '))
+                Stop-TestProcess $bp
+            }
+        }
+    } finally {
+        Stop-TestProcess $proc
+        if ($clipboardSaved) {
+            try { Set-Clipboard -Value $(if ($null -eq $savedClipboard) { '' } else { $savedClipboard }) -ErrorAction SilentlyContinue } catch {}
+        }
+        Restore-TestEnv $saved
+    }
+}
+
 function Invoke-FileManagerNativeTest {
     $appDir = Join-Path $root 'examples\app_host\file-manager'
     $runDir = New-RunDir 'file-manager-native'
@@ -1826,6 +1998,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM6aTest
         Invoke-NativeM6bTest
         Invoke-NativeM7Test
+        Invoke-NativeM7ShellTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression; Invoke-FileManagerNativeTest }

@@ -82,14 +82,19 @@
   "window": {
     "entry": "web/index.html",
     "title": "LanPreview",
-    "size": [1120, 720]
+    "size": [1120, 720],
+    "minSize": [900, 600],
+    "icon": "web/icon.png",
+    "backgroundColor": "#f3f3f3"
   },
   "capabilities": {
     "window": ["current", "open"],
     "secrets": true,
     "dialog": ["openFile", "openFolder"],
     "fs": ["user-selected", "$DATA"],
-    "native": ["lanpreview.node"]
+    "native": ["lanpreview.node"],
+    "shell": ["openExternal", "reveal", "getFileIcon"],
+    "clipboard": ["writeText"]
   }
 }
 ```
@@ -97,6 +102,7 @@
 
 
 * `main` 可省略；省略时按 `window` 直接加载页面。
+* `window.minSize`（整数 >=100）、`window.icon`（资源根内 .png/.ico）、`window.backgroundColor`（`#RRGGBB`）可选；新式窗口隐藏创建，导航完成且首帧就绪后显示，1.5s 超时兜底；不暴露 Electron 的 `show`/`ready-to-show`。宿主按 manifest `id` 自动设置 AppUserModelId。
 
 * `capabilities` 按服务 / 方法声明；`true` 表示该服务 v1 全部方法，数组为白名单，未声明即未授权。
 
@@ -522,7 +528,9 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
 * 验收：新增每个能力均有对应 capability 与测试；无未使用者不进入 v1 服务清单。
 
-> **进展（2026-12-28）**：M7 的 `host.fs` 目录变更接口已补齐并通过测试（全量 108 项，0 失败）：目录句柄新增 `mkdir/rename/remove/copy/move`，均要求 manifest `fs` 能力显式声明（本地与 raw broker 双侧校验）；只接受 directory 句柄相对路径，拒绝授权根、`..`/绝对路径/盘符、目标已存在、移入/复制到自身后代，以及源树/目标路径中的 junction/重解析点（不跟随、不删除外部内容、复制失败不留半成品）；`mkdir`/`rename`/`move`/`copy` 返回目标 `stat`，`remove` 返回 `true`。新增夹具 `native-m7-fs-mutate` 与 `native-m7-fs-deny`。`host.clipboard`/`host.notification`/`host.system` 等仍按“真实样例需要才加”，下一步进入 M8（先做 file-manager 新 API 入口）。
+> **进展（2026-12-28）**：M7 的 `host.fs` 目录变更接口已补齐并通过测试：目录句柄新增 `mkdir/rename/remove/copy/move`，均要求 manifest `fs` 能力显式声明（本地与 raw broker 双侧校验）；只接受 directory 句柄相对路径，拒绝授权根、`..`/绝对路径/盘符、目标已存在、移入/复制到自身后代，以及源树/目标路径中的 junction/重解析点（不跟随、不删除外部内容、复制失败不留半成品）；`mkdir`/`rename`/`move`/`copy` 返回目标 `stat`，`remove` 返回 `true`。新增夹具 `native-m7-fs-mutate` 与 `native-m7-fs-deny`。
+>
+> 按 Argus 真实缺口补齐平台服务（2026-12-28，全量 123 项，0 失败）：`host.clipboard.writeText`（`clipboard` 按方法声明，非字符串 `E_BAD_ARG`、写失败 `E_IO`）；`host.shell.reveal(path)`（仅本机盘符绝对路径，不存在返回 `false`，失败 `E_IO`）；`host.shell.getFileIcon(path,{size})`（逻辑像素 8..512 默认 32，PNG data URL，缺失/无图标 `null`，非法 `E_BAD_ARG`）；manifest `window.minSize/icon/backgroundColor` + 隐藏创建、导航完成且首帧就绪后显示、1.5s 超时兜底；宿主按 manifest `id` 设置 AppUserModelId。夹具 `native-m7-shell` / `native-m7-shell-deny` 覆盖本地与 raw broker 拒绝、参数错误、窗口显示与无效 manifest 拒绝。`host.notification`/`host.system` 等仍按“真实样例需要才加”。
 
 ### M8 新 API 样例验收与兼容层收敛
 

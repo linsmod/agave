@@ -48,7 +48,10 @@
   "window": {
     "entry": "web/index.html",
     "title": "LanPreview",
-    "size": [1120, 720]
+    "size": [1120, 720],
+    "minSize": [900, 600],
+    "icon": "web/icon.png",
+    "backgroundColor": "#f3f3f3"
   },
   "capabilities": {
     "window": ["current", "open"],
@@ -61,7 +64,8 @@
     "tasks": true,
     "log": true,
     "services": true,
-    "shell": ["openExternal"]
+    "shell": ["openExternal", "reveal", "getFileIcon"],
+    "clipboard": ["writeText"]
   }
 }
 ```
@@ -69,6 +73,11 @@
 - `id`：必填，全局唯一应用标识；用于路径隔离、secrets AAD 与日志。
 - `main`：可省略；省略时不创建 App Realm 业务脚本，按 `window` 打开页面。
 - `window.entry`：必须是应用资源根内相对路径。
+- `window.minSize`：可选 `[width, height]`，整数且各 >=100；初始 `window.size` 小于最小值时抬到最小值。
+- `window.icon`：可选，应用资源根内相对路径，`.png` 或 `.ico`；用于窗口/任务栏/Alt-Tab 图标，非 PNG/ICO 或越界路径启动报错。
+- `window.backgroundColor`：可选 `#RRGGBB`，用于窗口背景与首帧前的空窗填充。
+- 新式窗口由宿主隐藏创建，在导航完成且首帧就绪后显示（1.5s 超时写 warn 后兜底显示）；manifest 不提供 Electron 的 `show:false` / `ready-to-show` 布尔或事件。
+- 新式应用启动时宿主按 manifest `id` 调用 `SetCurrentProcessExplicitAppUserModelID`（Windows 任务栏分组身份），不向应用暴露 API。
 - `singleInstance`：可选布尔，`true` 时通过 named mutex + 消息窗 `WM_COPYDATA` 唤醒首实例，第二次启动转发 `{args, cwd}` 后退出 0。
 - `quitTimeoutMs`：可选整数 1..60000，默认 5000；约束 `before-quit` 与任务等待的总超时，超时写 warn 后继续退出。
 - `capabilities`：按服务 / 方法声明；`true` 表示该服务 v1 全部方法；数组为白名单；未声明即未授权。`capabilities.native` 必须为文件白名单数组（相对 `.node` 路径），`true` 不授予原生加载权限。
@@ -132,9 +141,10 @@
 | `host.tasks` | `run/register/list/cancel/wait/on('progress')`（仅 App Realm） | 后台长任务登记、可取消、可等待；进度按任务合并最新值；退出时统一取消/等待 |
 | `host.log` | `info/warn/error` | 写 `<logs>/<appId>.log`，256KiB 轮转保留 3 份；不自动 dump 敏感参数 |
 | `host.native` | `load(name)`（仅 App Realm） | 返回 Promise<addon exports>；manifest `native` 文件白名单且位于应用目录内，路径/扩展名校验 |
-| `host.shell` | `openExternal(url)` | 仅白名单 scheme（http/https 等）；被拦外链的唯一出口 |
+| `host.shell` | `openExternal(url)`、`reveal(path)`、`getFileIcon(path, {size?})` | 仅 http/https 外链；`reveal` 只接受本机盘符绝对路径，文件不存在返回 `false`，定位失败 `E_IO`；`getFileIcon` 的 `size` 为 8..512 逻辑像素（默认 32，返回 PNG data URL，路径不存在/无图标返回 `null`，非法参数 `E_BAD_ARG`）；三者均不读取文件内容 |
+| `host.clipboard` | `writeText(text) -> Promise<true>` | 非字符串 `E_BAD_ARG`，写入失败 `E_IO`；按方法声明 capability，如 `"clipboard": ["writeText"]` |
 
-说明：`host.http` 明确不做（D11）；`clipboard/notification/system` 等按 M7 真实样例需要再加入，每个方法必须有 capability 与拒绝测试。
+说明：`host.http` 明确不做（D11）；`host.notification/system` 等按真实样例需要再加入，每个方法必须有 capability 与拒绝测试。
 
 `host.fs` 目录变更契约（仅目录句柄，每个方法须在 manifest `fs` 能力中显式声明，如 `"fs": ["root","list","mkdir","rename"]` 或 `fs: true`）：
 - `mkdir(rel)`：创建单个目录（父目录必须已存在且已授权），成功返回该目录 `stat`；已存在或父目录缺失 `E_IO`。
@@ -263,7 +273,10 @@ running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) �
 | `ipcMain.handle/on` | main realm `native` 桥 | `host.services` / broker（按 op 迁移） |
 | `safeStorage.isEncryptionAvailable/encryptString/decryptString` | DPAPI 原路径 | `host.secrets` 底层 DPAPI/AES-GCM 原语（旧路径保留） |
 | `dialog.showOpenDialog/showSaveDialog` | Win32 公共对话框 | `host.dialog`（取消 `{canceled:true}`） |
-| `clipboard` | Win32 剪贴板回调 | `host.clipboard`（M7） |
+| `clipboard` | Win32 剪贴板回调 | `host.clipboard.writeText`（已提供，M7） |
+| `shell.openExternal/showItemInFolder/app.getFileIcon` | ShellExecute / SHOpenFolderAndSelectItems / SHGetFileInfo | `host.shell.openExternal/reveal/getFileIcon`（已提供，M7） |
+| `BrowserWindow` 的 minWidth/minHeight/backgroundColor/icon/show:false | 宿主窗口创建/显示/关闭 | `host.window.current` + manifest `window.minSize/icon/backgroundColor` + 宿主首帧显示/超时兜底 |
+| `app.setAppUserModelId` | legacy op 日志 | 宿主按 manifest `id` 自动设置，应用不调用 |
 | `preload` + `contextBridge.exposeInMainWorld` | 进程级全局 preload 注入 | 仅旧应用保留；新应用全局 `host` |
 | `native.call(op,json)` | 同步字符串桥 | 仅旧兼容 op；新 API 走异步 broker |
 
