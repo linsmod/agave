@@ -1,0 +1,15 @@
+{
+  "id": "native-secrets-keyfail",
+  "name": "Native M3 Secrets KeyFail",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M3 Secrets KeyFail",
+    "size": [520, 320]
+  },
+  "capabilities": {
+    "app": true,
+    "secrets": true
+  }
+}

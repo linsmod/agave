@@ -225,7 +225,7 @@ target_link_libraries(agave_engine_gate_probe PRIVATE ${LIB_NAME} user32 gdi32)
     set_target_properties(agave_app PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(agave_app PRIVATE ${LIB_NAME}
                           ${PROJ_ROOT}/3rdparty/ant/lib/antjsb.dll.a
-                          dist user32 gdi32 shell32 ole32 gdiplus shlwapi)
+                          dist user32 gdi32 shell32 ole32 gdiplus shlwapi bcrypt)
     # N-API addons built with napi-rs delay-load node.exe. When this host
     # (instead of node) loads them, Windows resolves the delayed imports from
     # the main module's export table; napi_forwarders.c re-exports antjsb's

@@ -374,6 +374,11 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 
 * 验收：磁盘无明文；同用户可取回；换用户 / 损坏 key 或篡改密文失败关闭；并发写后文件完整；包内不出现明文测试口令。
 
+> **进展（2026-12-28）**：M3 已落地并通过 `tools/run_app_host_api_tests.ps1` 全量 39 项（含 M3 新增 12 项、M0/M0.5/M1/M2、file-manager、Argus，0 失败）。实现：
+> - 宿主 `examples/app_host/main.cpp` 增加 secrets 存储与 broker 分发（链接 `bcrypt`）：per-app 密钥为 32 字节随机数，文件 `<data>/secrets/key.dat` 以 `AGK1` 魔数 + DPAPI（entropy 绑定 app id）保护；`secrets.v1.json` 记录 `version/appId/entries`，每条目随机 12B nonce + AES-256-GCM 密文（16B tag），AAD 绑定 `agave-host-secrets:v1|<appId>|<entryKey>`；写盘统一临时文件 + `FlushFileBuffers` + `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)` 原子替换；broker 请求在宿主泵中串行处理，不存在同进程并发写盘竞态。
+> - `host.secrets.get/set/delete/has/clear`（View 与 App Realm 均可用，需 manifest 声明 `secrets`）；`get` 缺失返回 `null`，`set` 仅接受字符串 key/value（空或超过 512B 的 key 返回 `E_BAD_ARG`）；读取/写入前校验整个 store 所有条目，密钥缺失/损坏、store JSON 结构异常、任一密文认证失败统一返回 `E_SECRET_DECRYPT` 且不改动磁盘文件（失败关闭）。
+> - 测试夹具：`native-secrets`（CRUD、缺失 null、10 键并发写读、delete 幂等、clear、坏参数、最终留存值）、`native-secrets-read`（同用户新进程解密读取持久化值）、`native-secrets-fail`（篡改密文后 get/set/has/clear/delete 全部 `E_SECRET_DECRYPT` 且 store/key 字节不变）、`native-secrets-keyfail`（损坏 key 失败关闭且保留 key.dat）；磁盘扫描确认无明文测试口令、无残留 `.tmp.*` 文件。
+
 ### M4 `host.dialog` + `host.fs` 句柄
 
 

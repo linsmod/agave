@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Native M3 Secrets KeyFail</title></head>
+<body>
+<h1>native-secrets-keyfail</h1>
+<script>
+(function () {
+  var R = { realm: host.realm, getCode: null, setCode: null, clearCode: null };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  Promise.resolve()
+    .then(function () {
+      return host.secrets.get('x').then(function () { R.getCode = 'resolved'; },
+                                          function (e) { R.getCode = codeOf(e); });
+    })
+    .then(function () {
+      return host.secrets.set('x', 'y').then(function () { R.setCode = 'resolved'; },
+                                                function (e) { R.setCode = codeOf(e); });
+    })
+    .then(function () {
+      return host.secrets.clear().then(function () { R.clearCode = 'resolved'; },
+                                        function (e) { R.clearCode = codeOf(e); });
+    })
+    .then(function () { return host.__test.report('native-secrets-keyfail', R); })
+    .then(function () { window.close(); }, function () { window.close(); });
+})();
+</script>
+</body>
+</html>

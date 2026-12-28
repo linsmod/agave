@@ -1,0 +1,147 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Native M3 Secrets</title></head>
+<body>
+<h1>native-secrets</h1>
+<script>
+(function () {
+  var R = {
+    host: (typeof host === 'object' && !!host && host.__agaveHost === true),
+    realm: host.realm,
+    hasSecretsApi: !!(host.secrets && typeof host.secrets.get === 'function'),
+    getMissing: 'unset',
+    hasMissing: 'unset',
+    set1: null,
+    get1: null,
+    has1: null,
+    concurrentSets: 0,
+    concurrentOk: true,
+    delete1: null,
+    deleteAgain: null,
+    hasDeleted: null,
+    getDeleted: 'unset',
+    cleared: null,
+    hasAfterClear: null,
+    getAfterClear: 'unset',
+    finalSet: null,
+    finalGet: null,
+    badArgCode: null
+  };
+  var errors = [];
+  function record(step, e) {
+    errors.push(step + ':' + ((e && e.code) ? e.code : String(e)));
+  }
+  function toNull(v) { return (v === undefined || v === null) ? null : v; }
+
+  function run() {
+    return Promise.resolve()
+      .then(function () {
+        return host.secrets.get('missing').then(function (v) {
+          R.getMissing = toNull(v);
+        }, function (e) { record('getMissing', e); R.getMissing = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.has('missing').then(function (v) {
+          R.hasMissing = !!v;
+        }, function (e) { record('hasMissing', e); R.hasMissing = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.set('token', 'secret-value-7f3a9c').then(function (v) {
+          R.set1 = v;
+        }, function (e) { record('set1', e); R.set1 = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.get('token').then(function (v) {
+          R.get1 = v;
+        }, function (e) { record('get1', e); R.get1 = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.has('token').then(function (v) {
+          R.has1 = !!v;
+        }, function (e) { record('has1', e); R.has1 = 'error'; });
+      })
+      .then(function () {
+        var jobs = [];
+        for (var i = 0; i < 10; ++i) {
+          (function (n) {
+            jobs.push(host.secrets.set('c' + n, 'val-' + n).then(function () {
+              R.concurrentSets += 1;
+            }, function (e) { record('setC' + n, e); }));
+          })(i);
+        }
+        return Promise.all(jobs);
+      })
+      .then(function () {
+        var jobs = [];
+        for (var i = 0; i < 10; ++i) {
+          (function (n) {
+            jobs.push(host.secrets.get('c' + n).then(function (v) {
+              if (v !== 'val-' + n) R.concurrentOk = false;
+            }, function (e) { record('getC' + n, e); R.concurrentOk = false; }));
+          })(i);
+        }
+        return Promise.all(jobs);
+      })
+      .then(function () {
+        return host.secrets.delete('token').then(function (v) {
+          R.delete1 = v;
+        }, function (e) { record('delete1', e); R.delete1 = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.delete('token').then(function (v) {
+          R.deleteAgain = v;
+        }, function (e) { record('deleteAgain', e); R.deleteAgain = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.has('token').then(function (v) {
+          R.hasDeleted = !!v;
+        }, function (e) { record('hasDeleted', e); R.hasDeleted = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.get('token').then(function (v) {
+          R.getDeleted = toNull(v);
+        }, function (e) { record('getDeleted', e); R.getDeleted = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.clear().then(function (v) {
+          R.cleared = v;
+        }, function (e) { record('clear', e); R.cleared = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.has('c0').then(function (v) {
+          R.hasAfterClear = !!v;
+        }, function (e) { record('hasAfterClear', e); R.hasAfterClear = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.get('c5').then(function (v) {
+          R.getAfterClear = toNull(v);
+        }, function (e) { record('getAfterClear', e); R.getAfterClear = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.set('persist', 'persist-me-4d2e').then(function (v) {
+          R.finalSet = v;
+        }, function (e) { record('finalSet', e); R.finalSet = 'error'; });
+      })
+      .then(function () {
+        return host.secrets.get('persist').then(function (v) {
+          R.finalGet = v;
+        }, function (e) { record('finalGet', e); R.finalGet = 'error'; });
+      })
+      .then(function () {
+        return host.__test.rawCall('secrets', 'set', [123, 'x']).then(function () {
+          R.badArgCode = 'resolved';
+        }, function (e) {
+          R.badArgCode = (e && e.code) ? e.code : String(e);
+        });
+      })
+      .then(function () {
+        R.errors = errors;
+        return host.__test.report('native-secrets', R);
+      })
+      .then(function () { window.close(); }, function () { window.close(); });
+  }
+  run();
+})();
+</script>
+</body>
+</html>

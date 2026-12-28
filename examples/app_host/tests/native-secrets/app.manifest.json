@@ -1,0 +1,15 @@
+{
+  "id": "native-secrets",
+  "name": "Native M3 Secrets",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M3 Secrets",
+    "size": [560, 360]
+  },
+  "capabilities": {
+    "app": true,
+    "secrets": true
+  }
+}

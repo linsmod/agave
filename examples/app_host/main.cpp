@@ -22,6 +22,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <wincrypt.h>
+#include <bcrypt.h>
 #include <tlhelp32.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -2052,6 +2053,462 @@ static void setWindowTitle(AppWindow* w, const std::string& title)
 }
 
 /* ------------------------------------------------------------------------- */
+/* host.secrets (M3): DPAPI-wrapped per-app key + AES-256-GCM entries        */
+/* ------------------------------------------------------------------------- */
+
+static bool readFileBytesAt(const std::string& path, std::vector<unsigned char>* out,
+                            bool* exists)
+{
+    if (exists)
+        *exists = false;
+    HANDLE f = CreateFileW(utf8ToWide(path).c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            return true;
+        return false;
+    }
+    if (exists)
+        *exists = true;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(f, &size) || size.QuadPart < 0 || size.QuadPart > 8 * 1024 * 1024) {
+        CloseHandle(f);
+        return false;
+    }
+    out->resize((size_t)size.QuadPart);
+    size_t got = 0;
+    while (got < out->size()) {
+        DWORD chunk = 0;
+        DWORD want = (DWORD)((out->size() - got) > 65536 ? 65536 : (out->size() - got));
+        if (!ReadFile(f, &(*out)[got], want, &chunk, NULL) || chunk == 0)
+            break;
+        got += chunk;
+    }
+    CloseHandle(f);
+    out->resize(got);
+    return true;
+}
+
+static bool writeFileAtomicWide(const std::string& path,
+                                const std::vector<unsigned char>& data)
+{
+    std::string tmp = path + ".tmp." + std::to_string((unsigned long)GetCurrentProcessId());
+    HANDLE f = CreateFileW(utf8ToWide(tmp).c_str(), GENERIC_WRITE, 0, NULL,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return false;
+    size_t off = 0;
+    bool ok = true;
+    while (off < data.size()) {
+        DWORD want = (DWORD)((data.size() - off) > 65536 ? 65536 : (data.size() - off));
+        DWORD written = 0;
+        if (!WriteFile(f, &data[off], want, &written, NULL) || written == 0) {
+            ok = false;
+            break;
+        }
+        off += written;
+    }
+    if (ok)
+        ok = FlushFileBuffers(f) != 0;
+    CloseHandle(f);
+    if (!ok) {
+        DeleteFileW(utf8ToWide(tmp).c_str());
+        return false;
+    }
+    if (!MoveFileExW(utf8ToWide(tmp).c_str(), utf8ToWide(path).c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(utf8ToWide(tmp).c_str());
+        return false;
+    }
+    return true;
+}
+
+static bool writeFileAtomicString(const std::string& path, const std::string& text)
+{
+    std::vector<unsigned char> bytes(text.begin(), text.end());
+    return writeFileAtomicWide(path, bytes);
+}
+
+static bool randomBytes(size_t count, std::vector<unsigned char>* out)
+{
+    out->resize(count);
+    if (count == 0)
+        return true;
+    return BCryptGenRandom(NULL, out->data(), (ULONG)count,
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+}
+
+static std::string bytesToBase64(const std::vector<unsigned char>& data)
+{
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    size_t i = 0;
+    while (i + 2 < data.size()) {
+        unsigned v = ((unsigned)data[i] << 16) | ((unsigned)data[i + 1] << 8) | data[i + 2];
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out.push_back(tbl[(v >> 6) & 63]);
+        out.push_back(tbl[v & 63]);
+        i += 3;
+    }
+    if (i < data.size()) {
+        unsigned v = (unsigned)data[i] << 16;
+        if (i + 1 < data.size())
+            v |= (unsigned)data[i + 1] << 8;
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out.push_back(i + 1 < data.size() ? tbl[(v >> 6) & 63] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+static bool bytesFromBase64(const std::string& text, std::vector<unsigned char>* out)
+{
+    out->clear();
+    int buf[4];
+    int n = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c == '=' || c == '\r' || c == '\n' || c == ' ' || c == '\t')
+            continue;
+        int v = -1;
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '+') v = 62;
+        else if (c == '/') v = 63;
+        if (v < 0)
+            return false;
+        buf[n++] = v;
+        if (n == 4) {
+            unsigned x = ((unsigned)buf[0] << 18) | ((unsigned)buf[1] << 12) |
+                         ((unsigned)buf[2] << 6) | (unsigned)buf[3];
+            out->push_back((unsigned char)((x >> 16) & 0xff));
+            out->push_back((unsigned char)((x >> 8) & 0xff));
+            out->push_back((unsigned char)(x & 0xff));
+            n = 0;
+        }
+    }
+    if (n == 1)
+        return false;
+    if (n == 2) {
+        out->push_back((unsigned char)((buf[0] << 2) | (buf[1] >> 4)));
+    } else if (n == 3) {
+        out->push_back((unsigned char)((buf[0] << 2) | (buf[1] >> 4)));
+        out->push_back((unsigned char)(((buf[1] & 15) << 4) | (buf[2] >> 2)));
+    }
+    return true;
+}
+
+static bool dpapiProtectBytes(const std::vector<unsigned char>& in,
+                              const std::string& entropyText,
+                              std::vector<unsigned char>* out)
+{
+    std::vector<unsigned char> entropy(entropyText.begin(), entropyText.end());
+    DATA_BLOB dataIn;
+    dataIn.pbData = in.empty() ? NULL : (BYTE*)&in[0];
+    dataIn.cbData = (DWORD)in.size();
+    DATA_BLOB ent;
+    ent.pbData = entropy.empty() ? NULL : (BYTE*)&entropy[0];
+    ent.cbData = (DWORD)entropy.size();
+    DATA_BLOB outBlob;
+    memset(&outBlob, 0, sizeof(outBlob));
+    if (!CryptProtectData(&dataIn, L"agave app_host secret key", &ent, NULL, NULL,
+                          CRYPTPROTECT_UI_FORBIDDEN, &outBlob))
+        return false;
+    out->assign(outBlob.pbData, outBlob.pbData + outBlob.cbData);
+    LocalFree(outBlob.pbData);
+    return true;
+}
+
+static bool dpapiUnprotectBytes(const std::vector<unsigned char>& in,
+                                const std::string& entropyText,
+                                std::vector<unsigned char>* out)
+{
+    DATA_BLOB dataIn;
+    dataIn.pbData = in.empty() ? NULL : (BYTE*)&in[0];
+    dataIn.cbData = (DWORD)in.size();
+    std::vector<unsigned char> entropy(entropyText.begin(), entropyText.end());
+    DATA_BLOB ent;
+    ent.pbData = entropy.empty() ? NULL : (BYTE*)&entropy[0];
+    ent.cbData = (DWORD)entropy.size();
+    DATA_BLOB outBlob;
+    memset(&outBlob, 0, sizeof(outBlob));
+    if (!CryptUnprotectData(&dataIn, NULL, &ent, NULL, NULL,
+                            CRYPTPROTECT_UI_FORBIDDEN, &outBlob))
+        return false;
+    out->assign(outBlob.pbData, outBlob.pbData + outBlob.cbData);
+    LocalFree(outBlob.pbData);
+    return true;
+}
+
+static std::string secretsDirPath()
+{
+    return joinPath(appPathFor("data"), "secrets");
+}
+
+static std::string secretsKeyPath()
+{
+    return joinPath(secretsDirPath(), "key.dat");
+}
+
+static std::string secretsStorePath()
+{
+    return joinPath(secretsDirPath(), "secrets.v1.json");
+}
+
+static bool loadSecretsKeyIfExists(std::vector<unsigned char>* key, bool* exists,
+                                   std::string* errMsg)
+{
+    *exists = false;
+    std::vector<unsigned char> raw;
+    bool present = false;
+    std::string path = secretsKeyPath();
+    if (!readFileBytesAt(path, &raw, &present)) {
+        if (errMsg) *errMsg = "cannot read secrets key";
+        return false;
+    }
+    if (!present)
+        return true;
+    *exists = true;
+    if (raw.size() < 5 || memcmp(raw.data(), "AGK1", 4) != 0) {
+        if (errMsg) *errMsg = "secrets key file is malformed";
+        return false;
+    }
+    std::vector<unsigned char> blob(raw.begin() + 4, raw.end());
+    std::string entropy = "AgaveAppSecrets|" + g.manifest.id;
+    if (!dpapiUnprotectBytes(blob, entropy, key) || key->size() != 32) {
+        if (errMsg) *errMsg = "secrets key cannot be decrypted for this user/app";
+        return false;
+    }
+    return true;
+}
+
+static bool createSecretsKey(std::vector<unsigned char>* key, std::string* errMsg)
+{
+    if (!ensureDirExists(secretsDirPath())) {
+        if (errMsg) *errMsg = "cannot create secrets directory";
+        return false;
+    }
+    if (!randomBytes(32, key)) {
+        if (errMsg) *errMsg = "cannot generate secrets key";
+        return false;
+    }
+    std::string entropy = "AgaveAppSecrets|" + g.manifest.id;
+    std::vector<unsigned char> blob;
+    if (!dpapiProtectBytes(*key, entropy, &blob)) {
+        if (errMsg) *errMsg = "DPAPI protect failed";
+        return false;
+    }
+    std::vector<unsigned char> fileBytes;
+    fileBytes.push_back('A'); fileBytes.push_back('G'); fileBytes.push_back('K'); fileBytes.push_back('1');
+    fileBytes.insert(fileBytes.end(), blob.begin(), blob.end());
+    if (!writeFileAtomicWide(secretsKeyPath(), fileBytes)) {
+        if (errMsg) *errMsg = "cannot write secrets key";
+        return false;
+    }
+    return true;
+}
+
+static bool loadSecretsStoreIfExists(apphost::Json* root, bool* exists,
+                                     std::string* errMsg)
+{
+    *exists = false;
+    std::vector<unsigned char> raw;
+    bool present = false;
+    std::string path = secretsStorePath();
+    if (!readFileBytesAt(path, &raw, &present)) {
+        if (errMsg) *errMsg = "cannot read secrets store";
+        return false;
+    }
+    if (!present) {
+        *root = apphost::Json::makeObject();
+        root->set("version", apphost::Json::makeNumber(1));
+        root->set("appId", apphost::Json::makeString(g.manifest.id));
+        root->set("entries", apphost::Json::makeObject());
+        return true;
+    }
+    *exists = true;
+    std::string text(raw.begin(), raw.end());
+    apphost::Json parsed;
+    std::string perr;
+    if (!apphost::parseJson(text, &parsed, &perr) || !parsed.isObject()) {
+        if (errMsg) *errMsg = "secrets store is not valid JSON";
+        return false;
+    }
+    const apphost::Json* version = parsed.find("version");
+    if (!version || !version->isNumber() || (int)version->number != 1) {
+        if (errMsg) *errMsg = "unsupported secrets store version";
+        return false;
+    }
+    const apphost::Json* appId = parsed.find("appId");
+    if (!appId || !appId->isString() || appId->string != g.manifest.id) {
+        if (errMsg) *errMsg = "secrets store belongs to another app";
+        return false;
+    }
+    const apphost::Json* entries = parsed.find("entries");
+    if (!entries || !entries->isObject()) {
+        if (errMsg) *errMsg = "secrets store entries are malformed";
+        return false;
+    }
+    *root = parsed;
+    return true;
+}
+
+static bool saveSecretsStore(const apphost::Json& root, std::string* errMsg)
+{
+    if (!ensureDirExists(secretsDirPath())) {
+        if (errMsg) *errMsg = "cannot create secrets directory";
+        return false;
+    }
+    if (!writeFileAtomicString(secretsStorePath(), root.dump())) {
+        if (errMsg) *errMsg = "cannot write secrets store";
+        return false;
+    }
+    return true;
+}
+
+static bool aesGcmCrypt(bool encrypt, const std::vector<unsigned char>& key,
+                        const std::vector<unsigned char>& nonce,
+                        const std::vector<unsigned char>& aad,
+                        const std::vector<unsigned char>& input,
+                        std::vector<unsigned char>* outputWithTag)
+{
+    if (key.size() != 32 || nonce.size() != 12)
+        return false;
+
+    BCRYPT_ALG_HANDLE alg = NULL;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, NULL, 0) != 0)
+        return false;
+    bool ok = false;
+    BCRYPT_KEY_HANDLE hkey = NULL;
+    std::vector<unsigned char> keyObject;
+    do {
+        if (BCryptSetProperty(alg, BCRYPT_CHAINING_MODE,
+                              (PUCHAR)BCRYPT_CHAIN_MODE_GCM,
+                              (ULONG)sizeof(BCRYPT_CHAIN_MODE_GCM), 0) != 0)
+            break;
+        ULONG objLen = 0, got = 0;
+        if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&objLen,
+                              sizeof(objLen), &got, 0) != 0)
+            break;
+        keyObject.resize(objLen);
+        if (BCryptGenerateSymmetricKey(alg, &hkey, keyObject.empty() ? NULL : &keyObject[0],
+                                       objLen, (PUCHAR)&key[0], (ULONG)key.size(), 0) != 0)
+            break;
+
+        const size_t tagLen = 16;
+        if (encrypt) {
+            std::vector<unsigned char> cipher(input.size() ? input.size() : 1, 0);
+            std::vector<unsigned char> tag(tagLen, 0);
+            BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+            BCRYPT_INIT_AUTH_MODE_INFO(info);
+            info.pbNonce = (PUCHAR)&nonce[0];
+            info.cbNonce = (ULONG)nonce.size();
+            info.pbAuthData = aad.empty() ? NULL : (PUCHAR)&aad[0];
+            info.cbAuthData = (ULONG)aad.size();
+            info.pbTag = &tag[0];
+            info.cbTag = (ULONG)tagLen;
+            ULONG outLen = 0;
+            NTSTATUS st = BCryptEncrypt(hkey, input.empty() ? NULL : (PUCHAR)&input[0],
+                                        (ULONG)input.size(), &info, NULL, 0,
+                                        &cipher[0], (ULONG)cipher.size(), &outLen, 0);
+            if (st != 0)
+                break;
+            cipher.resize(input.empty() ? 0 : outLen);
+            outputWithTag->assign(cipher.begin(), cipher.end());
+            outputWithTag->insert(outputWithTag->end(), tag.begin(), tag.end());
+            ok = true;
+        } else {
+            if (input.size() < tagLen)
+                break;
+            size_t ctLen = input.size() - tagLen;
+            std::vector<unsigned char> cipher(input.begin(), input.begin() + ctLen);
+            std::vector<unsigned char> tag(input.end() - tagLen, input.end());
+            std::vector<unsigned char> plain(ctLen ? ctLen : 1, 0);
+            BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+            BCRYPT_INIT_AUTH_MODE_INFO(info);
+            info.pbNonce = (PUCHAR)&nonce[0];
+            info.cbNonce = (ULONG)nonce.size();
+            info.pbAuthData = aad.empty() ? NULL : (PUCHAR)&aad[0];
+            info.cbAuthData = (ULONG)aad.size();
+            info.pbTag = &tag[0];
+            info.cbTag = (ULONG)tagLen;
+            ULONG outLen = 0;
+            NTSTATUS st = BCryptDecrypt(hkey, ctLen ? &cipher[0] : NULL, (ULONG)ctLen,
+                                        &info, NULL, 0, &plain[0], (ULONG)plain.size(),
+                                        &outLen, 0);
+            if (st != 0)
+                break;
+            plain.resize(ctLen ? outLen : 0);
+            *outputWithTag = plain;
+            ok = true;
+        }
+    } while (0);
+    if (hkey)
+        BCryptDestroyKey(hkey);
+    if (alg)
+        BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+
+static bool secretsKeyValid(const std::string& key, std::string* errMsg)
+{
+    if (key.empty() || key.size() > 512) {
+        if (errMsg) *errMsg = "secret key must be a non-empty string (<= 512 bytes)";
+        return false;
+    }
+    return true;
+}
+
+static std::string secretsAad(const std::string& entryKey)
+{
+    return std::string("agave-host-secrets:v1|") + g.manifest.id + "|" + entryKey;
+}
+
+static bool verifySecretsStoreEntries(const apphost::Json& store, bool keyExists,
+                                      const std::vector<unsigned char>& key,
+                                      std::string* errMsg)
+{
+    const apphost::Json* entries = store.find("entries");
+    if (!entries || !entries->isObject()) {
+        if (errMsg) *errMsg = "secrets store entries are malformed";
+        return false;
+    }
+    for (size_t i = 0; i < entries->props.size(); ++i) {
+        const std::string& entryKey = entries->props[i].first;
+        const apphost::Json& entry = entries->props[i].second;
+        if (!entry.isObject()) {
+            if (errMsg) *errMsg = "secret entry is malformed";
+            return false;
+        }
+        const apphost::Json* nonceB64 = entry.find("nonce");
+        const apphost::Json* ctB64 = entry.find("ciphertext");
+        std::vector<unsigned char> nonce, cipherWithTag, plain;
+        if (!nonceB64 || !nonceB64->isString() || !ctB64 || !ctB64->isString() ||
+            !bytesFromBase64(nonceB64->string, &nonce) ||
+            !bytesFromBase64(ctB64->string, &cipherWithTag) || nonce.size() != 12) {
+            if (errMsg) *errMsg = "secret entry encoding is malformed";
+            return false;
+        }
+        if (!keyExists || key.size() != 32) {
+            if (errMsg) *errMsg = "secrets key is missing for existing entries";
+            return false;
+        }
+        std::string aad = secretsAad(entryKey);
+        std::vector<unsigned char> aadBytes(aad.begin(), aad.end());
+        if (!aesGcmCrypt(false, key, nonce, aadBytes, cipherWithTag, &plain)) {
+            if (errMsg) *errMsg = "secret entry failed authentication";
+            return false;
+        }
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
 /* window creation / view setup                                              */
 /* ------------------------------------------------------------------------- */
 
@@ -3981,6 +4438,198 @@ static void respondBrokerErr(bool appRealm, int windowId, int id,
     deliverHostBroker(appRealm, windowId, brokerRespErr(id, code, message));
 }
 
+static void handleSecretsRequest(const BrokerInboxItem& src, int id,
+                                 const std::string& method, const apphost::Json* arg0,
+                                 const apphost::Json* arg1)
+{
+    using apphost::Json;
+
+    if (method == "clear") {
+        std::vector<unsigned char> key;
+        bool keyExists = false;
+        std::string kerr;
+        if (!loadSecretsKeyIfExists(&key, &keyExists, &kerr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT", kerr);
+            return;
+        }
+        apphost::Json store;
+        bool storeExists = false;
+        std::string serr;
+        if (!loadSecretsStoreIfExists(&store, &storeExists, &serr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT", serr);
+            return;
+        }
+        if (!storeExists) {
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (!verifySecretsStoreEntries(store, keyExists, key, &serr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT", serr);
+            return;
+        }
+        Json* entries = store.find("entries");
+        entries->props.clear();
+        if (!saveSecretsStore(store, &serr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", serr);
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
+    if (!arg0 || !arg0->isString()) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "secrets." + method + " expects a string key");
+        return;
+    }
+    std::string entryKey = arg0->string;
+    std::string kmsg;
+    if (!secretsKeyValid(entryKey, &kmsg)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG", kmsg);
+        return;
+    }
+
+    std::vector<unsigned char> key;
+    bool keyExists = false;
+    std::string kerr;
+    if (!loadSecretsKeyIfExists(&key, &keyExists, &kerr)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT", kerr);
+        return;
+    }
+    Json store;
+    bool storeExists = false;
+    std::string serr;
+    if (!loadSecretsStoreIfExists(&store, &storeExists, &serr)) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT", serr);
+        return;
+    }
+    Json* entries = store.find("entries");
+
+    if (storeExists && entries) {
+        if (!verifySecretsStoreEntries(store, keyExists, key, &serr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT", serr);
+            return;
+        }
+    }
+
+    if (method == "has") {
+        bool present = storeExists && entries && entries->find(entryKey) != NULL;
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(present));
+        return;
+    }
+
+    if (method == "get") {
+        if (!storeExists || !entries) {
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeNull());
+            return;
+        }
+        const Json* entry = entries->find(entryKey);
+        if (!entry) {
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeNull());
+            return;
+        }
+        if (!entry->isObject()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT",
+                             "secret entry is malformed");
+            return;
+        }
+        const Json* nonceB64 = entry->find("nonce");
+        const Json* ctB64 = entry->find("ciphertext");
+        std::vector<unsigned char> nonce, cipherWithTag, plain;
+        if (!nonceB64 || !nonceB64->isString() || !ctB64 || !ctB64->isString() ||
+            !bytesFromBase64(nonceB64->string, &nonce) ||
+            !bytesFromBase64(ctB64->string, &cipherWithTag) || nonce.size() != 12) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT",
+                             "secret entry encoding is malformed");
+            return;
+        }
+        if (!keyExists || key.size() != 32) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT",
+                             "secrets key is missing for existing entries");
+            return;
+        }
+        std::string aad = secretsAad(entryKey);
+        std::vector<unsigned char> aadBytes(aad.begin(), aad.end());
+        if (!aesGcmCrypt(false, key, nonce, aadBytes, cipherWithTag, &plain)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT",
+                             "secret entry failed authentication");
+            return;
+        }
+        std::string value(plain.begin(), plain.end());
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeString(value));
+        return;
+    }
+
+    if (method == "set") {
+        if (!arg1 || !arg1->isString()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "secrets.set expects a string value");
+            return;
+        }
+        if (!keyExists) {
+            if (!createSecretsKey(&key, &kerr)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", kerr);
+                return;
+            }
+            keyExists = true;
+        }
+        std::vector<unsigned char> nonce;
+        if (!randomBytes(12, &nonce)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "cannot generate nonce");
+            return;
+        }
+        std::string value = arg1->string;
+        std::vector<unsigned char> plain(value.begin(), value.end());
+        std::string aad = secretsAad(entryKey);
+        std::vector<unsigned char> aadBytes(aad.begin(), aad.end());
+        std::vector<unsigned char> cipherWithTag;
+        if (!aesGcmCrypt(true, key, nonce, aadBytes, plain, &cipherWithTag)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_SECRET_DECRYPT",
+                             "secret encryption failed");
+            return;
+        }
+        Json entry = Json::makeObject();
+        entry.set("nonce", Json::makeString(bytesToBase64(nonce)));
+        entry.set("ciphertext", Json::makeString(bytesToBase64(cipherWithTag)));
+        entries->set(entryKey, entry);
+        if (!saveSecretsStore(store, &serr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", serr);
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
+    if (method == "delete") {
+        if (!storeExists || !entries) {
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(false));
+            return;
+        }
+        bool found = false;
+        for (size_t i = 0; i < entries->props.size(); ++i) {
+            if (entries->props[i].first == entryKey) {
+                entries->props.erase(entries->props.begin() + (long)i);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(false));
+            return;
+        }
+        if (!saveSecretsStore(store, &serr)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", serr);
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
+    respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                     "service method not available: secrets." + method);
+}
+
 static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json& env)
 {
     using apphost::Json;
@@ -4276,6 +4925,11 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
             return;
         }
         respondBrokerOk(src.appRealm, src.windowId, id, Json::makeString(dir));
+        return;
+    }
+
+    if (module == "secrets") {
+        handleSecretsRequest(src, id, method, arg0, arg1);
         return;
     }
 

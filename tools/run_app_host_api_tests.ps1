@@ -12,6 +12,8 @@
 #     host.paths per-app dirs, closing interception/async confirmation,
 #     child capability subset.
 #
+# M3: host.secrets (DPAPI per-app key + AES-256-GCM store, fail-closed).
+#
 # Usage:
 #   pwsh -File tools/run_app_host_api_tests.ps1
 #   pwsh -File tools/run_app_host_api_tests.ps1 -SkipFileManager -SkipArgus
@@ -648,7 +650,175 @@ function Invoke-NativeMainM2Test {
     }
 }
 
-Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2 native API)"
+function Start-NativeFixtureProcess([string]$appDir, [string]$reportPath, [string]$outPath, [string]$errPath) {
+    Set-Item Env:AGAVE_HOST_TEST_REPORT $reportPath
+    $p = Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f $appDir)) `
+        -WorkingDirectory $root -PassThru -RedirectStandardOutput $outPath -RedirectStandardError $errPath
+    $deadline = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
+        if ((Test-Path -LiteralPath $reportPath) -and @(Read-JsonLines $reportPath).Count -gt 0) {
+            Start-Sleep -Milliseconds 300
+            break
+        }
+        Start-Sleep -Milliseconds 120
+    }
+    return $p
+}
+
+# ---------------------------------------------------------------------------
+# M3: host.secrets (DPAPI-wrapped per-app key + AES-256-GCM store)
+# ---------------------------------------------------------------------------
+function Invoke-NativeSecretsTest {
+    $mainDir = Join-Path $root 'examples\app_host\tests\native-secrets'
+    $readDir = Join-Path $root 'examples\app_host\tests\native-secrets-read'
+    $tamperDir = Join-Path $root 'examples\app_host\tests\native-secrets-fail'
+    $keyfailDir = Join-Path $root 'examples\app_host\tests\native-secrets-keyfail'
+    $runDir = New-RunDir 'native-secrets'
+    $pathsRoot = Join-Path $runDir 'paths'
+    $saved = @{}
+    $proc = $null
+    try {
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+
+        # 1) normal CRUD / concurrency / clear / persistence value
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $mainDir $report (Join-Path $runDir 'out1.txt') (Join-Path $runDir 'err1.txt')
+        $r = @(Read-JsonLines $report) | Where-Object { $_.tag -eq 'native-secrets' } | Select-Object -First 1
+        if (-not $r) {
+            Write-Fail 'native-secrets report' "missing report (exited=$($proc.HasExited))"
+        } else {
+            $d = $r.data
+            $errs = @($d.errors)
+            $okApi = ($d.host -eq $true) -and ($d.realm -eq 'view') -and ($d.hasSecretsApi -eq $true)
+            if ($okApi) { Write-Pass 'native-secrets global host.secrets API in View' }
+            else { Write-Fail 'native-secrets host surface' ($r | ConvertTo-Json -Depth 6 -Compress) }
+
+            $okBasic = ($null -eq $d.getMissing) -and ($d.hasMissing -eq $false) -and
+                ($d.set1 -eq $true) -and ($d.get1 -eq 'secret-value-7f3a9c') -and ($d.has1 -eq $true)
+            if ($okBasic) { Write-Pass 'native-secrets get missing null / set / get roundtrip / has' }
+            else { Write-Fail 'native-secrets basic roundtrip' ($r | ConvertTo-Json -Depth 6 -Compress) }
+
+            $okConc = ($d.concurrentSets -eq 10) -and ($d.concurrentOk -eq $true) -and ($errs.Count -eq 0)
+            if ($okConc) { Write-Pass 'native-secrets concurrent set/get 10 keys complete and intact' }
+            else { Write-Fail 'native-secrets concurrency' ("sets={0} ok={1} errors={2}" -f $d.concurrentSets, $d.concurrentOk, ($errs -join ',')) }
+
+            $okDel = ($d.delete1 -eq $true) -and ($d.deleteAgain -eq $false) -and
+                ($d.hasDeleted -eq $false) -and ($null -eq $d.getDeleted) -and
+                ($d.cleared -eq $true) -and ($d.hasAfterClear -eq $false) -and ($null -eq $d.getAfterClear)
+            if ($okDel) { Write-Pass 'native-secrets delete idempotence / clear' }
+            else { Write-Fail 'native-secrets delete/clear' ($r | ConvertTo-Json -Depth 6 -Compress) }
+
+            $okPersist = ($d.finalSet -eq $true) -and ($d.finalGet -eq 'persist-me-4d2e') -and
+                ($d.badArgCode -eq 'E_BAD_ARG')
+            if ($okPersist) { Write-Pass 'native-secrets persisted value + bad argument rejected' }
+            else { Write-Fail 'native-secrets persistence/bad-arg' ($r | ConvertTo-Json -Depth 6 -Compress) }
+        }
+        $exited1 = Wait-ProcessExit $proc 8
+        if ($exited1 -and $proc.ExitCode -eq 0) { Write-Pass 'native-secrets exits cleanly' }
+        else { Write-Fail 'native-secrets exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 2) on-disk invariants: ciphertext only, key DPAPI-wrapped, no temp leftovers
+        $secDir = Join-Path $pathsRoot 'native-secrets\data\secrets'
+        $keyPath = Join-Path $secDir 'key.dat'
+        $storePath = Join-Path $secDir 'secrets.v1.json'
+        $keyBytes = if (Test-Path -LiteralPath $keyPath) { [IO.File]::ReadAllBytes($keyPath) } else { @() }
+        $storeText = if (Test-Path -LiteralPath $storePath) { [IO.File]::ReadAllText($storePath, [Text.Encoding]::UTF8) } else { '' }
+        $keyText = [Text.Encoding]::UTF8.GetString([byte[]]$keyBytes)
+        $magicOk = ($keyBytes.Length -gt 40) -and ($keyText.StartsWith('AGK1'))
+        $storeObj = $null
+        try { $storeObj = $storeText | ConvertFrom-Json } catch {}
+        $entriesProps = if ($storeObj -and $storeObj.entries) { @($storeObj.entries.PSObject.Properties) } else { @() }
+        $persist = if ($storeObj -and $storeObj.entries) { $storeObj.entries.persist } else { $null }
+        $entryOk = ($null -ne $persist) -and
+            ($persist.nonce -is [string]) -and ($persist.ciphertext -is [string]) -and
+            ($persist.nonce.Length -ge 16) -and ($persist.ciphertext.Length -ge 24)
+        $versionOk = ($storeObj -and $storeObj.version -eq 1 -and $storeObj.appId -eq 'native-secrets')
+        $onlyPersist = ($entriesProps.Count -eq 1) -and ($entriesProps[0].Name -eq 'persist')
+        $leaks = @('secret-value-7f3a9c', 'persist-me-4d2e', 'val-0', 'val-9') |
+            Where-Object { $keyText.Contains($_) -or $storeText.Contains($_) }
+        $tmpLeft = @(Get-ChildItem -LiteralPath $secDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.tmp*' })
+        if ($magicOk -and $versionOk -and $entryOk -and $onlyPersist -and ($leaks.Count -eq 0) -and ($tmpLeft.Count -eq 0)) {
+            Write-Pass 'native-secrets disk: DPAPI key header, GCM entries, no plaintext, no temp files'
+        } else {
+            Write-Fail 'native-secrets disk invariants' ("magic={0} version={1} entry={2} onlyPersist={3} leaks={4} tmp={5}" -f $magicOk, $versionOk, $entryOk, $onlyPersist, ($leaks -join ','), ($tmpLeft.Name -join ','))
+        }
+
+        # 2b) a second process as the same user reads the persisted value back
+        $readReport = Join-Path $runDir 'read.jsonl'
+        $proc = Start-NativeFixtureProcess $readDir $readReport (Join-Path $runDir 'out-read.txt') (Join-Path $runDir 'err-read.txt')
+        $rr = @(Read-JsonLines $readReport) | Where-Object { $_.tag -eq 'native-secrets-read' } | Select-Object -First 1
+        $rd = if ($rr) { $rr.data } else { $null }
+        if ($rd -and ($rd.value -eq 'persist-me-4d2e') -and ($null -eq $rd.error)) {
+            Write-Pass 'native-secrets same-user new process decrypts persisted value'
+        } else {
+            Write-Fail 'native-secrets cross-process read' (($rr | ConvertTo-Json -Depth 6 -Compress))
+        }
+        if (Wait-ProcessExit $proc 8) {} else { Stop-TestProcess $proc }
+
+        # 3) tampered ciphertext must fail closed and leave file intact
+        if ($persist -and $persist.ciphertext) {
+            $origCt = [string]$persist.ciphertext
+            $ctBytes = [Convert]::FromBase64String($origCt)
+            $ctBytes[0] = $ctBytes[0] -bxor 0xFF
+            $badCt = [Convert]::ToBase64String($ctBytes)
+            $corrupt = $storeText.Replace($origCt, $badCt)
+            if ($corrupt -ne $storeText) {
+                [IO.File]::WriteAllText($storePath, $corrupt, [Text.UTF8Encoding]::new($false))
+                $keyBefore = [Convert]::ToBase64String([byte[]]$keyBytes)
+                $report2 = Join-Path $runDir 'tamper.jsonl'
+                $proc = Start-NativeFixtureProcess $tamperDir $report2 (Join-Path $runDir 'out2.txt') (Join-Path $runDir 'err2.txt')
+                $f = @(Read-JsonLines $report2) | Where-Object { $_.tag -eq 'native-secrets-fail' } | Select-Object -First 1
+                $fd = if ($f) { $f.data } else { $null }
+                $allDecryptFail = $fd -and
+                    ($fd.getCode -eq 'E_SECRET_DECRYPT') -and ($fd.setCode -eq 'E_SECRET_DECRYPT') -and
+                    ($fd.hasCode -eq 'E_SECRET_DECRYPT') -and ($fd.clearCode -eq 'E_SECRET_DECRYPT') -and
+                    ($fd.deleteCode -eq 'E_SECRET_DECRYPT')
+                if ($allDecryptFail) { Write-Pass 'native-secrets tampered ciphertext fails closed (get/set/has/clear/delete E_SECRET_DECRYPT)' }
+                else { Write-Fail 'native-secrets tampered ciphertext' (($f | ConvertTo-Json -Depth 6 -Compress)) }
+                $afterText = [IO.File]::ReadAllText($storePath, [Text.Encoding]::UTF8)
+                $afterKey = [Convert]::ToBase64String([IO.File]::ReadAllBytes($keyPath))
+                if (($afterText -ceq $corrupt) -and ($afterKey -eq $keyBefore)) {
+                    Write-Pass 'native-secrets tampered store/key preserved, not silently cleared'
+                } else {
+                    Write-Fail 'native-secrets tampered store preserved' ("storeSame={0} keySame={1}" -f ($afterText -ceq $corrupt), ($afterKey -eq $keyBefore))
+                }
+                if (Wait-ProcessExit $proc 8) {} else { Stop-TestProcess $proc }
+            } else {
+                Write-Fail 'native-secrets tamper setup' 'ciphertext replacement no-op'
+            }
+        } else {
+            Write-Fail 'native-secrets tamper setup' 'persist entry missing on disk'
+        }
+
+        # 4) corrupted key.dat must fail closed for get/set/clear
+        $kfSecDir = Join-Path $pathsRoot 'native-secrets-keyfail\data\secrets'
+        New-Item -ItemType Directory -Force -Path $kfSecDir | Out-Null
+        $kfKey = Join-Path $kfSecDir 'key.dat'
+        $garbage = 'not-a-dpapi-key-file'
+        [IO.File]::WriteAllText($kfKey, $garbage, [Text.UTF8Encoding]::new($false))
+        $report3 = Join-Path $runDir 'keyfail.jsonl'
+        $proc = Start-NativeFixtureProcess $keyfailDir $report3 (Join-Path $runDir 'out3.txt') (Join-Path $runDir 'err3.txt')
+        $kf = @(Read-JsonLines $report3) | Where-Object { $_.tag -eq 'native-secrets-keyfail' } | Select-Object -First 1
+        $kfd = if ($kf) { $kf.data } else { $null }
+        $kfOk = $kfd -and ($kfd.getCode -eq 'E_SECRET_DECRYPT') -and
+            ($kfd.setCode -eq 'E_SECRET_DECRYPT') -and ($kfd.clearCode -eq 'E_SECRET_DECRYPT')
+        if ($kfOk) { Write-Pass 'native-secrets corrupted key fails closed (get/set/clear E_SECRET_DECRYPT)' }
+        else { Write-Fail 'native-secrets corrupted key' (($kf | ConvertTo-Json -Depth 6 -Compress)) }
+        $kfAfter = if (Test-Path -LiteralPath $kfKey) { [IO.File]::ReadAllText($kfKey, [Text.Encoding]::UTF8) } else { '' }
+        if ($kfAfter -ceq $garbage) { Write-Pass 'native-secrets corrupted key file preserved for diagnosis' }
+        else { Write-Fail 'native-secrets corrupted key preserved' 'key.dat was modified' }
+        if (Wait-ProcessExit $proc 8) {} else { Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1/M2/M3 native API)"
 if ($EngineGateOnly) {
     Invoke-EngineGate
 } else {
@@ -660,6 +830,7 @@ if ($EngineGateOnly) {
         Invoke-BadManifestTest
         Invoke-NativeM2Test
         Invoke-NativeMainM2Test
+        Invoke-NativeSecretsTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression }
