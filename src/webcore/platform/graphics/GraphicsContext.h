@@ -165,6 +165,7 @@ namespace WebCore {
 
         void setShadow(const IntSize&, int blur, const Color&);
         void clearShadow();
+        void setShadowOcclusion(const IntRect&);
 
         void initFocusRing(int width, int offset);
         void addFocusRingRect(const IntRect&);

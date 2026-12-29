@@ -164,6 +164,7 @@ public:
     virtual void clear_masking(void) = 0;
 
     // shadow
+    virtual void set_shadow_occlusion(int x1, int y1, int x2, int y2) = 0;
     virtual bool begin_shadow(const rect_s& rc) = 0;
     virtual bool try_apply_shadow_cache(const rect_s& r, scalar x, scalar y,
                                         unsigned long long cache_key) = 0;

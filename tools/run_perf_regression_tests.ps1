@@ -31,6 +31,9 @@
 #   transform_rect AGB_TRANSFORM_RECT=1 and =0 must render identical pixels for
 #                  an animated transform, while =1 keeps the damage area bounded
 #                  to old+new transformed boxes instead of growing from origin.
+#   shadow_occlude AGB_SHADOW_OCCLUDE=1 and =0 must render identical pixels for
+#                  a card whose opaque background covers the box-shadow interior
+#                  (skip blending the shadow under the opaque background).
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -237,6 +240,21 @@ $tr0Areas = @([regex]::Matches($tr0.Log, '\[dirty\][^\r\n]*') | ForEach-Object {
 $trMax = if ($trAreas.Count -gt 0) { ($trAreas | Measure-Object -Maximum).Maximum } else { 999999 }
 $tr0Max = if ($tr0Areas.Count -gt 0) { ($tr0Areas | Measure-Object -Maximum).Maximum } else { 0 }
 Check 'transform_rect: animated damage stays bounded' ($trAreas.Count -ge 20 -and $trMax -le 33000 -and $tr0Max -gt 50000) "bounded max clipsum=$trMax, legacy max clipsum=$tr0Max"
+
+# --- shadow_occlude -----------------------------------------------------------
+# A solid opaque rounded background covers the interior of the element's own
+# box-shadow; skipping the shadow blend under it must leave final pixels intact.
+$so1 = RunProbe -Name 'shadow_occlude_on' -Url $shadowUrl -Env @{ AGB_SHADOW_OCCLUDE = '1'; AGB_SHADOW_CACHE = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+$so0 = RunProbe -Name 'shadow_occlude_off' -Url $shadowUrl -Env @{ AGB_SHADOW_OCCLUDE = '0'; AGB_SHADOW_CACHE = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+Check 'shadow_occlude: probes exit 0 with screenshots' ($so1.Code -eq 0 -and $so0.Code -eq 0 -and (Test-Path $so1.Shot) -and (Test-Path $so0.Shot)) "codes $($so1.Code)/$($so0.Code)"
+if ((Test-Path $so1.Shot) -and (Test-Path $so0.Shot)) {
+    $h1 = (Get-FileHash $so1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $so0.Shot -Algorithm SHA256).Hash
+    Check 'shadow_occlude: skipped-shadow pixels == full-blend pixels' ($h1 -eq $h0) "hashes differ"
+}
+$soLines = @([regex]::Matches($so1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value })
+$soFrames = @($soLines | Where-Object { $_ -match 'clipsum=186816' })
+Check 'shadow_occlude: occluded card repaint frames observed' ($soFrames.Count -ge 5) "card repaint frames: $($soFrames.Count)"
 
 if ($failures -gt 0) {
     Write-Host "PERF REGRESSION FAILED ($failures)"

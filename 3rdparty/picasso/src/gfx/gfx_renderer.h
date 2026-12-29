@@ -313,6 +313,61 @@ public:
         }
     }
 
+    /* Blend `from` at (dx, dy) like blend_from(), but leave the destination
+     * pixels inside the inclusive rectangle [ex1..ex2] x [ey1..ey2] untouched.
+     * Used to skip compositing a blurred shadow underneath the element's own
+     * opaque background, which is painted over those pixels right after.
+     * Path clipping falls back to the regular full blend. */
+    template <typename SrcPixelFormatRenderer>
+    void blend_from_skip_rect(const SrcPixelFormatRenderer& from, int dx, int dy,
+                              int ex1, int ey1, int ex2, int ey2)
+    {
+        if (m_is_path_clip) {
+            blend_from(from, 0, dx, dy);
+            return;
+        }
+
+        int sw = (int)from.width();
+        int sh = (int)from.height();
+        int x0 = dx > m_clip_rect.x1 ? dx : m_clip_rect.x1;
+        int x1 = dx + sw - 1 < m_clip_rect.x2 ? dx + sw - 1 : m_clip_rect.x2;
+        int y0 = dy > m_clip_rect.y1 ? dy : m_clip_rect.y1;
+        int y1 = dy + sh - 1 < m_clip_rect.y2 ? dy + sh - 1 : m_clip_rect.y2;
+        if (x0 > x1 || y0 > y1)
+            return;
+
+        for (int y = y0; y <= y1; y++) {
+            int sy = y - dy;
+            typename SrcPixelFormatRenderer::row_data rw = from.row(sy);
+            if (!rw.ptr)
+                continue;
+
+            int lx0 = x0;
+            int lx1 = x1;
+            int sx0 = lx0 - dx;
+            int sx1 = lx1 - dx;
+            if (rw.x1 > sx0) sx0 = rw.x1;
+            if (rw.x2 < sx1) sx1 = rw.x2;
+            if (sx0 > sx1)
+                continue;
+            lx0 = sx0 + dx;
+            lx1 = sx1 + dx;
+
+            if (y >= ey1 && y <= ey2 && ex1 <= lx1 && ex2 >= lx0) {
+                int le = ex1 - 1;
+                if (le > lx1) le = lx1;
+                if (le >= lx0)
+                    m_pixfmt->blend_from(from, lx0, y, lx0 - dx, sy, le - lx0 + 1, cover_full);
+                int rs = ex2 + 1;
+                if (rs < lx0) rs = lx0;
+                if (rs <= lx1)
+                    m_pixfmt->blend_from(from, rs, y, rs - dx, sy, lx1 - rs + 1, cover_full);
+            } else {
+                m_pixfmt->blend_from(from, lx0, y, lx0 - dx, sy, lx1 - lx0 + 1, cover_full);
+            }
+        }
+    }
+
     void blend_hline(int x1, int y, int x2, const color_type& c, cover_type cover)
     {
         normalize(x1, x2);

@@ -582,6 +582,37 @@ void PICAPI ps_set_shadow(ps_context* ctx, float x, float y, float b)
     ctx->state->shadow.x_offset = FLT_TO_SCALAR(x);
     ctx->state->shadow.y_offset = FLT_TO_SCALAR(y);
     ctx->state->shadow.blur = FLT_TO_SCALAR(b);
+    ctx->state->shadow.use_occluder = false;
+    global_status = STATUS_SUCCEED;
+}
+
+void PICAPI ps_set_shadow_occlusion(ps_context* ctx, const ps_rect* r)
+{
+    if (!picasso::is_valid_system_device()) {
+        global_status = STATUS_DEVICE_ERROR;
+        return;
+    }
+
+    if (!ctx) {
+        global_status = STATUS_INVALID_ARGUMENT;
+        return;
+    }
+
+    if (!r || r->w <= 0 || r->h <= 0) {
+        ctx->state->shadow.use_occluder = false;
+        ctx->state->shadow.occ_x1 = 0;
+        ctx->state->shadow.occ_y1 = 0;
+        ctx->state->shadow.occ_x2 = -1;
+        ctx->state->shadow.occ_y2 = -1;
+        global_status = STATUS_SUCCEED;
+        return;
+    }
+
+    ctx->state->shadow.use_occluder = true;
+    ctx->state->shadow.occ_x1 = (int)(r->x);
+    ctx->state->shadow.occ_y1 = (int)(r->y);
+    ctx->state->shadow.occ_x2 = (int)(r->x + r->w) - 1;
+    ctx->state->shadow.occ_y2 = (int)(r->y + r->h) - 1;
     global_status = STATUS_SUCCEED;
 }
 

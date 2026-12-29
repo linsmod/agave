@@ -1708,6 +1708,37 @@ void RenderObject::paintBoxShadow(GraphicsContext* context, int tx, int ty, int 
     /* The spread radius grows (or shrinks) the shadow shape before the blur
      * is applied; the box itself is still cut out of the result. */
     int spread = s->boxShadow()->spread;
+    /* The element's own solid opaque background is painted right after this
+     * shadow and covers the interior of its rounded border box. Skip blending
+     * the blurred shadow layer over a safely inset rectangle of that interior;
+     * the pixels are overwritten by the background anyway. Only plain solid
+     * backgrounds clipped to the border box, with no background image and no
+     * group/element translucency, are eligible. AGB_SHADOW_OCCLUDE=0 disables
+     * the hint for A/B pixel comparison. */
+    static int occlude_enabled = -1;
+    if (occlude_enabled < 0) {
+        const char* env = getenv("AGB_SHADOW_OCCLUDE");
+        occlude_enabled = !(env && env[0] == '0');
+    }
+    if (occlude_enabled && begin && end && spread <= 0 && !isBody()
+        && s->opacity() >= 1.0f && s->backgroundClip() == BGBORDER
+        && s->backgroundLayers() && !s->backgroundLayers()->hasImage()) {
+        const Color& bg = s->backgroundColor();
+        if (bg.isValid() && bg.alpha() == 255) {
+            IntSize tl = s->borderTopLeftRadius();
+            IntSize tr = s->borderTopRightRadius();
+            IntSize bl = s->borderBottomLeftRadius();
+            IntSize br = s->borderBottomRightRadius();
+            s->scaledBorderRadii(w, h, tl, tr, bl, br);
+            int maxRx = max(max(tl.width(), tr.width()), max(bl.width(), br.width()));
+            int maxRy = max(max(tl.height(), tr.height()), max(bl.height(), br.height()));
+            int insetX = maxRx + 2;
+            int insetY = maxRy + 2;
+            IntRect inner(tx + insetX, ty + insetY, w - 2 * insetX, h - 2 * insetY);
+            if (inner.width() >= 8 && inner.height() >= 8)
+                context->setShadowOcclusion(inner);
+        }
+    }
     IntRect shadowRect(rect);
     if (spread)
         shadowRect.inflate(spread);

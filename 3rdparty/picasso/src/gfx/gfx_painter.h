@@ -244,6 +244,11 @@ public:
         , m_draw_shadow(false)
         , m_shadow_area(0, 0, 0, 0)
         , m_shadow_buffer(0)
+        , m_occ_active(false)
+        , m_occ_x1(0)
+        , m_occ_y1(0)
+        , m_occ_x2(-1)
+        , m_occ_y2(-1)
     {
     }
 
@@ -283,6 +288,7 @@ public:
 
     virtual void apply_blur(scalar blur);
 
+    virtual void set_shadow_occlusion(int x1, int y1, int x2, int y2);
     virtual bool begin_shadow(const rect_s& rc);
     virtual bool try_apply_shadow_cache(const rect_s& r, scalar x, scalar y,
                                         unsigned long long cache_key);
@@ -401,6 +407,8 @@ private:
     renderer_base_type m_rb;
     //shadow
     bool m_draw_shadow;
+    bool m_occ_active;
+    int m_occ_x1, m_occ_y1, m_occ_x2, m_occ_y2;
     rect_s m_shadow_area;
     byte* m_shadow_buffer;
     gfx_rendering_buffer m_shadow_rb;
@@ -1120,6 +1128,24 @@ inline void gfx_painter<Pixfmt>::clear_masking(void)
 }
 
 template <typename Pixfmt>
+inline void gfx_painter<Pixfmt>::set_shadow_occlusion(int x1, int y1, int x2, int y2)
+{
+    if (x2 < x1 || y2 < y1) {
+        m_occ_active = false;
+        m_occ_x1 = 0;
+        m_occ_y1 = 0;
+        m_occ_x2 = -1;
+        m_occ_y2 = -1;
+        return;
+    }
+    m_occ_active = true;
+    m_occ_x1 = x1;
+    m_occ_y1 = y1;
+    m_occ_x2 = x2;
+    m_occ_y2 = y2;
+}
+
+template <typename Pixfmt>
 inline bool gfx_painter<Pixfmt>::begin_shadow(const rect_s& rc)
 {
     m_draw_shadow = true;
@@ -1162,9 +1188,13 @@ inline bool gfx_painter<Pixfmt>::try_apply_shadow_cache(const rect_s& r, scalar 
     //Note: unclipped mode applies the current context clip from m_rb while
     //blending; legacy clipped mode used a fresh unclipped renderer because
     //the cached layer already contained the clip.
-    if (gfx_shadow_reuse_enabled())
-        m_rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
-    else {
+    if (gfx_shadow_reuse_enabled()) {
+        if (m_occ_active)
+            m_rb.blend_from_skip_rect(cached_fmt, iround(x + r.x1), iround(y + r.y1),
+                                      m_occ_x1, m_occ_y1, m_occ_x2, m_occ_y2);
+        else
+            m_rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    } else {
         renderer_base_type rb(m_fmt);
         rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
     }
@@ -1217,9 +1247,13 @@ inline void gfx_painter<Pixfmt>::apply_shadow(abstract_raster_adapter* rs,
     }
 
     //Apply the current paint clip while blending the cached/shadow layer.
-    if (gfx_shadow_reuse_enabled())
-        m_rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
-    else {
+    if (gfx_shadow_reuse_enabled()) {
+        if (m_occ_active)
+            m_rb.blend_from_skip_rect(m_shadow_fmt, iround(x + r.x1), iround(y + r.y1),
+                                      m_occ_x1, m_occ_y1, m_occ_x2, m_occ_y2);
+        else
+            m_rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    } else {
         //Note: legacy shadow layer already contained the clip.
         renderer_base_type rb(m_fmt);
         rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));

@@ -70,6 +70,7 @@ EXPORTS
     ps_reset_line_dash
     ps_set_shadow
     ps_set_shadow_color
+    ps_set_shadow_occlusion
     ps_reset_shadow
     ps_set_composite_operator
     ps_set_filter

@@ -351,6 +351,11 @@ void painter::render_shadow(context_state* state, const graphic_path& p, bool fi
         m_impl->set_composite(state->composite);
 
         bool reuse = shadow_reuse_enabled();
+        if (state->shadow.use_occluder)
+            m_impl->set_shadow_occlusion(state->shadow.occ_x1, state->shadow.occ_y1,
+                                         state->shadow.occ_x2, state->shadow.occ_y2);
+        else
+            m_impl->set_shadow_occlusion(0, 0, -1, -1);
         unsigned long long cache_key = shadow_cache_key(state, p, mtx, method, rect, !reuse);
         if (m_impl->try_apply_shadow_cache(rect, state->shadow.x_offset,
                                            state->shadow.y_offset, cache_key)) {

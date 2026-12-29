@@ -1487,6 +1487,14 @@ PEXPORT void PICAPI ps_set_shadow(ps_context* ctx, float x_offset, float y_offse
 PEXPORT void PICAPI ps_set_shadow_color(ps_context* ctx, const ps_color* color);
 
 /**
+ * \fn void ps_set_shadow_occlusion(ps_context* ctx, const ps_rect* rect)
+ * \brief Marks a device-space rectangle that an opaque background will paint
+ *        over after the shadow, so shadow blending there can be skipped.
+ *        Pass NULL (or an empty rect) to clear.
+ */
+PEXPORT void PICAPI ps_set_shadow_occlusion(ps_context* ctx, const ps_rect* rect);
+
+/**
  * \fn void ps_reset_shadow(ps_context* ctx)
  * \brief Disables shadowing in a context.
  *
