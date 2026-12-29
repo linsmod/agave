@@ -18,6 +18,20 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function settleFor(app) {
+  await app.whenIdle();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+function key(app, k, { ctrl = false, alt = false } = {}) {
+  document.dispatchEvent(new KeyboardEvent('keydown', {
+    key: k, bubbles: true, composed: true, ctrlKey: ctrl, altKey: alt,
+  }));
+}
+
 function shadowOf(host) {
   return host && host.shadowRoot ? host.shadowRoot : null;
 }
@@ -113,7 +127,7 @@ export async function runHostSelfTest(app, host) {
         + ` err=${app._hostError || model.error} cur=${app._currentId} mcur=${model.currentId}`
         + ` listHidden=${app.listView.el.hidden} gridHidden=${app.gridView.el.hidden}]`);
     }
-    assert(app._titleEl.textContent === (rootName || '根目录'), `标题应为 ${rootName}，实际 ${app._titleEl.textContent}`);
+    assert(app._folderTitle === (rootName || '根目录'), `文件夹标题应为 ${rootName}，实际 ${app._folderTitle}`);
     const controls = document.querySelector('[data-fm="window-controls"]');
     assert(controls, '缺少窗口控制按钮组');
     assert(controls.querySelectorAll('.fm-win-btn').length === 3, '窗口控制按钮应为 3 个');
@@ -124,6 +138,83 @@ export async function runHostSelfTest(app, host) {
     overview.window = st;
     const crumbs = app.crumb.items || [];
     assert(crumbs.length === 1 && crumbs[0].id === 'root', '根目录面包屑应显示 root');
+
+    // Windows 风格骨架断言（host 模式）
+    assert(document.querySelector('[data-fm="command-bar"]'), '缺少命令栏');
+    assert(document.querySelector('[data-fm="address-bar"]'), '缺少地址栏');
+    assert(document.querySelector('[data-fm="location-list"]'), '左栏缺少位置列表');
+    assert(document.querySelector('[data-fm="tree-toggle"]'), '左栏缺少文件夹树折叠开关');
+    assert(document.querySelector('[data-fm="open-folder"]'), '位置栏缺少“打开文件夹…”入口');
+    assert(!document.querySelector('[data-fm="recursive"]'), '不应再有“仅当前目录”复选框');
+    assert(!document.querySelector('[data-fm="center-title"]'), '不应再有中栏大标题');
+    assert(!document.querySelector('[data-fm="center-stats"]'), '不应再有中栏统计行');
+    const cols = [...app._colsEl.querySelectorAll('.fm-col')].map((b) => b.dataset.fmCol).join(',');
+    assert(cols === 'name,mtime,kind,size', `列头顺序：${cols}`);
+    assert(app._detailEl && app._detailEl.hidden === true, '详细信息窗格默认应隐藏');
+    assert(app._logDrawer && app._logDrawer.hidden === true, '操作记录抽屉默认应隐藏');
+    assert(app._statusExtra && app.progress.el.parentNode === app._statusExtra, '进度条应在状态栏右侧');
+    assert(document.querySelector('[data-fm="log-toggle"]'), '状态栏缺少操作记录入口');
+    assert(!app.props.el.querySelector('input'), '只读属性区不应有输入框');
+  });
+
+  await run('inline rename via F2 keeps disk and UI in sync', async () => {
+    await app.navigate('root');
+    const probe = model.idOf('notes.txt');
+    assert(probe, '缺少 notes.txt');
+    app._selection.select([probe]);
+    key(app, 'F2');
+    assert(app._inlineEdit && app._inlineEdit.id === probe, 'F2 应进入行内重命名');
+    assert(!app._hasModal(), '行内重命名不应弹模态框');
+    const lvRoot = shadowOf(app.listView.el);
+    const input = lvRoot ? lvRoot.querySelector('.fm-inline-input') : null;
+    assert(input && input.value === 'notes.txt', '行内输入框应预填原文件名');
+    input.value = 'notes-renamed.txt';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+    await settleFor(app);
+    assert(app._inlineEdit === null, '提交后应退出行内编辑');
+    assert(rowNames(app).includes('notes-renamed.txt') && !rowNames(app).includes('notes.txt'), 'UI 应更新为 notes-renamed.txt');
+    const renamed = await host.list('');
+    assert(renamed.ok && hasName(renamed.entries, 'notes-renamed.txt') && !hasName(renamed.entries, 'notes.txt'), '磁盘应更新为 notes-renamed.txt');
+    const back = await model.rename(model.idOf('notes-renamed.txt'), 'notes.txt');
+    assert(back && back.ok, `恢复原文件名失败：${back && back.message}`);
+    await settleFor(app);
+    assert(rowNames(app).includes('notes.txt'), '恢复后 UI 应显示 notes.txt');
+  });
+
+  await run('detail pane (F9) & log drawer toggle', async () => {
+    app._setDetailOpen(false);
+    app._setLogOpen(false);
+    key(app, 'F9');
+    assert(app._detailOpen === true && app._detailEl.hidden === false, 'F9 应打开详细信息窗格');
+    const first = await host.list('');
+    assert(first.ok && first.entries.length, '根目录应有项目');
+    const probe = model.idOf('notes.txt');
+    assert(probe, '缺少 notes.txt');
+    app._selection.select([probe]);
+    const dd = app.props.el.querySelector('[data-fm-prop="name"]');
+    assert(dd && dd.textContent === 'notes.txt', `属性名称应只读显示 notes.txt，实际 ${dd && dd.textContent}`);
+    assert(!app.props.el.querySelector('input'), '属性区不应有可编辑输入框');
+    app._setDetailOpen(false);
+    assert(app._detailEl.hidden === true, '关闭后详细信息应隐藏');
+    const logBtn = document.querySelector('[data-fm="log-toggle"]');
+    assert(logBtn, '缺少操作记录入口');
+    logBtn.click();
+    assert(app._logOpen === true && app._logDrawer.hidden === false, '入口应展开操作记录抽屉');
+    logBtn.click();
+    assert(app._logOpen === false && app._logDrawer.hidden === true, '再次点击应收起');
+    app._selection.clear();
+  });
+
+  await run('path entry (Ctrl+L) navigates inside root', async () => {
+    await app.navigate('root');
+    key(app, 'l', { ctrl: true });
+    assert(app._pathEditing === true, 'Ctrl+L 应进入路径输入');
+    await app._commitPathEdit('docs/build');
+    await settleFor(app);
+    assert(app._currentId === model.idOf('docs/build'), `应跳到 docs/build，实际 ${app._currentId}`);
+    assert(rowNames(app).includes('deep'), 'docs/build UI 缺少 deep');
+    await app._onTree({ action: 'collapse', id: model.idOf('docs/build') });
+    await app.navigate('root');
   });
 
   await run('direct OS reads: re-list sees external change immediately', async () => {

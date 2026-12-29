@@ -1,75 +1,196 @@
 /*!
- * file-manager.css · 文件管理器应用层布局
+ * file-manager.css · 文件管理器应用层布局（Windows 11 资源管理器风格）
  * ------------------------------------------------------------------
- * 只负责"应用自己的 DOM"：工具栏排布、中栏四列、右栏预览、底栏日志、
- * 浮层容器与窄屏回退。控件外观仍在各自 Shadow DOM 里，这里不碰。
- * 颜色/尺寸全部走 --wb-*，不写死色值。
+ * 只负责"应用自己的 DOM"：顶部命令栏 + 地址栏、单导航窗格、列头、按需的
+ * 详细信息窗格与操作记录抽屉、状态栏附加区、浮层容器与窄屏回退。
+ * 控件外观仍在各自 Shadow DOM 里，这里不碰；颜色/尺寸走 --wb-*，仅在本应用
+ * 作用域内把强调色换成 Windows 深色主题的蓝色。
  */
 
 html, body { height: 100%; }
 [hidden] { display: none !important; }
 
-/* ── 顶部工具栏 ─────────────────────────────────────────────── */
+/* ── 外壳栅格覆写：top/bottom 自适应高度，右列随详情面板收起 ── */
 
-[data-wb-area="top"] .st-title {
-  flex: 0 0 auto;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--wb-txt-2);
-  font-weight: 600;
-  letter-spacing: .04em;
+#wb-app,
+[data-wb-shell] {
+  --wb-lib-w: 224px;
+  --wb-accent: #4cc2ff;
+  --wb-accent-hi: #7fd4ff;
+  --wb-accent-dim: rgba(76, 194, 255, .18);
+  --wb-accent-line: rgba(76, 194, 255, .55);
+  --wb-on-accent: #0a1a24;
+  grid-template-columns: var(--wb-lib-w) minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto var(--wb-status-h);
+  grid-template-areas:
+    "top    top    top"
+    "left   center right"
+    "bottom bottom bottom"
+    "status status status";
 }
 
-.fm-topbar {
-  flex: 1 1 auto;
+[data-wb-area="top"] .st-title { display: none !important; }
+
+/* ── 顶部：命令栏 + 地址栏 ─────────────────────────────────── */
+
+[data-wb-area="top"] {
+  display: block;
+  padding: 0;
+  background: var(--wb-bg-1);
+  border-bottom: 1px solid var(--wb-line);
+  -webkit-app-region: drag;
+}
+
+.fm-top {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+}
+
+.fm-cmdbar {
   display: flex;
   align-items: center;
-  gap: var(--wb-gap);
+  gap: 2px;
+  height: 44px;
+  padding: 0 0 0 8px;
+  min-width: 0;
+  --wb-ctl-h: 32px;
+  --wb-ctl-h-s: 28px;
+  -webkit-app-region: drag;
 }
+.fm-cmdbar > * { -webkit-app-region: no-drag; }
+
+.fm-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-txt);
+  font: inherit;
+  font-size: var(--wb-fs-s);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fm-cmd:hover { background: var(--wb-bg-3); }
+.fm-cmd-ico,
+.fm-cmd-chev { display: inline-flex; align-items: center; color: var(--wb-txt-2); }
+.fm-cmd-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 20px;
+  margin: 0 6px;
+  background: var(--wb-line);
+}
+.fm-cmd-spacer { flex: 1 1 auto; min-width: 8px; height: 100%; }
+.fm-cmd-btn,
+.fm-view-menu { flex: 0 0 auto; }
+
+.fm-search {
+  flex: 0 1 260px;
+  width: 260px;
+  min-width: 110px;
+}
+
+.fm-win-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  margin-left: 4px;
+  -webkit-app-region: no-drag;
+}
+.fm-win-btn {
+  width: 46px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wb-txt-2);
+  cursor: pointer;
+}
+.fm-win-btn:hover { background: var(--wb-bg-3); color: var(--wb-txt); }
+.fm-win-btn[data-fm="win-close"]:hover { background: #c42b1c; color: #fff; }
+
+.fm-addrbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 10px 4px 8px;
+  min-width: 0;
+  --wb-ctl-h: 28px;
+  --wb-ctl-h-s: 28px;
+  -webkit-app-region: drag;
+}
+.fm-addrbar > * { -webkit-app-region: no-drag; }
 
 .fm-nav {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
 }
+
+.fm-addr {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 4px;
+  border: 1px solid var(--wb-line);
+  border-radius: 6px;
+  background: var(--wb-bg-2);
+  overflow: hidden;
+}
+.fm-addr:focus-within { border-color: var(--wb-accent-line); }
 
 .fm-crumb {
   flex: 1 1 auto;
-  min-width: 96px;
+  min-width: 0;
   overflow: hidden;
 }
-
-.fm-search {
-  flex: 0 1 220px;
-  width: 220px;
-  min-width: 90px;
+.fm-path-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
 }
 
-.fm-recursive,
 .fm-view-switch { flex: 0 0 auto; }
 
-/* ── 左栏 ─────────────────────────────────────────────────── */
+.fm-tbtn {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-txt-2);
+  cursor: pointer;
+}
+.fm-tbtn:hover { background: var(--wb-bg-3); color: var(--wb-txt); }
+.fm-tbtn.is-on { background: var(--wb-accent-dim); color: var(--wb-accent-hi); }
 
-.fm-left {
+/* ── 左栏：单一导航窗格 ─────────────────────────────────────── */
+
+.fm-side {
   height: 100%;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  box-sizing: border-box;
   overflow: auto;
-}
-
-.fm-loc-panel,
-.fm-left-panel {
-  flex: 0 0 auto;
-  height: auto;
-  min-height: 0;
+  padding: 6px 6px 10px;
+  box-sizing: border-box;
 }
 
 .fm-loc-list {
@@ -79,22 +200,23 @@ html, body { height: 100%; }
 }
 
 .fm-loc-group {
-  padding: 6px 4px 2px;
+  padding: 10px 8px 4px;
   color: var(--wb-txt-3);
   font-size: var(--wb-fs-xs);
   font-weight: 600;
-  letter-spacing: .04em;
 }
 
 .fm-loc-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 5px 8px;
+  min-height: 30px;
+  padding: 3px 8px 3px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   background: transparent;
   color: var(--wb-txt-2);
   font: inherit;
@@ -102,28 +224,28 @@ html, body { height: 100%; }
   text-align: left;
   cursor: pointer;
 }
-
-.fm-loc-item:hover:not(:disabled) {
-  background: var(--wb-bg-3);
-  color: var(--wb-txt);
-}
-
+.fm-loc-item:hover:not(:disabled) { background: var(--wb-bg-3); color: var(--wb-txt); }
 .fm-loc-item.is-active {
-  background: color-mix(in srgb, var(--wb-accent) 16%, transparent);
+  background: color-mix(in srgb, var(--wb-txt) 8%, transparent);
   color: var(--wb-txt);
 }
-
-.fm-loc-item:disabled {
-  opacity: .45;
-  cursor: default;
+.fm-loc-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--wb-accent);
 }
+.fm-loc-item:disabled { opacity: .45; cursor: default; }
 
 .fm-loc-ico {
   flex: 0 0 auto;
   display: inline-flex;
   color: var(--wb-txt-3);
 }
-
 .fm-loc-item.is-active .fm-loc-ico { color: var(--wb-accent); }
 
 .fm-loc-text {
@@ -132,14 +254,12 @@ html, body { height: 100%; }
   min-width: 0;
   gap: 1px;
 }
-
 .fm-loc-name,
 .fm-loc-sub {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 .fm-loc-sub {
   color: var(--wb-txt-3);
   font-size: 11px;
@@ -150,23 +270,50 @@ html, body { height: 100%; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  margin-top: 6px;
-  padding: 6px 8px;
-  border: 1px dashed var(--wb-line);
-  border-radius: 6px;
+  height: 30px;
+  margin-top: 4px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--wb-txt-2);
   font: inherit;
   font-size: var(--wb-fs-s);
+  text-align: left;
   cursor: pointer;
 }
+.fm-loc-open:hover { background: var(--wb-bg-3); color: var(--wb-txt); }
 
-.fm-loc-open:hover {
-  background: var(--wb-bg-3);
-  color: var(--wb-txt);
+.fm-tree-section {
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--wb-line);
 }
+.fm-tree-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-txt-3);
+  font: inherit;
+  font-size: var(--wb-fs-xs);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.fm-tree-toggle:hover { background: var(--wb-bg-3); color: var(--wb-txt-2); }
+.fm-tree-chev { display: inline-flex; transition: transform .12s ease; }
+.fm-tree-toggle[data-collapsed="true"] .fm-tree-chev { transform: rotate(-90deg); }
+.fm-tree-wrap { min-height: 0; }
 
-/* ── 中栏 ─────────────────────────────────────────────────── */
+/* ── 中栏：列头 + 列表/网格 ─────────────────────────────────── */
+
+[data-wb-area="center"] { background: var(--wb-bg-0); }
 
 .fm-center {
   position: absolute;
@@ -177,47 +324,45 @@ html, body { height: 100%; }
   min-height: 0;
 }
 
-.fm-center-head {
+.fm-searchbar {
   flex: 0 0 auto;
-  padding: 8px 4px 0;
-  border-bottom: 1px solid var(--wb-line);
-  background: color-mix(in srgb, var(--wb-bg-1) 42%, transparent);
-}
-
-.fm-center-top {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 10px;
-  min-width: 0;
-  padding: 0 8px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-bg-1));
+  border-bottom: 1px solid var(--wb-line);
+  color: var(--wb-txt-2);
+  font-size: var(--wb-fs-s);
 }
-
-.fm-center-title {
+.fm-searchbar-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.fm-link {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--wb-line);
+  border-radius: 4px;
+  background: transparent;
   color: var(--wb-txt);
-  font-size: var(--wb-fs-l);
-  font-weight: 600;
-}
-
-.fm-center-stats {
-  flex: 0 0 auto;
-  color: var(--wb-txt-3);
+  font: inherit;
   font-size: var(--wb-fs-xs);
-  white-space: nowrap;
+  cursor: pointer;
 }
+.fm-link:hover { background: var(--wb-bg-3); }
 
 .fm-cols {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: var(--fm-list-cols);
   gap: 8px;
-  padding: 5px 8px 4px;
-  margin-top: 4px;
+  padding: 8px 18px 6px;
+  border-bottom: 1px solid var(--wb-line);
+  background: var(--wb-bg-0);
 }
-
 .fm-col {
   display: flex;
   align-items: center;
@@ -229,19 +374,26 @@ html, body { height: 100%; }
   background: transparent;
   color: var(--wb-txt-3);
   font: inherit;
-  font-size: var(--wb-fs-2xs);
-  letter-spacing: .04em;
+  font-size: var(--wb-fs-xs);
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
 }
-
 .fm-col:hover { color: var(--wb-txt); }
-.fm-col[data-active="true"] { color: var(--wb-accent-hi); }
+.fm-col[data-active="true"] { color: var(--wb-txt); font-weight: 600; }
 .fm-col[data-fm-col="size"] { justify-content: flex-end; }
-.fm-col[data-fm-col="mtime"] { font-family: var(--wb-mono); display: var(--fm-mtime-disp); }
+.fm-col[data-fm-col="mtime"] { display: var(--fm-mtime-disp); }
 .fm-col[data-fm-col="kind"] { display: var(--fm-kind-disp); }
 .fm-col-icon { display: inline-flex; }
+
+.fm-center-msg {
+  flex: 0 0 auto;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--wb-line);
+  color: var(--wb-txt-3);
+  font-size: var(--wb-fs-xs);
+}
+.fm-center-msg[data-error="true"] { color: var(--wb-danger); }
 
 .fm-viewport {
   position: relative;
@@ -249,7 +401,7 @@ html, body { height: 100%; }
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 0 4px 8px;
+  padding: 4px 6px 8px;
 }
 
 .fm-list { width: 100%; }
@@ -264,10 +416,40 @@ html, body { height: 100%; }
   max-width: 380px;
 }
 
-/* ── 右栏 ─────────────────────────────────────────────────── */
+/* ── 右栏：详细信息（默认隐藏，F9 / 命令栏按钮切换） ────────── */
 
-.fm-right-panel {
-  min-height: 100%;
+[data-wb-area="right"] {
+  background: transparent;
+  border-left: 0;
+  overflow: hidden;
+}
+
+.fm-detail {
+  width: 296px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background: var(--wb-bg-1);
+  border-left: 1px solid var(--wb-line);
+}
+.fm-detail-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 4px 14px;
+}
+.fm-detail-title {
+  color: var(--wb-txt);
+  font-size: var(--wb-fs-s);
+  font-weight: 600;
+}
+.fm-detail-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 12px;
 }
 
 .fm-preview {
@@ -278,12 +460,17 @@ html, body { height: 100%; }
   padding: 14px 10px 8px;
   min-width: 0;
 }
-
 .fm-preview-icon {
   display: inline-flex;
-  color: var(--wb-accent);
+  color: var(--wb-txt-3);
 }
-
+.fm-preview-icon[data-kind="folder"] { color: #e8b64c; }
+.fm-preview-icon[data-kind="image"] { color: #6cc7ff; }
+.fm-preview-icon[data-kind="archive"] { color: #c7a2ff; }
+.fm-preview-icon[data-kind="doc"] { color: #9dc8f2; }
+.fm-preview-icon[data-kind="audio"] { color: #f08fb0; }
+.fm-preview-icon[data-kind="video"] { color: #b39dff; }
+.fm-preview-icon[data-kind="app"] { color: #8ce39b; }
 .fm-preview-name {
   max-width: 100%;
   color: var(--wb-txt);
@@ -293,48 +480,102 @@ html, body { height: 100%; }
   word-break: break-all;
 }
 
+.fm-props {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 8px 10px;
+  margin: 0;
+  padding: 10px 14px 4px;
+  border-top: 1px solid var(--wb-line);
+  font-size: var(--wb-fs-xs);
+}
+.fm-props dt { margin: 0; color: var(--wb-txt-3); }
+.fm-props dd {
+  margin: 0;
+  color: var(--wb-txt-2);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .fm-multi,
 .fm-detail-empty {
-  padding: 8px 10px 12px;
+  padding: 8px 14px 12px;
   color: var(--wb-txt-3);
   font-size: var(--wb-fs-s);
   line-height: 1.7;
 }
 
-/* ── 底栏 ─────────────────────────────────────────────────── */
+/* ── 底栏：操作记录抽屉（默认隐藏） ─────────────────────────── */
 
-.fm-bottom-panel { height: 100%; }
-
-.fm-log-wrap {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
+[data-wb-area="bottom"] {
+  height: auto;
+  border-top: 0;
+  background: transparent;
+  overflow: visible;
 }
 
-.fm-log-list {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.fm-log-side {
-  flex: 0 0 auto;
+.fm-drawer {
+  height: 150px;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  min-height: 0;
+  background: var(--wb-bg-1);
+  border-top: 1px solid var(--wb-line);
+}
+.fm-drawer-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--wb-line);
+}
+.fm-drawer-title {
+  color: var(--wb-txt-2);
+  font-size: var(--wb-fs-xs);
+  font-weight: 600;
+}
+.fm-drawer-btns { display: flex; align-items: center; gap: 2px; }
+.fm-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 6px 6px;
+}
+.fm-log-list { width: 100%; }
+
+/* ── 状态栏右侧附加区（进度 / 取消 / 操作记录入口） ──────────── */
+
+.fm-status-extra {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
   gap: 6px;
 }
-
 .fm-progress { width: 120px; }
 .fm-progress[hidden],
 .fm-op-cancel[hidden] { display: none !important; }
 .fm-op-cancel { flex: 0 0 auto; }
 
-.fm-log-btns {
-  display: flex;
+.fm-status-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-txt-3);
+  font: inherit;
+  font-size: var(--wb-fs-xs);
+  white-space: nowrap;
+  cursor: pointer;
 }
+.fm-status-btn:hover { background: var(--wb-bg-3); color: var(--wb-txt); }
+.fm-status-btn[aria-expanded="true"] { background: var(--wb-accent-dim); color: var(--wb-txt); }
+.fm-status-btn-ico { display: inline-flex; }
 
 /* ── 浮层 / 对话框 ─────────────────────────────────────────── */
 
@@ -349,7 +590,6 @@ html, body { height: 100%; }
   gap: 6px;
   pointer-events: none;
 }
-
 .fm-toasts > * { pointer-events: auto; }
 
 .fm-move-tree {
@@ -362,7 +602,7 @@ html, body { height: 100%; }
 /* ── 列表列宽：唯一来源，列头与行内（经 styleText）共读 ──── */
 
 :root {
-  --fm-list-cols: minmax(160px, 1fr) 110px 88px 150px;
+  --fm-list-cols: minmax(180px, 1fr) 150px 112px 92px;
   --fm-kind-disp: block;
   --fm-mtime-disp: block;
 }
@@ -371,27 +611,23 @@ html, body { height: 100%; }
 
 @media (max-width: 1100px) {
   #wb-app,
-  [data-wb-shell] {
-    --wb-lib-w: 200px;
-    --wb-insp-w: 240px;
-  }
-  .fm-search { flex-basis: 180px; width: 180px; }
-  :root { --fm-list-cols: minmax(150px, 1fr) 100px 82px 140px; }
+  [data-wb-shell] { --wb-lib-w: 200px; }
+  .fm-search { flex-basis: 190px; width: 190px; }
+  :root { --fm-list-cols: minmax(160px, 1fr) 140px 100px 86px; }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   #wb-app,
-  [data-wb-shell] {
-    --wb-lib-w: 172px;
-    --wb-insp-w: 210px;
-  }
-  .fm-nav { display: none; }
-  .fm-recursive { display: none; }
+  [data-wb-shell] { --wb-lib-w: 180px; }
   .fm-search { flex-basis: 150px; width: 150px; }
-  :root { --fm-list-cols: minmax(130px, 1fr) 92px 76px 126px; }
+  .fm-detail { width: 240px; }
+  :root {
+    --fm-list-cols: minmax(140px, 1fr) 134px 86px;
+    --fm-kind-disp: none;
+  }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   #wb-app,
   [data-wb-shell] {
     grid-template-columns: minmax(0, 1fr);
@@ -403,9 +639,8 @@ html, body { height: 100%; }
   }
   [data-wb-area="left"],
   [data-wb-area="right"] { display: none; }
-  [data-wb-area="top"] .st-title { display: none; }
-  .fm-view-switch { display: none; }
   .fm-search { flex: 1 1 auto; width: auto; min-width: 90px; }
+  .fm-cmd-new span:nth-child(2) { display: none; }
   :root {
     --fm-list-cols: minmax(120px, 1fr) 84px 110px;
     --fm-mtime-disp: none;
@@ -413,37 +648,6 @@ html, body { height: 100%; }
 }
 
 @media (max-width: 520px) {
-  :root {
-    --fm-list-cols: minmax(0, 1fr) 92px;
-    --fm-kind-disp: none;
-  }
-  .fm-center-stats { display: none; }
+  :root { --fm-list-cols: minmax(0, 1fr) 92px; }
+  .fm-view-switch { display: none; }
 }
-/* app_host 无边框窗口：顶栏空白与标题可拖动，控件与按钮不拖 */
-[data-wb-area="top"] { -webkit-app-region: drag; }
-[data-wb-area="top"] .st-title { -webkit-app-region: drag; }
-.fm-topbar { -webkit-app-region: drag; }
-.fm-topbar > * { -webkit-app-region: no-drag; }
-.fm-win-controls {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: 3px;
-  -webkit-app-region: no-drag;
-}
-.fm-win-btn {
-  width: 26px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--wb-txt-2);
-  cursor: pointer;
-}
-.fm-win-btn:hover { background: var(--wb-bg-1); color: var(--wb-txt); }
-.fm-win-btn[data-fm="win-close"]:hover { background: #d93a3a; color: #fff; }

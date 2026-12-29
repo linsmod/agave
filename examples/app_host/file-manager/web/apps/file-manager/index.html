@@ -151,8 +151,8 @@
         rootName: model.rootName,
         virtualCheck,
         view: {
-          title: app._titleEl ? app._titleEl.textContent : '',
-          stats: app._statsEl ? app._statsEl.textContent : '',
+          title: app._folderTitle || '',
+          stats: app._statsText || '',
           listRows: document.querySelectorAll('.lv-row').length,
         },
       };

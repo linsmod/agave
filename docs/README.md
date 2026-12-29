@@ -57,6 +57,7 @@
 | [plan-app-host-sdk-v02.md](plan-app-host-sdk-v02.md) | **app_host SDK v0.2 文件管理器产品化能力**：fs.openRoot/volumes/knownRoots/trash、rich stat/list、结构化错误码、shell.openPath、clipboard 文件读写；file-manager 对接 | 推进 SDK 增量 / file-manager 产品化 |
 | [plan-app-host-sdk-v03.md](plan-app-host-sdk-v03.md) | **app_host SDK v0.3 异步文件任务**：copy/move/remove 后台执行、进度事件、AbortSignal 取消与部分目标清理；file-manager 进度条/取消/冲突策略 | 推进 SDK 增量 / file-manager 产品化 |
 | [plan-app-host-sdk-v04.md](plan-app-host-sdk-v04.md) | **app_host SDK v0.4 多位置**：目录句柄跨根 copyTo/moveTo；file-manager 左侧位置栏/快速访问盘符/跨盘历史与剪贴板 | 推进 SDK 增量 / file-manager 整机浏览 |
+| [plan-file-manager-windows-ui.md](plan-file-manager-windows-ui.md) | **file-manager Windows 11 风格 UI 改造**：命令栏+地址栏+单导航窗格+按需详情/日志抽屉、行内重命名/新建、拖放与键盘对齐（W0 骨架 / W1 交互 / W2 视觉） | 改 file-manager 布局与交互 / 验收 Windows 风格 |
 | [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md) | **Electron 应用渐进迁移计划**：逐应用盘点/补契约/新入口验收/切换默认入口/兼容层收敛，含 API 映射表与验收清单 | 存量 Electron 应用升级到新 API |
 | [arch-app-host-api.md](arch-app-host-api.md) | **app_host 原生 API 参考（契约 v1）**：D1–D15（含通用能力/agave 自有风格总纲）、manifest、全局 `host`、错误码/取消、broker 信封、服务清单、退出状态机、Electron 兼容映射表 | 写/评审新 app_host 应用、核对接口契约 |
 | [plan-media-live.md](plan-media-live.md) | **直播/RTSP 媒体支持计划**：通用 live 语义、测试夹具、验收与进度 | 做 PC 端 RTSP 预览/回放，或改 `<video>` 直播能力 |

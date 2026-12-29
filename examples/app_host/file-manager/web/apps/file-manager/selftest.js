@@ -146,28 +146,6 @@ function modalError(modal) {
   return err ? { hidden: err.hidden, text: err.textContent } : { hidden: true, text: '' };
 }
 
-function dialogInput(modal) {
-  const root = shadowOf(modal);
-  const host = root ? root.querySelector('.md-body [data-wb="TextInput"]') : null;
-  assert(host, '弹窗里没有名称输入框');
-  return host;
-}
-
-function typeDialog(modal, text) {
-  const host = dialogInput(modal);
-  const root = shadowOf(host);
-  const input = root ? root.querySelector('input') : null;
-  assert(input, '名称输入框没有 input');
-  input.value = String(text);
-  input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-}
-
-function dialogText(modal) {
-  const root = shadowOf(dialogInput(modal));
-  const input = root ? root.querySelector('input') : null;
-  return input ? input.value : '';
-}
-
 function dispatchSearch(app, text) {
   const root = shadowOf(app.search.el);
   const host = root ? root.querySelector('[data-wb="TextInput"]') : null;
@@ -179,14 +157,44 @@ function dispatchSearch(app, text) {
   }));
 }
 
-function key(app, k, { ctrl = false, shift = false } = {}) {
+function key(app, k, { ctrl = false, shift = false, alt = false } = {}) {
   document.dispatchEvent(new KeyboardEvent('keydown', {
     key: k,
     bubbles: true,
     composed: true,
     ctrlKey: ctrl,
     shiftKey: shift,
+    altKey: alt,
   }));
+}
+
+function keyOn(el, k) {
+  el.dispatchEvent(new KeyboardEvent('keydown', {
+    key: k, bubbles: true, composed: true, cancelable: true,
+  }));
+}
+
+function parentWithClass(el, cls) {
+  let cur = el && el.parentNode;
+  while (cur) {
+    if (cur.classList && cur.classList.contains(cls)) return cur;
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function inlineInput(app) {
+  const root = shadowOf(app.listView.el);
+  if (!root) return null;
+  const input = root.querySelector('.fm-inline-input');
+  if (!input) return null;
+  const row = parentWithClass(input, 'lv-row');
+  return { input, row, id: row ? row.dataset.id : '' };
+}
+
+function typeInline(input, text) {
+  input.value = String(text);
+  input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
 }
 
 async function settle(app) {
@@ -455,7 +463,7 @@ async function modelChecks() {
 /* ── UI 检查 ────────────────────────────────────────────────── */
 
 async function uiChecks(app) {
-  await check('UI · 六个区域都存在，标题正确，宿主都有 shadow', () => {
+  await check('UI · 六个区域都存在，Windows 风格骨架（无菜单栏/标题/统计行，单导航窗格）', () => {
     const areas = [...document.querySelectorAll('[data-wb-area]')].map((el) => el.dataset.wbArea);
     for (const name of ['top', 'left', 'center', 'right', 'bottom', 'status']) {
       assert(areas.includes(name), `缺少区域 ${name}`);
@@ -464,6 +472,84 @@ async function uiChecks(app) {
     assert(app.studio.status, '状态栏没有注册 StatusBar');
     const missing = [...document.querySelectorAll('[data-wb]')].filter((el) => !shadowOf(el));
     assert(missing.length === 0, `${missing.length} 个宿主缺 shadow`);
+
+    // 顶部：命令栏 + 地址栏两层，没有旧菜单栏、没有“仅当前目录”复选框、没有大标题/统计行
+    assert(document.querySelector('[data-fm="command-bar"]'), '缺少命令栏');
+    assert(document.querySelector('[data-fm="address-bar"]'), '缺少地址栏');
+    assert(document.querySelector('[data-fm="cmd-new"]'), '命令栏缺少“新建”');
+    assert(['cmd-cut', 'cmd-copy', 'cmd-paste', 'cmd-rename', 'cmd-delete'].every((k) => document.querySelector(`[data-fm="${k}"]`)), '命令栏缺操作按钮');
+    assert(document.querySelector('[data-fm="view-menu"]'), '缺少 排序/查看/⋯ 菜单组');
+    assert(!document.querySelector('[data-fm="recursive"]'), '不应再有“仅当前目录”复选框');
+    assert(!document.querySelector('[data-fm="center-title"]'), '不应再有中栏大标题');
+    assert(!document.querySelector('[data-fm="center-stats"]'), '不应再有中栏统计行');
+
+    // 列头顺序：名称 / 修改日期 / 类型 / 大小
+    const colOrder = [...app._colsEl.querySelectorAll('.fm-col')].map((b) => b.dataset.fmCol).join(',');
+    assert(colOrder === 'name,mtime,kind,size', `列头顺序：${colOrder}`);
+
+    // 左栏：单一导航窗格（位置列表 + 可折叠文件夹树），没有 Panel 标题条
+    const side = document.querySelector('[data-fm="left"]');
+    assert(side && side.classList.contains('fm-side'), '左栏应是 fm-side 单窗格');
+    assert(document.querySelector('[data-fm="location-list"]'), '左栏缺少位置列表');
+    assert(document.querySelector('[data-fm="tree-toggle"]'), '左栏缺少“文件夹”折叠开关');
+    assert(document.querySelector('[data-fm="tree"]'), '左栏缺少文件夹树');
+    assert(!document.querySelector('.fm-loc-panel') && !document.querySelector('.fm-left-panel'), '不应再有旧面板容器');
+
+    // 右栏详细信息与底部操作记录默认隐藏；按需切换
+    app._setDetailOpen(false);
+    app._setLogOpen(false);
+    assert(app._detailEl && app._detailEl.hidden === true, '详细信息窗格默认应隐藏');
+    assert(app._logDrawer && app._logDrawer.hidden === true, '操作记录抽屉默认应隐藏');
+    assert(document.querySelector('[data-fm="log-toggle"]'), '状态栏缺少操作记录入口');
+    assert(app.progress.el.parentNode === app._statusExtra, '进度条应位于状态栏右侧附加区');
+    assert(!app.props.el.querySelector('input'), '只读属性区不应有输入框');
+
+    // 文件夹树折叠开关
+    app._setTreeSectionOpen(false);
+    assert(app._treeWrap.hidden === true, '树折叠后应隐藏');
+    app._setTreeSectionOpen(true);
+    assert(app._treeWrap.hidden === false, '树展开后应显示');
+  });
+
+  await check('UI · 详细信息窗格 F9 切换 + 只读属性（无名称输入框）', async () => {
+    app.navigate('f-workspace');
+    await settle(app);
+    const rows = rowsOf(app);
+    const first = rows[0];
+    assert(first, '需要至少一行');
+    clickRow(first);
+    await settle(app);
+    const id = app._selection.ids[0];
+    const node = app._model.node(id);
+
+    app._setDetailOpen(false);
+    key(app, 'F9');
+    assert(app._detailOpen === true && app._detailEl.hidden === false, 'F9 应打开详细信息窗格');
+    assert(app.detailToggle.getAttribute('aria-pressed') === 'true', '详细信息开关未同步按下态');
+    const nameDd = app.props.el.querySelector('[data-fm-prop="name"]');
+    assert(nameDd && nameDd.textContent === node.name, `属性名称应只读显示 ${node.name}，实际 ${nameDd && nameDd.textContent}`);
+    assert(!app.props.el.querySelector('input'), '属性区不应有可编辑输入框');
+    // 点击窗格内关闭按钮
+    const closeBtn = document.querySelector('[data-fm="detail-close"]');
+    assert(closeBtn, '缺少关闭详细信息按钮');
+    closeBtn.click();
+    assert(app._detailOpen === false && app._detailEl.hidden === true, '关闭按钮应收起详细信息窗格');
+    key(app, 'F9');
+    key(app, 'F9');
+    assert(app._detailOpen === false && app._detailEl.hidden === true, 'F9 再按应关闭');
+    app._selection.clear();
+    await settle(app);
+  });
+
+  await check('UI · 状态栏操作记录入口展开/收起抽屉', () => {
+    assert(app._logOpen === false && app._logDrawer.hidden === true, '操作记录默认应隐藏');
+    const btn = document.querySelector('[data-fm="log-toggle"]');
+    btn.click();
+    assert(app._logOpen === true && app._logDrawer.hidden === false, '点击入口应展开操作记录');
+    assert(btn.getAttribute('aria-expanded') === 'true', '入口 aria-expanded 未同步');
+    assert(document.querySelector('[data-fm="log-undo"]'), '抽屉缺少撤销按钮');
+    btn.click();
+    assert(app._logOpen === false && app._logDrawer.hidden === true, '再次点击应收起操作记录');
   });
 
   await check('UI · 点左树顶层文件夹 → 面包屑/列表/状态同步', async () => {
@@ -476,7 +562,7 @@ async function uiChecks(app) {
     assert(lastCrumb(app) === '素材库', `面包屑末项是 ${lastCrumb(app)}`);
     const expected = app._model.children('f-assets').length;
     assert(rowsOf(app).length === expected, `列表 ${rowsOf(app).length} / 期望 ${expected}`);
-    assert(statusText(app).includes(`${expected} 项`), '状态栏项数不同步');
+    assert(statusText(app).includes(`${expected} 个项目`), '状态栏项数不同步');
   });
 
   await check('UI · Segmented 切网格：单元数 = 列表条数，ui 持久化为 grid', async () => {
@@ -511,39 +597,69 @@ async function uiChecks(app) {
 
     const ids = app._selection.ids;
     assert(ids.length === 2, `选中 ${ids.length} 项`);
-    assert(statusText(app).includes('选中 2 项'), '状态栏未显示 2');
+    assert(statusText(app).includes('已选择 2 个项目'), '状态栏未显示已选择 2 个项目');
     assert(app._multiEl.hidden === false, '右栏多选块应显示');
-    assert(app._multiEl.textContent.includes('已选 2'), `右栏文字：${app._multiEl.textContent}`);
+    assert(app._multiEl.textContent.includes('已选择 2'), `右栏文字：${app._multiEl.textContent}`);
     assert(app.props.el.hidden === true, '多选时应隐藏属性表');
 
     app._selection.clear();
     await settle(app);
   });
 
-  await check('UI · 新建文件夹 Modal：非法名留在窗内，合法名关闭并出现新行', async () => {
+  await check('UI · 新建文件夹：列表内直接创建并进入行内编辑（非法名停留，合法名提交）', async () => {
     app.navigate('f-workspace');
     await settle(app);
     const before = rowsOf(app).length;
 
-    app.openNewFolder();
-    const modal = openModal();
-    assert(modal, '新建文件夹弹窗没打开');
-
-    typeDialog(modal, 'bad/name');
-    clickModal(modal, 'confirm');
-    assert(openModal() === modal, '非法名不应关闭弹窗');
-    const err = modalError(modal);
-    assert(!err.hidden && err.text.length > 0, '非法名应显示错误');
-
-    typeDialog(modal, '自检文件夹');
-    clickModal(modal, 'confirm');
+    const pending = app.openNewFolder();
+    assert(pending && typeof pending.then === 'function', '新建文件夹应走行内流程');
+    await pending;
     await settle(app);
-    assert(openModal() !== modal, '合法名应关闭弹窗');
+    assert(openModal() === null, '新建文件夹不应再弹模态框');
     assert(rowsOf(app).length === before + 1, '应出现新行');
-    assert(rowsOf(app).some((r) => rowName(r) === '自检文件夹'), '新行文字不对');
+    assert(app._listItems.some((it) => it.label === '新建文件夹'),
+      `应以默认名“新建文件夹”创建；现有项=${app._listItems.map((it) => it.label).join('|')}`);
+    const ed = inlineInput(app);
+    assert(ed && ed.input, '新行应进入行内编辑');
+    assert(ed.input.value === '新建文件夹', `行内输入框初值：${ed.input.value}`);
+
+    typeInline(ed.input, 'bad/name');
+    keyOn(ed.input, 'Enter');
+    await settle(app);
+    assert(app._inlineEdit && app._inlineEdit.id === ed.id, '非法名应留在行内编辑');
+    assert(app._model.node(ed.id).name === '新建文件夹', '非法名不应改模型');
+
+    const ed2 = inlineInput(app);
+    assert(ed2 && ed2.input, '非法名后输入框应仍在');
+    typeInline(ed2.input, '自检文件夹');
+    keyOn(ed2.input, 'Enter');
+    await settle(app);
+    assert(!inlineInput(app), '提交后应退出行内编辑');
+    const created = byName(app._model, '自检文件夹');
+    assert(created, '模型缺少新建并改名的文件夹');
+    assert(rowName(rowById(app, created.id)) === '自检文件夹', '行标签没更新为“自检文件夹”');
   });
 
-  await check('UI · F2 重命名：弹窗预填，提交后行标签更新', async () => {
+  await check('UI · 新建文件夹 Esc 保留默认名', async () => {
+    app.navigate('f-workspace');
+    await settle(app);
+    const before = rowsOf(app).length;
+    await app.openNewFolder();
+    await settle(app);
+    const ed = inlineInput(app);
+    assert(ed && ed.input, '应有行内输入框');
+    assert(ed.input.value === '新建文件夹', `默认名应为 新建文件夹，实际 ${ed.input.value}`);
+    const nextName = app._uniqueName('新建文件夹', app._siblingsOf('f-workspace'));
+    assert(nextName === '新建文件夹 (2)', `重名默认名应为 新建文件夹 (2)，实际 ${nextName}`);
+    typeInline(ed.input, '不会提交');
+    keyOn(ed.input, 'Escape');
+    await settle(app);
+    assert(!inlineInput(app), 'Esc 应退出行内编辑');
+    assert(rowsOf(app).length === before + 1, 'Esc 应保留已创建的文件夹');
+    assert(rowsOf(app).some((r) => rowName(r) === '新建文件夹'), 'Esc 后应保留默认名');
+  });
+
+  await check('UI · F2 行内重命名：预填原值，Enter 提交后行标签与模型更新', async () => {
     const node = byName(app._model, '自检文件夹');
     assert(node, '上一步的新文件夹不在模型里');
     const row = rowById(app, node.id);
@@ -552,16 +668,36 @@ async function uiChecks(app) {
     await settle(app);
 
     key(app, 'F2');
-    const modal = openModal();
-    assert(modal, 'F2 没有打开重命名弹窗');
-    assert(dialogText(modal) === '自检文件夹', `预填值：${dialogText(modal)}`);
-
-    typeDialog(modal, '自检改名');
-    clickModal(modal, 'confirm');
     await settle(app);
-    assert(openModal() !== modal, '重命名成功后应关闭');
+    assert(openModal() === null, 'F2 不应再弹重命名对话框');
+    const ed = inlineInput(app);
+    assert(ed && ed.input, 'F2 应在行内出现输入框');
+    assert(ed.id === node.id, '输入框应在被重命名的行里');
+    assert(ed.input.value === '自检文件夹', `预填值：${ed.input.value}`);
+
+    typeInline(ed.input, '自检改名');
+    keyOn(ed.input, 'Enter');
+    await settle(app);
+    assert(!inlineInput(app), '提交后应退出行内编辑');
     assert(rowById(app, node.id) && rowName(rowById(app, node.id)) === '自检改名', '行标签没更新');
     assert(app._model.node(node.id).name === '自检改名', '模型名称没更新');
+  });
+
+  await check('UI · F2 后 Esc 取消重命名，名称不变', async () => {
+    const node = byName(app._model, '自检改名');
+    assert(node, '缺少上一项');
+    clickRow(rowById(app, node.id));
+    await settle(app);
+    key(app, 'F2');
+    await settle(app);
+    const ed = inlineInput(app);
+    assert(ed && ed.input, '应有行内输入框');
+    typeInline(ed.input, '被取消的名字');
+    keyOn(ed.input, 'Escape');
+    await settle(app);
+    assert(!inlineInput(app), 'Esc 应退出行内编辑');
+    assert(app._model.node(node.id).name === '自检改名', 'Esc 后模型名不应变');
+    assert(rowName(rowById(app, node.id)) === '自检改名', 'Esc 后行标签不应变');
   });
 
   await check('UI · Delete → 确认 → 行消失 → Ctrl+Z 恢复', async () => {
@@ -600,10 +736,14 @@ async function uiChecks(app) {
     assert(hits.length > 0 && hits.length < full, `搜索结果 ${hits.length} / 全量 ${full}`);
     assert(hits.every((r) => rowName(r).includes('说明')), '有结果不含关键词');
     assert(app.emptySearch.el.hidden === true, '有结果时空状态不该出现');
+    assert(app._searchBar.hidden === false, '搜索时应显示搜索范围条');
+    assert(app._searchText.textContent.includes('中搜索 “说明”') && app._searchText.textContent.includes('个结果'),
+      `搜索范围条文字：${app._searchText.textContent}`);
 
     dispatchSearch(app, '');
     await settle(app);
     assert(rowsOf(app).length === full, '清空搜索后没恢复');
+    assert(app._searchBar.hidden === true, '清空搜索后范围条应隐藏');
   });
 
   await check('UI · 搜索无结果 → 另一份 EmptyState', async () => {
@@ -714,6 +854,67 @@ async function uiChecks(app) {
     assert(app._model.parentOf('file-plan').id === 'f-workspace', '撤销拖放没恢复');
   });
 
+  await check('UI · 拖放到列表里的文件夹行 → 移动成功（高亮目标行）', async () => {
+    app.navigate('f-workspace');
+    await settle(app);
+    const folderItem = app._listItems.find((it) => it.kind === 'folder');
+    assert(folderItem, '当前目录需要至少一个文件夹作为拖放目标');
+    const target = rowById(app, folderItem.id);
+    const src = rowById(app, 'file-plan');
+    assert(target && src, '缺少源行或目标行');
+
+    const dt = new DataTransfer();
+    dt.setData('text/plain', JSON.stringify(['file-plan']));
+    dt.setData('application/x-wb-list', JSON.stringify(['file-plan']));
+    const overEv = new DragEvent('dragover', {
+      bubbles: true, composed: true, cancelable: true, dataTransfer: dt,
+    });
+    target.dispatchEvent(overEv);
+    assert(target.classList.contains('fm-drop-target'), '文件夹行在拖入时应高亮');
+    target.dispatchEvent(new DragEvent('drop', {
+      bubbles: true, composed: true, cancelable: true, dataTransfer: dt,
+    }));
+    await settle(app);
+    assert(!target.classList.contains('fm-drop-target'), '放下后应清除高亮');
+
+    const parent = app._model.parentOf('file-plan');
+    assert(parent && parent.id === folderItem.id, `拖到文件夹行后父级应为 ${folderItem.id}，实际 ${parent && parent.id}`);
+
+    key(app, 'z', { ctrl: true });
+    await settle(app);
+    assert(app._model.parentOf('file-plan').id === 'f-workspace', '撤销后应回工作区');
+  });
+
+  await check('UI · 键盘：Alt+↑ 上级、Ctrl+L 路径输入、首字母定位', async () => {
+    app.navigate('f-docs');
+    await settle(app);
+    assert(app._currentId === 'f-docs', '前置应在文档');
+    key(app, 'ArrowUp', { alt: true });
+    await settle(app);
+    assert(app._currentId === 'f-workspace', `Alt+↑ 应回工作区，实际 ${app._currentId}`);
+
+    key(app, 'l', { ctrl: true });
+    assert(app._pathEditing === true, 'Ctrl+L 应进入路径输入');
+    assert(app.crumb.el.hidden === true && app.pathInput.el.hidden === false, '路径输入时应隐藏面包屑');
+    assert(app.pathInput.value === '工作区', `路径输入初值：${app.pathInput.value}`);
+    await app._commitPathEdit('工作区/文档');
+    await settle(app);
+    assert(app._pathEditing === false, '提交路径后应退出路径输入');
+    assert(app._currentId === 'f-docs', `路径跳转应到 f-docs，实际 ${app._currentId}`);
+    assert(lastCrumb(app) === '文档', '面包屑应恢复显示当前目录');
+
+    app.navigate('f-workspace');
+    await settle(app);
+    app._selection.clear();
+    const items = app._listItems;
+    const first = items[0];
+    const ch = first.label[0].toLowerCase();
+    key(app, ch);
+    assert(app._selection.ids.includes(first.id), `首字母“${ch}”应定位到 ${first.label}`);
+    if (app._typeTimer) { clearTimeout(app._typeTimer); app._typeTimer = 0; app._typeBuf = ''; }
+    app._selection.clear();
+  });
+
   await check('UI · 树展开态持久化（tree 键）', async () => {
     app.studio.store.flushAll();
     const saved = JSON.parse(localStorage.getItem('wb-fm:tree') || '{}');
@@ -724,6 +925,8 @@ async function uiChecks(app) {
   });
 
   await check('UI · 收尾：重置回种子，选择/日志/视图归位', async () => {
+    app._setDetailOpen(false);
+    app._setLogOpen(false);
     await app.resetDemo();
     await settle(app);
 
@@ -733,6 +936,8 @@ async function uiChecks(app) {
     assert(app._selection.ids.length === 0, '选择没清空');
     assert(app._logs.length === 0, '日志没清空');
     assert(app._clipboard.mode == null, '剪贴板没清空');
+    assert(app._inlineEdit === null, '行内编辑没清空');
+    assert(app._detailEl.hidden === true && app._logDrawer.hidden === true, '辅助面板应保持隐藏');
     assert(rowsOf(app).length === app._model.children('f-workspace').length, '列表没回到种子');
   });
 }
