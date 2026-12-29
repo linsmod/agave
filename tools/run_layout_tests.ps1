@@ -479,9 +479,9 @@ try {
     # Chrome-style default scrollbar: 15px gutter, #f1f1f1 track, rounded
     # translucent dark pill (#9c9c9c over the track), no 2008 arrow buttons.
     Pixel-Check 'scrollbar style' $shots['scrollbar_style'] @(
-        '1086,20,f1f1f1', '1092,100,9c9c9c',
-        '267,40,f1f1f1', '273,40,9c9c9c',
-        '50,193,9c9c9c', '273,193,f1f1f1')
+        '1086,20,f1f1f1', '1092,100,9c9c9c', '1092,7,9c9c9c', '1092,790,9c9c9c',
+        '267,40,f1f1f1', '273,40,9c9c9c', '273,29,9c9c9c',
+        '50,193,9c9c9c', '28,193,9c9c9c', '273,193,f1f1f1')
 
     Needles 'flex scroll position' $res['scroll_flex_preserve'] @(
         'grow:top=600,events=0', 'shrink:top=600,events=0',

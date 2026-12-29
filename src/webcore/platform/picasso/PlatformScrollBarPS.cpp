@@ -13,6 +13,7 @@
 #include "Settings.h"
 #include "AffineTransform.h"
 #include "GraphicsContext.h"
+#include "Path.h"
 #include "PlatformMouseEvent.h"
 #include "Debug.h"
 
@@ -70,7 +71,8 @@ void PlatformScrollbar::updateThumbProportion()
 
 void PlatformScrollbar::invalidateTrack()
 {
-    IntRect rect = trackRect();
+    // 轨道和两端的箭头按钮共用整条滚动条底色。
+    IntRect rect(x(), y(), width(), height());
     rect.move(-x(), -y());
     invalidateRect(rect);
 }
@@ -83,8 +85,11 @@ void PlatformScrollbar::invalidatePart(ScrollbarPart part)
     IntRect result;
     switch (part) {
         case BackButtonPart:
+            result = backButtonRect();
+            break;
         case ForwardButtonPart:
-            return;
+            result = forwardButtonRect();
+            break;
         default: {
             IntRect beforeThumbRect, thumbRect, afterThumbRect;
             splitTrack(trackRect(), beforeThumbRect, thumbRect, afterThumbRect);
@@ -169,33 +174,65 @@ void PlatformScrollbar::paint(GraphicsContext* graphicsContext, const IntRect& d
     if (!frameGeometry().intersects(damageRect))
         return;
 
-    IntRect track = trackRect();
-    if (track.isEmpty())
+    IntRect full = IntRect(x(), y(), width(), height());
+    if (full.isEmpty())
         return;
-    paintTrack(graphicsContext, track, true, damageRect);
+    paintTrack(graphicsContext, full, true, damageRect);
+    paintButton(graphicsContext, backButtonRect(), true, damageRect);
+    paintButton(graphicsContext, forwardButtonRect(), false, damageRect);
     if (!isEnabled())
         return;
 
+    IntRect track = trackRect();
+    if (track.isEmpty())
+        return;
     IntRect startTrackRect, thumbRect, endTrackRect;
     splitTrack(track, startTrackRect, thumbRect, endTrackRect);
     paintThumb(graphicsContext, thumbRect, damageRect);
 }
 
+static bool scrollbarHasArrowButtons(int length, int thickness)
+{
+    // 太短的滚动条放不下两端箭头时退回整条轨道，避免滑块被挤没。
+    return thickness > 0 && length >= thickness * 2 + 8;
+}
+
 IntRect PlatformScrollbar::backButtonRect() const
 {
-    return IntRect();
+    int thickness = scrollbarThickness();
+    int length = (m_orientation == HorizontalScrollbar) ? width() : height();
+    if (!scrollbarHasArrowButtons(length, thickness))
+        return IntRect();
+    if (m_orientation == HorizontalScrollbar)
+        return IntRect(x(), y(), thickness, height());
+    return IntRect(x(), y(), width(), thickness);
 }
 
 IntRect PlatformScrollbar::forwardButtonRect() const
 {
-    return IntRect();
+    int thickness = scrollbarThickness();
+    int length = (m_orientation == HorizontalScrollbar) ? width() : height();
+    if (!scrollbarHasArrowButtons(length, thickness))
+        return IntRect();
+    if (m_orientation == HorizontalScrollbar)
+        return IntRect(x() + width() - thickness, y(), thickness, height());
+    return IntRect(x(), y() + height() - thickness, width(), thickness);
 }
 
 IntRect PlatformScrollbar::trackRect() const
 {
     if (width() <= 0 || height() <= 0)
         return IntRect();
-    return IntRect(x(), y(), width(), height());
+    IntRect full(x(), y(), width(), height());
+    IntRect back = backButtonRect();
+    if (back.isEmpty())
+        return full;
+    IntRect forward = forwardButtonRect();
+    if (m_orientation == HorizontalScrollbar)
+        return IntRect(full.x() + back.width(), full.y(),
+                       full.width() - back.width() - forward.width(), full.height());
+    return IntRect(full.x(), full.y() + back.height(),
+                   full.width(), full.height() - back.height() - forward.height());
 }
 
 IntRect PlatformScrollbar::thumbRect() const
@@ -207,7 +244,7 @@ IntRect PlatformScrollbar::thumbRect() const
 
 void PlatformScrollbar::splitTrack(const IntRect& trackRect, IntRect& beforeThumbRect, IntRect& thumbRect, IntRect& afterThumbRect) const
 {
-    // 和 Chrome 一样没有上下箭头按钮，整条轨道都参与翻页/滑块计算。
+    // 滑块只在两端箭头之间的轨道里移动；箭头按钮单独处理命中与按行滚动。
     int thumbPos = thumbPosition();
     int thumbLen = thumbLength();
     if (m_orientation == HorizontalScrollbar) {
@@ -259,8 +296,45 @@ int PlatformScrollbar::trackLength() const
     return (m_orientation == HorizontalScrollbar) ? track.width() : track.height();
 }
 
-void PlatformScrollbar::paintButton(GraphicsContext*, const IntRect&, bool, const IntRect&) const
+void PlatformScrollbar::paintButton(GraphicsContext* context, const IntRect& rect, bool start, const IntRect& damageRect) const
 {
+    if (rect.isEmpty() || !damageRect.intersects(rect) || !isEnabled())
+        return;
+
+    ScrollbarPart part = start ? BackButtonPart : ForwardButtonPart;
+    bool hovered = (m_hoveredPart == part);
+    bool pressed = (m_pressedPart == part);
+
+    if (pressed)
+        context->fillRect(rect, Color(0, 0, 0, 0x1F));
+    else if (hovered)
+        context->fillRect(rect, Color(0, 0, 0, 0x0F));
+
+    int thickness = (m_orientation == HorizontalScrollbar) ? height() : width();
+    int arrowWidth = max(5, thickness / 2 + 1);
+    int arrowHeight = max(4, arrowWidth - 1);
+    arrowWidth = min(arrowWidth, max(4, rect.width() - 2));
+    arrowHeight = min(arrowHeight, max(3, rect.height() - 2));
+
+    float cx = rect.x() + rect.width() / 2.0f;
+    float cy = rect.y() + rect.height() / 2.0f;
+    Path path;
+    if (m_orientation == HorizontalScrollbar) {
+        float baseX = start ? cx + arrowHeight / 2.0f : cx - arrowHeight / 2.0f;
+        float tipX = start ? cx - arrowHeight / 2.0f : cx + arrowHeight / 2.0f;
+        path.moveTo(FloatPoint(tipX, cy));
+        path.addLineTo(FloatPoint(baseX, cy - arrowWidth / 2.0f));
+        path.addLineTo(FloatPoint(baseX, cy + arrowWidth / 2.0f));
+    } else {
+        float baseY = start ? cy + arrowHeight / 2.0f : cy - arrowHeight / 2.0f;
+        float tipY = start ? cy - arrowHeight / 2.0f : cy + arrowHeight / 2.0f;
+        path.moveTo(FloatPoint(cx, tipY));
+        path.addLineTo(FloatPoint(cx - arrowWidth / 2.0f, baseY));
+        path.addLineTo(FloatPoint(cx + arrowWidth / 2.0f, baseY));
+    }
+    path.closeSubpath();
+    context->setFillColor(scrollbarThumbColor(hovered, pressed));
+    context->fillPath(path);
 }
 
 void PlatformScrollbar::paintTrack(GraphicsContext* context, const IntRect& rect, bool, const IntRect& damageRect) const
@@ -316,6 +390,10 @@ ScrollbarPart PlatformScrollbar::hitTest(const PlatformMouseEvent& evt)
 
     IntPoint mousePosition = convertFromContainingWindow(evt.pos());
     mousePosition.move(x(), y());
+    if (backButtonRect().contains(mousePosition))
+        return BackButtonPart;
+    if (forwardButtonRect().contains(mousePosition))
+        return ForwardButtonPart;
     IntRect track = trackRect();
     if (track.contains(mousePosition)) {
         IntRect beforeThumbRect, thumbRect, afterThumbRect;
