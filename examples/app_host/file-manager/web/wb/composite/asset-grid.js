@@ -16,7 +16,12 @@
  * - draggable:true 时单元格可拖，dataTransfer 写 id 数组的 JSON，并发
  *   action:'dragstart'（{id, ids, item}）。
  *
- * 条目：{ id, label, thumb?, icon?, badge?, disabled? }
+ * 条目：{ id, label, thumb?, icon?, badge?, disabled?, sig? }；
+ * 也可给 renderCell(item) 自定义单元格内容（.ag-cell 外壳、选中、键盘与拖拽
+ * 仍由本控件管理，应用只返回内容节点；与 ListView.renderRow 对齐）。
+ * 自定义内容在本控件 shadow 里，宿主样式表够不着：应用可另给 styleText 一段
+ * 只含自己类名的 CSS，本控件把它注入 shadow。
+ * scrollTo(id, { block, behavior }) 可把某条目滚到可见区（含虚拟窗口定位）。
  */
 
 import { Control } from '../core/control.js';
@@ -74,6 +79,14 @@ export class AssetGrid extends Control {
 
   build() {
     const o = this.opts;
+
+    // 应用给的自定义单元格内容在本控件 shadow 里，宿主样式表够不着；
+    // styleText 让应用把格内布局注入进来（只写自己的类名，不碰控件自身样式）。
+    if (typeof o.styleText === 'string' && o.styleText.trim()) {
+      const st = document.createElement('style');
+      st.textContent = o.styleText;
+      this.shadow.append(st);
+    }
 
     const grid = document.createElement('div');
     grid.className = 'ag';
@@ -169,6 +182,14 @@ export class AssetGrid extends Control {
     cell.setAttribute('aria-disabled', item && item.disabled ? 'true' : 'false');
     if (this.opts.draggable) cell.draggable = !(item && item.disabled);
 
+    const custom = typeof this.opts.renderCell === 'function' ? this.opts.renderCell(item) : null;
+    if (custom && custom.nodeType === 1) {
+      cell.append(custom);
+      cell.dataset.custom = 'true';
+      return cell;
+    }
+    cell.dataset.custom = 'false';
+
     const thumb = document.createElement('div');
     thumb.className = 'ag-thumb';
 
@@ -206,6 +227,7 @@ export class AssetGrid extends Control {
 
   _patchCell(cell, item) {
     cell.setAttribute('aria-disabled', item && item.disabled ? 'true' : 'false');
+    if (cell.dataset.custom === 'true') return;
     const label = cell.querySelector('.ag-label');
     if (label) {
       const text = item && item.label != null ? String(item.label) : String(this._keyOf(item));
@@ -527,6 +549,26 @@ export class AssetGrid extends Control {
   select(id, opts = {}) {
     this._selection.select(id, opts);
     this._focusId = id;
+    return this;
+  }
+
+  /** 把某个条目滚到可见区（block: start / center / nearest） */
+  scrollTo(id, { block = 'nearest', behavior = 'auto' } = {}) {
+    const key = this._keyOf(id);
+    let cell = this._kl.get(key) || this._kl.get(String(key));
+    if (!cell && this._virtualActive()) {
+      const item = this._itemAt(id);
+      const at = item ? this._items.indexOf(item) : -1;
+      const cols = this._columns();
+      if (at >= 0 && this._rowHeight) {
+        const row = Math.floor(at / cols);
+        this._scrollEl.scrollTop = this._gridTopInScroll() + row * this._rowHeight;
+        this._renderVirtualWindow(true);
+        cell = this._kl.get(key) || this._kl.get(String(key));
+      }
+    }
+    if (!cell || typeof cell.scrollIntoView !== 'function') return this;
+    cell.scrollIntoView({ block, behavior });
     return this;
   }
 

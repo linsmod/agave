@@ -148,6 +148,76 @@ const LIST_CSS = `
 }
 `;
 
+/* 网格单元格同样在 AssetGrid 的 shadow 内，由 styleText 注入应用自己的格里布局 */
+const GRID_CSS = `
+.fm-gcell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.fm-gthumb {
+  position: relative;
+  width: 100%;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fm-gthumb .fm-kind-icon { display: inline-flex; }
+.fm-kind-icon[data-kind="folder"] { color: #e8b64c; }
+.fm-kind-icon[data-kind="image"] { color: #6cc7ff; }
+.fm-kind-icon[data-kind="archive"] { color: #c7a2ff; }
+.fm-kind-icon[data-kind="doc"] { color: #9dc8f2; }
+.fm-kind-icon[data-kind="audio"] { color: #f08fb0; }
+.fm-kind-icon[data-kind="video"] { color: #b39dff; }
+.fm-kind-icon[data-kind="app"] { color: #8ce39b; }
+.fm-gbadge {
+  position: absolute;
+  right: 4px;
+  bottom: 0;
+  color: var(--wb-txt-4);
+  font-size: var(--wb-fs-2xs);
+}
+.fm-glabel-row {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+}
+.fm-glabel {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-txt-2);
+  font-size: var(--wb-fs-xs);
+  line-height: 18px;
+}
+.ag-cell[data-selected="true"] .fm-glabel { color: var(--wb-txt); }
+.fm-gsub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-txt-4);
+  font-size: var(--wb-fs-2xs);
+}
+.fm-gcell .fm-inline-input {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 22px;
+  text-align: center;
+}
+.ag-cell.fm-drop-target {
+  outline: 1px solid var(--wb-accent);
+  outline-offset: -1px;
+  background: var(--wb-accent-dim);
+}
+`;
+
 function pad2(n) { return String(n).padStart(2, '0'); }
 
 function baseName(rel) {
@@ -920,6 +990,8 @@ export class FileManagerApp {
       draggable: true,
       label: '文件网格',
       cellSize: 96,
+      styleText: GRID_CSS,
+      renderCell: (item) => this._renderGridCell(item),
       virtual: { scroll: viewport, threshold: 150 },
     }));
     this.gridView.el.classList.add('fm-grid');
@@ -968,23 +1040,7 @@ export class FileManagerApp {
 
     const editing = !!(this._inlineEdit && this._inlineEdit.id === item.id);
     if (editing) {
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'fm-inline-input';
-      input.dataset.fm = 'inline-input';
-      input.value = item.label;
-      input.setAttribute('aria-label', '重命名');
-      input.addEventListener('keydown', (ev) => {
-        ev.stopPropagation();
-        if (ev.key === 'Enter') { ev.preventDefault(); this._commitInline(input.value); }
-        else if (ev.key === 'Escape') { ev.preventDefault(); this._cancelInline(); }
-      }, { signal: this._ac.signal });
-      input.addEventListener('blur', () => {
-        if (!this._inlineEdit || this._inlineEdit.id !== item.id) return;
-        this._commitInline(input.value);
-      }, { signal: this._ac.signal });
-      input.addEventListener('click', (ev) => ev.stopPropagation(), { signal: this._ac.signal });
-      main.append(input);
+      main.append(this._makeInlineInput(item));
     } else {
       const text = document.createElement('span');
       text.className = 'fm-name-text';
@@ -1013,6 +1069,74 @@ export class FileManagerApp {
 
     row.append(name, mtime, kind, size);
     return row;
+  }
+
+  /* 列表/网格共用的行内名称输入框（Enter 提交、Esc 取消、失焦提交） */
+  _makeInlineInput(item) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'fm-inline-input';
+    input.dataset.fm = 'inline-input';
+    input.value = item.label;
+    input.draggable = false;
+    input.setAttribute('aria-label', '重命名');
+    input.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') { ev.preventDefault(); this._commitInline(input.value); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); this._cancelInline(); }
+    }, { signal: this._ac.signal });
+    input.addEventListener('blur', () => {
+      if (!this._inlineEdit || this._inlineEdit.id !== item.id) return;
+      this._commitInline(input.value);
+    }, { signal: this._ac.signal });
+    input.addEventListener('click', (ev) => ev.stopPropagation(), { signal: this._ac.signal });
+    input.addEventListener('dblclick', (ev) => ev.stopPropagation(), { signal: this._ac.signal });
+    input.addEventListener('dragstart', (ev) => { ev.preventDefault(); ev.stopPropagation(); }, { signal: this._ac.signal });
+    return input;
+  }
+
+  /* 网格单元格（AssetGrid.renderCell 自定义内容，外壳 .ag-cell 仍由控件管理） */
+  _renderGridCell(item) {
+    const wrap = document.createElement('div');
+    wrap.className = 'fm-gcell';
+
+    const cat = categoryOf(item);
+    const thumb = document.createElement('div');
+    thumb.className = 'fm-gthumb';
+    const icon = document.createElement('span');
+    icon.className = 'fm-kind-icon';
+    icon.dataset.kind = cat;
+    icon.innerHTML = fmIconSvg(CAT_ICON[cat] || 'file', 40);
+    thumb.append(icon);
+
+    if (item.kind !== 'folder') {
+      const badge = document.createElement('span');
+      badge.className = 'fm-gbadge';
+      badge.textContent = formatBytes(item.size);
+      thumb.append(badge);
+    }
+
+    const labelRow = document.createElement('div');
+    labelRow.className = 'fm-glabel-row';
+    const editing = !!(this._inlineEdit && this._inlineEdit.id === item.id);
+    if (editing) {
+      labelRow.append(this._makeInlineInput(item));
+    } else {
+      const label = document.createElement('span');
+      label.className = 'fm-glabel';
+      label.textContent = item.label;
+      label.title = item.label;
+      labelRow.append(label);
+    }
+    wrap.append(thumb, labelRow);
+
+    if (item.search) {
+      const sub = document.createElement('div');
+      sub.className = 'fm-gsub';
+      sub.textContent = item.pathText || '当前文件夹';
+      wrap.append(sub);
+    }
+    return wrap;
   }
 
   /* ── 右栏（按需：详细信息） ──────────────────────────────── */
@@ -1586,6 +1710,11 @@ export class FileManagerApp {
       items: this._listItems.map((it) => ({
         id: it.id,
         label: it.label,
+        name: it.label,
+        kind: it.kind,
+        size: it.size,
+        search: it.search,
+        pathText: it.pathText,
         icon: iconForNode(it),
         badge: it.kind === 'folder' ? '' : formatBytes(it.size),
         sig: it.sig,
@@ -1722,6 +1851,11 @@ export class FileManagerApp {
         items: this._listItems.map((it) => ({
           id: it.id,
           label: it.label,
+          name: it.label,
+          kind: it.kind,
+          size: it.size,
+          search: it.search,
+          pathText: it.pathText,
           icon: iconForNode(it),
           badge: (it.kind === 'folder') ? '—' : formatBytes(it.size),
           sig: it.sig,
@@ -2304,7 +2438,7 @@ export class FileManagerApp {
   }
 
   _canInlineEdit(folderId) {
-    return this._view === 'list' && folderId === this._currentId && !this._query;
+    return folderId === this._currentId && !this._query;
   }
 
   _beginInlineRename(id) {
@@ -2318,10 +2452,13 @@ export class FileManagerApp {
   }
 
   _focusInlineInput(name) {
+    const activeView = () => (this._view === 'grid' ? this.gridView : this.listView);
+    const rowSel = this._view === 'grid' ? '.ag-cell' : '.lv-row';
     const find = () => {
-      const root = this.listView && this.listView.el && this.listView.el.shadowRoot;
+      const view = activeView();
+      const root = view && view.el && view.el.shadowRoot;
       if (!root) return null;
-      const rows = root.querySelectorAll('.lv-row');
+      const rows = root.querySelectorAll(rowSel);
       for (const row of rows) {
         if (row.dataset && row.dataset.id === (this._inlineEdit && this._inlineEdit.id)) {
           return row.querySelector('.fm-inline-input');
@@ -2347,9 +2484,10 @@ export class FileManagerApp {
       return true;
     };
     if (!focus()) {
-      /* 虚拟列表可能还没渲染到这一行：滚动到它再试 */
+      /* 虚拟视图可能还没渲染到这一项：滚到它再试 */
       const id = this._inlineEdit && this._inlineEdit.id;
-      if (id && this.listView && typeof this.listView.scrollTo === 'function') this.listView.scrollTo(id);
+      const view = activeView();
+      if (id && view && typeof view.scrollTo === 'function') view.scrollTo(id);
       setTimeout(() => { if (!this._disposed) focus(); }, 0);
     }
   }

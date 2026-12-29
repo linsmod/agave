@@ -90,6 +90,15 @@ function rowById(app, id) {
   return rowsOf(app).find((row) => String(row.dataset.id) === String(id)) || null;
 }
 
+function cellById(app, id) {
+  return cellsOf(app).find((c) => String(c.dataset.id) === String(id)) || null;
+}
+
+function cellLabel(cell) {
+  const text = cell ? cell.querySelector('.fm-glabel') : null;
+  return text ? text.textContent : '';
+}
+
 function clickRow(row, { ctrl = false, shift = false } = {}) {
   row.dispatchEvent(new MouseEvent('click', {
     bubbles: true, composed: true, ctrlKey: ctrl, shiftKey: shift,
@@ -184,11 +193,12 @@ function parentWithClass(el, cls) {
 }
 
 function inlineInput(app) {
-  const root = shadowOf(app.listView.el);
+  const view = app._view === 'grid' ? app.gridView : app.listView;
+  const root = shadowOf(view && view.el);
   if (!root) return null;
   const input = root.querySelector('.fm-inline-input');
   if (!input) return null;
-  const row = parentWithClass(input, 'lv-row');
+  const row = parentWithClass(input, app._view === 'grid' ? 'ag-cell' : 'lv-row');
   return { input, row, id: row ? row.dataset.id : '' };
 }
 
@@ -698,6 +708,57 @@ async function uiChecks(app) {
     assert(!inlineInput(app), 'Esc 应退出行内编辑');
     assert(app._model.node(node.id).name === '自检改名', 'Esc 后模型名不应变');
     assert(rowName(rowById(app, node.id)) === '自检改名', 'Esc 后行标签不应变');
+  });
+
+  await check('UI · 网格视图：F2 行内重命名与新建文件夹行内编辑', async () => {
+    clickSegmented(app, 'grid');
+    await settle(app);
+    assert(app._view === 'grid', '应切到网格视图');
+    assert(cellsOf(app).length > 0, '网格里应有单元格');
+
+    const node = byName(app._model, '自检改名');
+    assert(node, '缺少重命名测试用文件夹');
+    app._selection.select([node.id]);
+    await settle(app);
+    key(app, 'F2');
+    await settle(app);
+    assert(openModal() === null, '网格 F2 不应弹模态框');
+    const ed = inlineInput(app);
+    assert(ed && ed.input, '网格 F2 应在格内出现输入框');
+    assert(ed.id === node.id, '网格输入框应在被重命名的格子里');
+    assert(ed.input.value === '自检改名', `网格预填值：${ed.input.value}`);
+    typeInline(ed.input, '网格改名');
+    keyOn(ed.input, 'Enter');
+    await settle(app);
+    assert(!inlineInput(app), '网格提交后应退出行内编辑');
+    assert(app._model.node(node.id).name === '网格改名', '网格重命名未更新模型');
+    assert(cellLabel(cellById(app, node.id)) === '网格改名', '网格标签没更新');
+
+    key(app, 'z', { ctrl: true });
+    await settle(app);
+    assert(app._model.node(node.id).name === '自检改名', '撤销后模型名应恢复');
+    assert(cellLabel(cellById(app, node.id)) === '自检改名', '撤销后网格标签应恢复');
+
+    const base = app._uniqueName('新建文件夹', app._siblingsOf('f-workspace'));
+    const pending = app.openNewFolder();
+    assert(pending && typeof pending.then === 'function', '网格新建文件夹应走行内流程');
+    await pending;
+    await settle(app);
+    assert(openModal() === null, '网格新建文件夹不应弹模态框');
+    const ed2 = inlineInput(app);
+    assert(ed2 && ed2.input, '网格新建应进入行内编辑');
+    assert(ed2.input.value === base, `网格新建默认名：${ed2.input.value} != ${base}`);
+    typeInline(ed2.input, '网格新文件夹');
+    keyOn(ed2.input, 'Enter');
+    await settle(app);
+    assert(!inlineInput(app), '网格新建提交后应退出行内编辑');
+    const created = byName(app._model, '网格新文件夹');
+    assert(created, '网格新建提交后模型缺少节点');
+    assert(cellLabel(cellById(app, created.id)) === '网格新文件夹', '网格新文件夹标签没更新');
+
+    clickSegmented(app, 'list');
+    await settle(app);
+    assert(app._view === 'list', '应切回列表视图');
   });
 
   await check('UI · Delete → 确认 → 行消失 → Ctrl+Z 恢复', async () => {

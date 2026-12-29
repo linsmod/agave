@@ -181,6 +181,58 @@ export async function runHostSelfTest(app, host) {
     assert(rowNames(app).includes('notes.txt'), '恢复后 UI 应显示 notes.txt');
   });
 
+  await run('grid view inline rename & new folder', async () => {
+    await app.navigate('root');
+    app._setView('grid');
+    await settleFor(app);
+    assert(app._view === 'grid', '应切到网格视图');
+    const probe = model.idOf('notes.txt');
+    assert(probe, '缺少 notes.txt');
+    app._selection.select([probe]);
+    await settleFor(app);
+    key(app, 'F2');
+    await settleFor(app);
+    assert(app._inlineEdit && app._inlineEdit.id === probe, '网格 F2 应进入行内重命名');
+    assert(!app._hasModal(), '网格行内重命名不应弹模态框');
+    const gRoot = shadowOf(app.gridView.el);
+    const input = gRoot ? gRoot.querySelector('.fm-inline-input') : null;
+    assert(input && input.value === 'notes.txt', '网格内应有行内输入框并预填原文件名');
+    input.value = 'notes-grid.txt';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+    await settleFor(app);
+    assert(app._inlineEdit === null, '网格提交后应退出行内编辑');
+    const cellLabel = (id) => {
+      const cell = [...(gRoot ? gRoot.querySelectorAll('.ag-cell') : [])]
+        .find((c) => String(c.dataset.id) === String(id));
+      const text = cell ? cell.querySelector('.fm-glabel') : null;
+      return text ? text.textContent : '';
+    };
+    const renamedId = model.idOf('notes-grid.txt');
+    assert(renamedId && cellLabel(renamedId) === 'notes-grid.txt', '网格标签应更新为 notes-grid.txt');
+    const renamed = await host.list('');
+    assert(renamed.ok && hasName(renamed.entries, 'notes-grid.txt') && !hasName(renamed.entries, 'notes.txt'),
+      '磁盘应更新为 notes-grid.txt');
+    const back = await model.rename(renamedId, 'notes.txt');
+    assert(back && back.ok, `恢复原文件名失败：${back && back.message}`);
+    await settleFor(app);
+
+    await app.openNewFolder();
+    await settleFor(app);
+    assert(app._inlineEdit && app._inlineEdit.mode === 'new-folder', '网格新建文件夹应进入行内编辑');
+    assert(!app._hasModal(), '网格新建文件夹不应弹模态框');
+    const input2 = gRoot ? gRoot.querySelector('.fm-inline-input') : null;
+    assert(input2 && input2.value === '新建文件夹', '网格默认名应为 新建文件夹');
+    input2.value = 'grid-selftest-folder';
+    input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+    await settleFor(app);
+    const made = await host.list('');
+    assert(made.ok && hasName(made.entries, 'grid-selftest-folder'), '磁盘应出现 grid-selftest-folder');
+    await host.remove(['grid-selftest-folder']);
+    await app._refreshNow();
+    app._setView('list');
+    await settleFor(app);
+  });
+
   await run('detail pane (F9) & log drawer toggle', async () => {
     app._setDetailOpen(false);
     app._setLogOpen(false);

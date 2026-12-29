@@ -1,10 +1,10 @@
 # file-manager：Windows 11 资源管理器风格 UI 改造计划
 
-> 状态：已完成（2026-12-29）。目标应用：`examples/app_host/file-manager`
+> 状态：已完成（2026-12-29；2026-12-30 补齐网格视图行内编辑）。目标应用：`examples/app_host/file-manager`
 > 参考：Windows 11 文件资源管理器（深色）；风格基线 = 命令栏 + 地址栏 + 导航窗格 + 状态栏。
-> 约束：只改应用层（`web/apps/file-manager/*`），不改 wb 控件源码、不重新打包闭包。
-> 验收结果：virtual 自测 34/34 通过；`tools/run_file_manager_example_test.ps1` native 自测 19/19 通过。
-> 实现补充：网格视图受 wb 控件约束（无行内编辑器）重命名/新建回退旧模态框；列表视图走行内编辑。
+> 约束：只改应用层（`web/apps/file-manager/*`）与 wb 通用控件；闭包由 `scripts/dist-app.mjs` 固定。
+> 验收结果：virtual 自测 35/35 通过；`tools/run_file_manager_example_test.ps1` native 自测 20/20 通过。
+> 实现补充：列表与网格均走行内重命名/新建；网格能力由通用控件 AssetGrid 扩展提供（`renderCell` 自定义格内容、`styleText` shadow 样式注入、`scrollTo` 虚拟窗口定位，与 ListView 对齐），闭包已从 `E:\gitee-repos\wb` 刷新并校验一致。
 > 宿主若提供 `host.clipboard.writeFiles/readFiles` 则复制/剪切同步系统剪贴板，未提供时静默退回内部剪贴板。
 
 ## 1. 为什么要改

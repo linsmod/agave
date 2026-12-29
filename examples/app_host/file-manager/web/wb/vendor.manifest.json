@@ -1,18 +1,18 @@
 {
   "app": "file-manager",
-  "generatedAt": "2026-12-29T06:57:53.201Z",
+  "generatedAt": "2026-12-29T09:56:12.517Z",
   "wb": {
     "name": "wbkit",
     "version": "1.0.0",
     "commit": "19922fd",
     "dirty": true,
-    "root": "C:\\Users\\linswin\\mySoundZoneGrid\\wb"
+    "root": "E:\\gitee-repos\\wb"
   },
   "files": [
     {
       "path": "composite/asset-grid.js",
-      "sha256": "35a60219dea162726ad2ec81b2576628e25630cdc51666c9feaba40f9082607f",
-      "bytes": 19881
+      "sha256": "043808507e245fa0c29cca6ec45567de5bae796c7bd7d23c01e2da26b9757917",
+      "bytes": 21934
     },
     {
       "path": "composite/list-view.js",
