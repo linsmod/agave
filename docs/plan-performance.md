@@ -72,6 +72,17 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
 （整个视口已经会重画，任何后代矩形都是子集）；`WebView::paintView()` 消费完脏区后清零。
 `AGB_REPAINT_COALESCE=0` 可关闭做对拍。局部样式变化（后代先于视图失效）不受影响。
 
+### 6. 盒阴影模糊结果缓存（picasso）
+
+`box-shadow` 每次重绘都会把阴影形状光栅化后做两趟 `stack_blur` 模糊；卡片动画、
+hover 变色或固定层重绘时，阴影的几何、颜色与形状逐帧完全相同，模糊结果也被重复
+计算。现在 `gfx_painter::apply_shadow` 在光栅化形状、执行模糊前先按
+（阴影层宽高、模糊半径、颜色、形状缓冲的 64 位哈希）查最近一次缓存；命中时直接
+复用缓存的模糊后像素，跳过两趟 `stack_blur`，未命中时把模糊结果存入缓存（上限 4MB）。
+缓存字节与重新模糊逐字节相同，不改变任何像素语义；`AGB_SHADOW_CACHE=0` 可关闭对拍。
+新增场景页 `tools/pages/perf/perf_shadow_card.html`（卡片背景与子块逐帧变色，持续触发
+带阴影区域重绘）。
+
 ## 结果（同机、同页、1000x700、Release）
 
 | 场景 | 改前 | 改后 | 倍数 |
@@ -84,6 +95,7 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
 | `perf_text_move.html#full` 整页文字重绘 paint | 7.8–7.9 ms | **1.3–1.4 ms** | ~5.8x |
 | `perf_text_move.html#full` 整页文字重绘 recalc/layout 阶段 | 7–13 ms（n=60，sum=3554762） | **0.3–0.6 ms**（n=1，sum=689500） | ~20x |
 | `perf_inherit_color.html` 继承颜色变化 recalc/layout 阶段 | 8.6 ms（n=68，sum=4407324） | **0.5 ms**（n=1，sum=868000） | ~17x |
+| `perf_shadow_card.html` 卡片逐帧变色（带 box-shadow 区域重绘）paint 中位数 | 9.8–12.4 ms | **5.4–7.1 ms** | ~1.7–1.8x |
 
 像素一致性：
 - `perf_scroll.html?steps=40` 在 `AGB_SCROLL_BLIT=1` / `=0` 下截图逐字节一致；
@@ -92,7 +104,9 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
   差异（8159/700000 像素，99.9% 为 ±1，极少数字形重叠处 ≤21），由
   `run_perf_regression_tests.ps1` 的 `glyph_cache` 项按容差断言；
 - `perf_inherit_color.html` 在 `AGB_REPAINT_COALESCE=1` / `=0` 下截图逐字节一致，
-  且 `repaint_coalesce` 项断言合并路径的 `[dirty] n` 从 60+ 降到 1。
+  且 `repaint_coalesce` 项断言合并路径的 `[dirty] n` 从 60+ 降到 1；
+- `perf_shadow_card.html?steps=40` 在 `AGB_SHADOW_CACHE=1` / `=0` 下截图逐字节一致，
+  `shadow_cache` 项同时断言观察到多帧 556x336 带阴影区域重绘。
 
 说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
 数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
@@ -105,8 +119,8 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
 - 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
   （约 5 s，无时间敏感断言）。
 - 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`、
-  `AGB_REPAINT_COALESCE=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
-- 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color）。
+  `AGB_REPAINT_COALESCE=0|1`、`AGB_SHADOW_CACHE=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
+- 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color / shadow_card）。
 
 ## 下一轮候选
 
@@ -116,3 +130,8 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
 3. ~~文字整页重绘的 glyph 位图缓存~~、~~整页继承色变化的逐节点失效开销~~（已落地：
    paint 7.8→1.3ms，recalc 7–13→0.3–0.6ms；剩余为逐字形 `render_glyph_gray` 调用开销，
    可考虑字形合并 span 或命中后直接 blit 的整行缓存）。
+4. 盒阴影缓存目前只保留最近一条，且命中时仍会重新光栅化形状；可扩展为多条 LRU
+   并按形状几何直接复用，进一步消除多阴影页面的重绘成本。
+5. fixed/sticky 页面的滚动 blit 曾试配（整视口 memmove + 重绘固定头矩形），但当前
+   单层软件表面 memmove 约 1.2ms/帧，与直接重绘简单页面的成本接近，且固定头阴影
+   每次重绘仍主导耗时，未单独合入；后续应与静态层离屏缓存一起做。

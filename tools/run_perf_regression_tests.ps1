@@ -16,6 +16,9 @@
 #   repaint_coalesce  AGB_REPAINT_COALESCE=1 and =0 must render identical pixels
 #                  after an inherited body-color change, and coalescing must fold
 #                  the descendant repaints into the single full-view dirty rect.
+#   shadow_cache   AGB_SHADOW_CACHE=1 and =0 must render identical pixels for a
+#                  card whose background/child repaints every frame, reusing the
+#                  cached blurred box-shadow layer instead of blurring per frame.
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -34,6 +37,7 @@ $scrollUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_scroll.html')
 $gradUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_gradient_overlay.html') -replace '\\', '/')
 $textUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_text_move.html') -replace '\\', '/') + '#full'
 $inheritUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_inherit_color.html') -replace '\\', '/')
+$shadowUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_shadow_card.html') -replace '\\', '/') + '?steps=40'
 $runDir = Join-Path $root "$BuildDir\perf-runs"
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
@@ -143,6 +147,21 @@ $c0Counts = DirtyCounts $c0.Log
 $c1Min = if ($c1Counts.Count -gt 0) { ($c1Counts | Measure-Object -Minimum).Minimum } else { 999 }
 $c0Max = if ($c0Counts.Count -gt 0) { ($c0Counts | Measure-Object -Maximum).Maximum } else { 0 }
 Check 'repaint_coalesce: inherited color change folds into one dirty rect' ($c1Min -le 2 -and $c0Max -gt 10) "coalesced min n=$c1Min, uncoalesced max n=$c0Max"
+
+# --- shadow_cache -------------------------------------------------------------
+# Animated card repaint: box-shadow blur result is cached across frames; cached
+# and uncached runs must produce byte-identical final pixels.
+$sh1 = RunProbe -Name 'shadow_cache_on' -Url $shadowUrl -Env @{ AGB_SHADOW_CACHE = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+$sh0 = RunProbe -Name 'shadow_cache_off' -Url $shadowUrl -Env @{ AGB_SHADOW_CACHE = '0'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+Check 'shadow_cache: probes exit 0 with screenshots' ($sh1.Code -eq 0 -and $sh0.Code -eq 0 -and (Test-Path $sh1.Shot) -and (Test-Path $sh0.Shot)) "codes $($sh1.Code)/$($sh0.Code)"
+if ((Test-Path $sh1.Shot) -and (Test-Path $sh0.Shot)) {
+    $h1 = (Get-FileHash $sh1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $sh0.Shot -Algorithm SHA256).Hash
+    Check 'shadow_cache: cached pixels == uncached pixels' ($h1 -eq $h0) "hashes differ"
+}
+$shLines = @([regex]::Matches($sh1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value })
+$shRepaints = @($shLines | Where-Object { $_ -match 'clipsum=186816' })
+Check 'shadow_cache: card shadow repaint frames observed' ($shRepaints.Count -ge 5) "card repaint frames: $($shRepaints.Count)"
 
 if ($failures -gt 0) {
     Write-Host "PERF REGRESSION FAILED ($failures)"

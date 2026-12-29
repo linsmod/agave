@@ -992,10 +992,90 @@ inline void gfx_painter<Pixfmt>::apply_shadow(abstract_raster_adapter* rs,
         gfx_render_scanlines(ras->stroke_impl(), m_scanline_p, ren);
     }
 
-    if (blur > FLT_TO_SCALAR(0.0f)) {
+    /* Blurring the shadow layer is expensive (two stack-blur passes over the
+     * whole shadow box). Repeating repaints of the same shadow -- animated
+     * siblings, scrolling pages, hover states -- produce byte-identical
+     * shadow layers, so cache the last blurred layer keyed by geometry +
+     * colour + a hash of the rasterized shape. Reusing the cached bytes is
+     * pixel-identical to recomputing them. AGB_SHADOW_CACHE=0 disables it. */
+    static int shadowCacheEnv = -1;
+    if (shadowCacheEnv < 0) {
+        const char* e = getenv("AGB_SHADOW_CACHE");
+        shadowCacheEnv = (e && e[0] == '0') ? 0 : 1;
+    }
+    struct shadow_cache_entry {
+        byte* buf;
+        size_t size;
+        unsigned int w, h;
+        unsigned int radius;
+        unsigned int ckey;
+        unsigned long long shape_hash;
+        bool valid;
+    };
+    static shadow_cache_entry shadow_cache = { 0, 0, 0, 0, 0, 0, 0, false };
+
+    unsigned int shape_w = uround(m_shadow_area.x2 - m_shadow_area.x1);
+    unsigned int shape_h = uround(m_shadow_area.y2 - m_shadow_area.y1);
+    size_t shape_bytes = (size_t)shape_w * shape_h * 4;
+    unsigned int blur_radius = 0;
+    if (blur > FLT_TO_SCALAR(0.0f))
+        blur_radius = uround(blur * FLT_TO_SCALAR(40.0f));
+    unsigned int ckey = ((unsigned int)c.r << 24) | ((unsigned int)c.g << 16)
+        | ((unsigned int)c.b << 8) | (unsigned int)c.a;
+    unsigned long long shape_hash = 0;
+    bool cached = false;
+
+    const size_t shadow_cache_cap = (size_t)4 * 1024 * 1024;
+    if (shadowCacheEnv && blur_radius > 0 && shape_bytes > 0 && shape_bytes <= shadow_cache_cap) {
+        const unsigned long long* words = (const unsigned long long*)m_shadow_buffer;
+        size_t nwords = shape_bytes / sizeof(unsigned long long);
+        shape_hash = 1469598103934665603ULL;
+        for (size_t i = 0; i < nwords; ++i) {
+            shape_hash ^= words[i];
+            shape_hash *= 1099511628211ULL;
+            shape_hash ^= shape_hash >> 32;
+        }
+        const byte* tail = m_shadow_buffer + nwords * sizeof(unsigned long long);
+        for (size_t i = nwords * sizeof(unsigned long long); i < shape_bytes; ++i) {
+            shape_hash ^= *tail++;
+            shape_hash *= 1099511628211ULL;
+        }
+        shape_hash ^= ((unsigned long long)shape_w << 32) | shape_h;
+        shape_hash *= 1099511628211ULL;
+        shape_hash ^= ((unsigned long long)blur_radius << 32) | ckey;
+        shape_hash *= 1099511628211ULL;
+
+        if (shadow_cache.valid && shadow_cache.size >= shape_bytes
+            && shadow_cache.w == shape_w && shadow_cache.h == shape_h
+            && shadow_cache.radius == blur_radius && shadow_cache.ckey == ckey
+            && shadow_cache.shape_hash == shape_hash) {
+            mem_copy(m_shadow_buffer, shadow_cache.buf, shape_bytes);
+            cached = true;
+        }
+    }
+
+    if (blur_radius > 0 && !cached) {
         stack_blur<rgba8> b;
         b.set_shading(rgba8(c));
-        b.blur(m_shadow_fmt, uround(blur * FLT_TO_SCALAR(40.0f)));
+        b.blur(m_shadow_fmt, blur_radius);
+
+        if (shadowCacheEnv && shape_bytes > 0 && shape_bytes <= shadow_cache_cap) {
+            if (!shadow_cache.buf || shadow_cache.size < shape_bytes) {
+                if (shadow_cache.buf)
+                    mem_free(shadow_cache.buf);
+                shadow_cache.buf = (byte*)mem_calloc(1, shape_bytes);
+                shadow_cache.size = shadow_cache.buf ? shape_bytes : 0;
+            }
+            if (shadow_cache.buf) {
+                mem_copy(shadow_cache.buf, m_shadow_buffer, shape_bytes);
+                shadow_cache.w = shape_w;
+                shadow_cache.h = shape_h;
+                shadow_cache.radius = blur_radius;
+                shadow_cache.ckey = ckey;
+                shadow_cache.shape_hash = shape_hash;
+                shadow_cache.valid = true;
+            }
+        }
     }
 
     //Note: shadow need a no clip render base.
