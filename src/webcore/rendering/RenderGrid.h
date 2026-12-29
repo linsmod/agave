@@ -4,9 +4,11 @@
  * Supports the subset the Argus UI needs:
  *   grid-template-columns: repeat()/repeat(auto-fill,...)/minmax()/fr/px/
  *   max-content/auto, gap/row-gap/column-gap, align-items (stretch,
- *   center, end/start/baseline), grid-auto-rows (fixed px).
- * Explicit item placement (grid-column/grid-row/grid-area) and
- * grid-auto-flow are intentionally not implemented.
+ *   center, end/start/baseline), grid-auto-rows (fixed px),
+ *   grid-column / grid-row (line numbers, negative lines, span N),
+ *   grid-template-areas + grid-area (named regions and 4-line form),
+ *   grid-template-rows (px / fr / auto / minmax track sizing).
+ * grid-auto-flow is not implemented.
  */
 
 #ifndef RenderGrid_h

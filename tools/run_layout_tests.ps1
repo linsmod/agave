@@ -69,7 +69,7 @@ try {
     # scrollbar changes the viewport width, which cannot be compared against
     # Chrome's fixed emulation. It is asserted by the dedicated check below.
     $pages = Get-ChildItem 'tools/pages/layout' -Filter '*.html' |
-             Where-Object { $_.Name -notin @('scrollbar_hidden.html', 'scroll_flex_preserve.html', 'scroll_flex_row_preserve.html', 'grid_shrink.html', 'grid_autofill_scale.html') } |
+             Where-Object { $_.Name -notin @('scrollbar_hidden.html', 'scroll_flex_preserve.html', 'scroll_flex_row_preserve.html', 'grid_shrink.html', 'grid_autofill_scale.html', 'grid_areas.html') } |
              Sort-Object Name |
              ForEach-Object { 'tools/pages/layout/' + $_.Name }
     if (-not $pages) { throw 'no layout pages found' }
@@ -218,6 +218,11 @@ try {
     # zoom, otherwise 1x-sized tracks over-fill the layout box at 150% DPI.
     $url = & $pageUrl 'tools/pages/layout/grid_autofill_scale.html'
     Start-EvalCase 'grid_autofill_scale' $url (Join-Path $root 'tools/pages/layout/check_grid_autofill_scale.js') 600 150 @('--device-scale', '150')
+
+    # Named grid areas place items into the grid-template-areas matrix and
+    # grid-template-rows px/fr/auto tracks size the rows.
+    $url = & $pageUrl 'tools/pages/layout/grid_areas.html'
+    Start-EvalCase 'grid_areas' $url (Join-Path $root 'tools/pages/layout/check_grid_areas.js') 700 150
 
     $resizeUrl = & $pageUrl 'tools/pages/resize/resize_probe.html'
     Start-EvalCase 'resize' $resizeUrl (Join-Path $root 'tools/pages/resize/check_resize.js') 1200 200 @('--resize', '500x400')
@@ -481,6 +486,11 @@ try {
 
     Needles 'grid auto-fill scale' $res['grid_autofill_scale'] @(
         'dpr=1.5', 'cols=1', 'cellW=192')
+
+    Needles 'grid template areas' $res['grid_areas'] @(
+        'top=0,0,600,30', 'left=0,34,100,288', 'center=104,34,412,288',
+        'right=520,34,80,288', 'bottom=0,326,600,50', 'status=0,380,600,20',
+        'ntop=700,0,200,30', 'ncenter=700,34,200,242', 'nstatus=700,280,200,20')
 
     Needles 'resize' $res['resize'] @(
         'viewport inner=500x400', 'vwBox=500x200', 'calcBox=400x150',

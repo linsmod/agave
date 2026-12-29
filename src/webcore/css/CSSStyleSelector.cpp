@@ -4522,6 +4522,16 @@ void CSSStyleSelector::applyProperty(int id, CSSValue *value)
         if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
             style->setGridRow(primitiveValue->getStringValue());
         return;
+    case CSS_PROP_GRID_TEMPLATE_AREAS:
+        HANDLE_INHERIT_AND_INITIAL(gridTemplateAreas, GridTemplateAreas)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridTemplateAreas(primitiveValue->getStringValue());
+        return;
+    case CSS_PROP_GRID_AREA:
+        HANDLE_INHERIT_AND_INITIAL(gridArea, GridArea)
+        if (primitiveValue && primitiveValue->primitiveType() == CSSPrimitiveValue::CSS_STRING)
+            style->setGridArea(primitiveValue->getStringValue());
+        return;
     case CSS_PROP_ROW_GAP:
         HANDLE_INHERIT_AND_INITIAL(flexRowGap, FlexRowGap)
         if (!primitiveValue)

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>grid template areas</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  .grid {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 600px;
+    height: 400px;
+    display: grid;
+    grid-template-columns: 100px minmax(0, 1fr) 80px;
+    grid-template-rows: 30px minmax(0, 1fr) auto 20px;
+    grid-template-areas:
+      "top top top"
+      "left center right"
+      "bottom bottom bottom"
+      "status status status";
+    gap: 4px;
+  }
+  .grid > div { min-width: 0; min-height: 0; background: #ccc; }
+  .top { grid-area: top; }
+  .left { grid-area: left; }
+  .center { grid-area: center; }
+  .right { grid-area: right; }
+  .bottom { grid-area: bottom; height: 50px; }
+  .status { grid-area: status; }
+  #narrow {
+    left: 700px;
+    width: 200px;
+    height: 300px;
+    grid-template-columns: 1fr;
+    grid-template-rows: 30px minmax(0, 1fr) 20px;
+    grid-template-areas: "top" "center" "status";
+  }
+  #narrow .top { grid-area: top; }
+  #narrow .center { grid-area: center; }
+  #narrow .status { grid-area: status; }
+</style>
+</head>
+<body>
+<div id="wide" class="grid">
+  <div class="top" id="w-top"></div>
+  <div class="left" id="w-left"></div>
+  <div class="center" id="w-center"></div>
+  <div class="right" id="w-right"></div>
+  <div class="bottom" id="w-bottom"></div>
+  <div class="status" id="w-status"></div>
+</div>
+<div id="narrow" class="grid">
+  <div class="top" id="n-top"></div>
+  <div class="center" id="n-center"></div>
+  <div class="status" id="n-status"></div>
+</div>
+<script>
+(function () {
+  function r(id) {
+    var e = document.getElementById(id);
+    var b = e.getBoundingClientRect();
+    return Math.round(b.left) + ',' + Math.round(b.top) + ',' +
+           Math.round(b.width) + ',' + Math.round(b.height);
+  }
+  var out = [
+    'top=' + r('w-top'),
+    'left=' + r('w-left'),
+    'center=' + r('w-center'),
+    'right=' + r('w-right'),
+    'bottom=' + r('w-bottom'),
+    'status=' + r('w-status'),
+    'ntop=' + r('n-top'),
+    'ncenter=' + r('n-center'),
+    'nstatus=' + r('n-status')
+  ];
+  window.__gridAreasResult = out.join('\n');
+})();
+</script>
+</body>
+</html>

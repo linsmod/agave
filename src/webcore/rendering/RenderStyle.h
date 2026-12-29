@@ -1304,6 +1304,8 @@ protected:
     String m_gridAutoColumns;
     String m_gridColumn;
     String m_gridRow;
+    String m_gridTemplateAreas;
+    String m_gridArea;
 
     /* Modern flex: shrink factor, basis (Auto = use width), and the
      * align-content distribution across wrapped lines. */
@@ -2017,18 +2019,24 @@ void setMinWidthIsAuto(bool v) { SET_VAR(box,minWidthAuto,v) }
     String gridAutoColumns() const { return m_gridAutoColumns; }
     String gridColumn() const { return m_gridColumn; }
     String gridRow() const { return m_gridRow; }
+    String gridTemplateAreas() const { return m_gridTemplateAreas; }
+    String gridArea() const { return m_gridArea; }
     void setGridTemplateColumns(const String& v) { m_gridTemplateColumns = v; }
     void setGridTemplateRows(const String& v) { m_gridTemplateRows = v; }
     void setGridAutoRows(const String& v) { m_gridAutoRows = v; }
     void setGridAutoColumns(const String& v) { m_gridAutoColumns = v; }
     void setGridColumn(const String& v) { m_gridColumn = v; }
     void setGridRow(const String& v) { m_gridRow = v; }
+    void setGridTemplateAreas(const String& v) { m_gridTemplateAreas = v; }
+    void setGridArea(const String& v) { m_gridArea = v; }
     static String initialGridTemplateColumns() { return String(); }
     static String initialGridTemplateRows() { return String(); }
     static String initialGridAutoRows() { return String(); }
     static String initialGridAutoColumns() { return String(); }
     static String initialGridColumn() { return String(); }
     static String initialGridRow() { return String(); }
+    static String initialGridTemplateAreas() { return String(); }
+    static String initialGridArea() { return String(); }
 
     /* 0 means 'auto' (no ratio). */
     float aspectRatio() const { return m_aspectRatio; }

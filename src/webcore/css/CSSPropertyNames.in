@@ -222,3 +222,5 @@ align-content
 scrollbar-width
 grid-column
 grid-row
+grid-template-areas
+grid-area

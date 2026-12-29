@@ -4705,7 +4705,8 @@ bool CSSParser::parseValue(int propId, bool important)
      * valueText() re-serialises them with spaces and commas intact. */
     if (propId == CSS_PROP_GRID_TEMPLATE_COLUMNS || propId == CSS_PROP_GRID_TEMPLATE_ROWS
         || propId == CSS_PROP_GRID_AUTO_ROWS || propId == CSS_PROP_GRID_AUTO_COLUMNS
-        || propId == CSS_PROP_GRID_COLUMN || propId == CSS_PROP_GRID_ROW) {
+        || propId == CSS_PROP_GRID_COLUMN || propId == CSS_PROP_GRID_ROW
+        || propId == CSS_PROP_GRID_TEMPLATE_AREAS || propId == CSS_PROP_GRID_AREA) {
         String raw = valueText(valueList);
         if (raw.isEmpty())
             return false;

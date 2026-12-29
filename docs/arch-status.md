@@ -50,7 +50,7 @@ ant 的反直觉行为（字面量属性名、`typeof`、`delete` 等）见 [ref
   `visible` 标志，R150）；回到可见时整幅重绘一次（跳过期间的帧没画过）。布局仍是按需的：hidden 页的
   几何读（`offsetWidth`/`getBoundingClientRect`…）会内部 `updateLayout()`。这是 S3（每 view 一条
   引擎线程）的前置：K 条线程不能都去画看不见的 view。
-- **CSS 边界**：grid 基础布局可用（R213 修 auto-fill 缩放/auto-height；完整 Grid 2 语义仍有限，以
+- **CSS 边界**：grid 基础布局可用（R213 修 auto-fill 缩放/auto-height，R221 补 grid-template-areas/grid-area 命名区域与 grid-template-rows 行轨；完整 Grid 2 语义仍有限，以
   `tools/pages/layout/grid_*.html` 对拍为准，`CSS.supports('display','grid')` 已为 true，R214）；`position:sticky` 已支持（R82，绘制/命中/几何随滚动平移，
   滚动时整视口重绘）；transform 做了
   translate/scale/rotate 的绘制与变换感知的脏矩形（hit-test、stacking context 未做，R52/R55），

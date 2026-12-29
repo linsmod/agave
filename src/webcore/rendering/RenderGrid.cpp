@@ -336,6 +336,185 @@ static void gridParsePlacement(const String& raw, int totalTracks, int& start, i
     }
 }
 
+struct GridAreaRect {
+    int row, col, rowSpan, colSpan;
+    GridAreaRect() : row(0), col(0), rowSpan(1), colSpan(1) {}
+};
+
+struct GridAreas {
+    int rows, cols;
+    vector<string> names;
+    vector<GridAreaRect> rects;
+    GridAreas() : rows(0), cols(0) {}
+    const GridAreaRect* find(const string& name) const
+    {
+        for (size_t i = 0; i < names.size(); ++i)
+            if (names[i] == name)
+                return &rects[i];
+        return 0;
+    }
+};
+
+/* Parse `grid-template-areas: "top top" "left center"` into a matrix of
+ * named rectangles. Quoted strings arrive already serialised by valueText(). */
+static GridAreas gridParseTemplateAreas(const String& raw)
+{
+    GridAreas out;
+    string s = trimStr(toStd(raw));
+    if (s.empty() || lowerStr(s) == "none" || lowerStr(s) == "initial")
+        return out;
+
+    vector<string> rowTexts;
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] == '"' || s[i] == '\'') {
+            char q = s[i++];
+            size_t start = i;
+            while (i < s.size() && s[i] != q)
+                ++i;
+            rowTexts.push_back(s.substr(start, i - start));
+            if (i < s.size())
+                ++i;
+        } else {
+            ++i;
+        }
+    }
+    if (rowTexts.empty())
+        rowTexts.push_back(s);
+
+    struct Bounds {
+        string name;
+        int r1, c1, r2, c2;
+    };
+    vector<Bounds> bounds;
+    int maxCols = 0;
+    int rowCount = (int)min<size_t>(rowTexts.size(), 64);
+    for (int r = 0; r < rowCount; ++r) {
+        vector<string> cells;
+        string cur;
+        for (size_t k = 0; k < rowTexts[r].size(); ++k) {
+            unsigned char ch = (unsigned char)rowTexts[r][k];
+            if (isspace(ch)) {
+                if (!cur.empty()) {
+                    cells.push_back(cur);
+                    cur.clear();
+                }
+            } else {
+                cur += (char)ch;
+            }
+        }
+        if (!cur.empty())
+            cells.push_back(cur);
+        if ((int)cells.size() > maxCols)
+            maxCols = (int)cells.size();
+        for (size_t c = 0; c < cells.size() && c < 64; ++c) {
+            string name = lowerStr(cells[c]);
+            bool allDots = true;
+            for (size_t k = 0; k < name.size(); ++k) {
+                if (name[k] != '.') {
+                    allDots = false;
+                    break;
+                }
+            }
+            if (name.empty() || allDots)
+                continue;
+            bool found = false;
+            for (size_t b = 0; b < bounds.size(); ++b) {
+                if (bounds[b].name == name) {
+                    bounds[b].r1 = min(bounds[b].r1, r);
+                    bounds[b].c1 = min(bounds[b].c1, (int)c);
+                    bounds[b].r2 = max(bounds[b].r2, r);
+                    bounds[b].c2 = max(bounds[b].c2, (int)c);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                Bounds bd;
+                bd.name = name;
+                bd.r1 = bd.r2 = r;
+                bd.c1 = bd.c2 = (int)c;
+                bounds.push_back(bd);
+            }
+        }
+    }
+    out.rows = rowCount;
+    out.cols = maxCols;
+    for (size_t b = 0; b < bounds.size(); ++b) {
+        GridAreaRect rect;
+        rect.row = bounds[b].r1;
+        rect.col = bounds[b].c1;
+        rect.rowSpan = bounds[b].r2 - bounds[b].r1 + 1;
+        rect.colSpan = bounds[b].c2 - bounds[b].c1 + 1;
+        out.names.push_back(bounds[b].name);
+        out.rects.push_back(rect);
+    }
+    return out;
+}
+
+static bool gridPlacementIsAuto(const String& raw)
+{
+    string s = lowerStr(trimStr(toStd(raw)));
+    return s.empty() || s == "auto" || s == "none" || s == "initial";
+}
+
+/* Resolve `grid-area: <name>` from the named matrix, or the 4-line form
+ * `<row-start> / <col-start> / <row-end> / <col-end>`. Returns false when
+ * nothing usable was declared (falls back to auto placement). */
+static bool gridResolveArea(const String& raw, const GridAreas& areas,
+                            int totalCols, int& rowStart, int& rowSpan,
+                            int& colStart, int& colSpan)
+{
+    string s = lowerStr(trimStr(toStd(raw)));
+    if (gridPlacementIsAuto(raw))
+        return false;
+
+    vector<string> parts;
+    splitTopLevel(s, '/', parts);
+    if (parts.size() == 1) {
+        const GridAreaRect* rect = areas.find(trimStr(parts[0]));
+        if (!rect)
+            return false;
+        rowStart = rect->row;
+        rowSpan = rect->rowSpan;
+        colStart = rect->col;
+        colSpan = rect->colSpan;
+        return true;
+    }
+
+    int r1 = -1, rs1 = 0, c1 = -1, cs1 = 0;
+    int r2 = -1, rs2 = 0, c2 = -1, cs2 = 0;
+    gridParseSide(parts[0], 64, r1, rs1);
+    if (parts.size() > 1)
+        gridParseSide(parts[1], totalCols, c1, cs1);
+    if (parts.size() > 2)
+        gridParseSide(parts[2], 64, r2, rs2);
+    if (parts.size() > 3)
+        gridParseSide(parts[3], totalCols, c2, cs2);
+
+    if (rs1 > 0) {
+        rowSpan = rs1;
+        rowStart = r2 >= 0 ? r2 - rs1 : -1;
+    } else if (r1 >= 0) {
+        rowStart = r1;
+        rowSpan = (r2 > r1) ? r2 - r1 : 1;
+    } else if (rs2 > 0) {
+        rowSpan = rs2;
+    }
+
+    if (cs1 > 0) {
+        colSpan = cs1;
+        colStart = c2 >= 0 ? c2 - cs1 : -1;
+    } else if (c1 >= 0) {
+        colStart = c1;
+        colSpan = (c2 > c1) ? c2 - c1 : 1;
+    } else if (cs2 > 0) {
+        colSpan = cs2;
+    }
+    if (rowSpan < 1) rowSpan = 1;
+    if (colSpan < 1) colSpan = 1;
+    return rowStart >= 0 || colStart >= 0;
+}
+
 static bool gridPosFree(const vector<vector<unsigned char> >& occ, int row, int col,
                         int colSpan, int rowSpan, int n)
 {
@@ -589,11 +768,19 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
         for (int i = 0; i < count; ++i)
             specs.push_back(autoFillTrack);
     }
+    GridAreas areas = gridParseTemplateAreas(style()->gridTemplateAreas());
+    vector<GridTrack> rowSpecs = parseTrackList(style()->gridTemplateRows(), style()->effectiveZoom()).tracks;
+    if (rowSpecs.size() > 64)
+        rowSpecs.resize(64);
+
     if (specs.empty()) {
-        GridTrack t;
-        t.kind = 1;
-        t.fr = 1.0f;
-        specs.push_back(t);
+        int defaultCols = areas.cols > 1 ? min(areas.cols, 64) : 1;
+        for (int i = 0; i < defaultCols; ++i) {
+            GridTrack t;
+            t.kind = 1;
+            t.fr = 1.0f;
+            specs.push_back(t);
+        }
     }
     n = (int)specs.size();
 
@@ -614,8 +801,17 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
     for (int i = 0; i < itemCount; ++i) {
         RenderObject* child = items[i];
         int cStart = -1, cSpan = 1, rStart = -1, rSpan = 1;
-        gridParsePlacement(child->style()->gridColumn(), n, cStart, cSpan);
-        gridParsePlacement(child->style()->gridRow(), 1000, rStart, rSpan);
+        gridResolveArea(child->style()->gridArea(), areas, n, rStart, rSpan, cStart, cSpan);
+        if (!gridPlacementIsAuto(child->style()->gridColumn())) {
+            cStart = -1;
+            cSpan = 1;
+            gridParsePlacement(child->style()->gridColumn(), n, cStart, cSpan);
+        }
+        if (!gridPlacementIsAuto(child->style()->gridRow())) {
+            rStart = -1;
+            rSpan = 1;
+            gridParsePlacement(child->style()->gridRow(), 1000, rStart, rSpan);
+        }
         if (rSpan > 64) rSpan = 64;
         if (rSpan < 1) rSpan = 1;
 
@@ -686,6 +882,12 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
     }
 
     int rows = maxRow > 0 ? maxRow : 1;
+    if (areas.rows > rows)
+        rows = areas.rows;
+    if ((int)rowSpecs.size() > rows)
+        rows = (int)rowSpecs.size();
+    if (rows > 64)
+        rows = 64;
 
     bool needsIntrinsic = false;
     for (int c = 0; c < n; ++c) {
@@ -794,10 +996,11 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
     bool definiteHeight = innerHeight > 0;
     int totalRowsHeight = 0;
 
-    if (definiteHeight && rows == 1) {
+    if (definiteHeight && rows == 1 && rowSpecs.empty()) {
         rowH[0] = innerHeight;
         totalRowsHeight = innerHeight;
     } else {
+        vector<int> contentH(rows, 0);
         for (int i = 0; i < itemCount; ++i) {
             RenderObject* child = items[i];
             int col = places[i].col;
@@ -822,32 +1025,128 @@ void RenderGrid::layoutGrid(bool relayoutChildren)
                 child->layoutIfNeeded();
             }
             int h = child->height() + child->marginTop() + child->marginBottom();
-            if (autoRowPx > 0 && h < autoRowPx)
-                h = autoRowPx;
             if (places[i].rowSpan > 1) {
                 int each = (h + places[i].rowSpan - 1) / places[i].rowSpan;
                 for (int r = row; r < row + places[i].rowSpan && r < rows; ++r)
-                    if (each > rowH[r])
-                        rowH[r] = each;
-            } else if (row < rows && h > rowH[row]) {
-                rowH[row] = h;
+                    if (each > contentH[r])
+                        contentH[r] = each;
+            } else if (row < rows && h > contentH[row]) {
+                contentH[row] = h;
             }
         }
 
-        totalRowsHeight = rowGap * (rows - 1);
+        int totalGaps = rowGap * (rows - 1);
+        vector<unsigned char> isAuto(rows, 0);
+        vector<unsigned char> isFr(rows, 0);
+        vector<int> frMin(rows, 0);
+        int occupied = totalGaps;
+        double rowFrTotal = 0.0;
+        for (int r = 0; r < rows; ++r) {
+            if (r < (int)rowSpecs.size()) {
+                const GridTrack& t = rowSpecs[r];
+                if (t.kind == 0) {
+                    rowH[r] = max(0, t.px);
+                    occupied += rowH[r];
+                } else if (t.kind == 1) {
+                    isFr[r] = 1;
+                    frMin[r] = max(0, t.px);
+                    rowH[r] = frMin[r];
+                    rowFrTotal += max(0.0f, t.fr);
+                } else {
+                    isAuto[r] = 1;
+                    rowH[r] = contentH[r];
+                    occupied += rowH[r];
+                }
+            } else {
+                int h = contentH[r];
+                if (autoRowPx > 0 && h < autoRowPx)
+                    h = autoRowPx;
+                rowH[r] = h;
+                isAuto[r] = 1;
+                occupied += h;
+            }
+        }
+
+        if (rowFrTotal > 0.0) {
+            if (definiteHeight) {
+                int rem = innerHeight - occupied;
+                if (rem < 0)
+                    rem = 0;
+                vector<unsigned char> active(rows, 0);
+                double frRemain = rowFrTotal;
+                for (int r = 0; r < rows; ++r)
+                    if (isFr[r] && rowSpecs[r].fr > 0.0f)
+                        active[r] = 1;
+                for (int guard = 0; guard <= rows && frRemain > 0.0; ++guard) {
+                    double unit = (double)rem / frRemain;
+                    bool clamped = false;
+                    for (int r = 0; r < rows; ++r) {
+                        if (!active[r])
+                            continue;
+                        double share = unit * max(0.0f, rowSpecs[r].fr);
+                        if ((double)frMin[r] > share) {
+                            rowH[r] = frMin[r];
+                            rem -= rowH[r];
+                            frRemain -= max(0.0f, rowSpecs[r].fr);
+                            active[r] = 0;
+                            clamped = true;
+                        }
+                    }
+                    if (clamped)
+                        continue;
+                    int lastFr = -1;
+                    for (int r = 0; r < rows; ++r)
+                        if (active[r])
+                            lastFr = r;
+                    if (lastFr < 0)
+                        break;
+                    int distributed = 0;
+                    for (int r = 0; r < rows; ++r) {
+                        if (!active[r])
+                            continue;
+                        int h;
+                        if (r == lastFr)
+                            h = rem - distributed;
+                        else
+                            h = (int)(unit * max(0.0f, rowSpecs[r].fr) + 0.5);
+                        if (h < frMin[r])
+                            h = frMin[r];
+                        if (h < 0)
+                            h = 0;
+                        rowH[r] = h;
+                        distributed += h;
+                    }
+                    break;
+                }
+            } else {
+                for (int r = 0; r < rows; ++r)
+                    if (isFr[r])
+                        rowH[r] = max(contentH[r], frMin[r]);
+            }
+        } else if (definiteHeight) {
+            int sum = totalGaps;
+            int autoCount = 0;
+            for (int r = 0; r < rows; ++r) {
+                sum += rowH[r];
+                if (isAuto[r])
+                    ++autoCount;
+            }
+            if (sum < innerHeight && autoCount > 0) {
+                int extra = innerHeight - sum;
+                int each = extra / autoCount;
+                int seen = 0;
+                for (int r = 0; r < rows; ++r) {
+                    if (!isAuto[r])
+                        continue;
+                    ++seen;
+                    rowH[r] += (seen == autoCount) ? (extra - each * (autoCount - 1)) : each;
+                }
+            }
+        }
+
+        totalRowsHeight = totalGaps;
         for (int r = 0; r < rows; ++r)
             totalRowsHeight += rowH[r];
-
-        if (definiteHeight) {
-            if (totalRowsHeight < innerHeight) {
-                int extra = innerHeight - totalRowsHeight;
-                int each = extra / rows;
-                for (int r = 0; r < rows; ++r)
-                    rowH[r] += each;
-                rowH[rows - 1] += extra - each * rows;
-                totalRowsHeight = innerHeight;
-            }
-        }
     }
 
     int align = style()->boxAlign();

@@ -139,6 +139,20 @@ int getPropertyID(const char* tagStr, int len)
             { "row-gap", CSS_PROP_ROW_GAP },
             { "column-gap", CSS_PROP_COLUMN_GAP },
             { "aspect-ratio", CSS_PROP_ASPECT_RATIO },
+            { "flex", CSS_PROP_FLEX },
+            { "flex-shrink", CSS_PROP_FLEX_SHRINK },
+            { "flex-basis", CSS_PROP_FLEX_BASIS },
+            { "align-content", CSS_PROP_ALIGN_CONTENT },
+            { "scrollbar-width", CSS_PROP_SCROLLBAR_WIDTH },
+            { "inset", CSS_PROP_INSET },
+            { "grid-template-columns", CSS_PROP_GRID_TEMPLATE_COLUMNS },
+            { "grid-template-rows", CSS_PROP_GRID_TEMPLATE_ROWS },
+            { "grid-auto-rows", CSS_PROP_GRID_AUTO_ROWS },
+            { "grid-auto-columns", CSS_PROP_GRID_AUTO_COLUMNS },
+            { "grid-column", CSS_PROP_GRID_COLUMN },
+            { "grid-row", CSS_PROP_GRID_ROW },
+            { "grid-template-areas", CSS_PROP_GRID_TEMPLATE_AREAS },
+            { "grid-area", CSS_PROP_GRID_AREA },
             { "-webkit-app-region", CSS_PROP__WEBKIT_APP_REGION }
         };
 

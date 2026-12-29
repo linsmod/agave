@@ -871,6 +871,8 @@ RenderStyle::RenderStyle()
     , m_gridAutoColumns(RenderStyle::initialGridAutoColumns())
     , m_gridColumn(RenderStyle::initialGridColumn())
     , m_gridRow(RenderStyle::initialGridRow())
+    , m_gridTemplateAreas(RenderStyle::initialGridTemplateAreas())
+    , m_gridArea(RenderStyle::initialGridArea())
     , m_aspectRatio(0.0f)
     , m_flexShrink(1.0f)
     , m_flexBasis(Length(Auto))
@@ -934,6 +936,8 @@ RenderStyle::RenderStyle(const RenderStyle& o)
     , m_gridAutoColumns(o.m_gridAutoColumns)
     , m_gridColumn(o.m_gridColumn)
     , m_gridRow(o.m_gridRow)
+    , m_gridTemplateAreas(o.m_gridTemplateAreas)
+    , m_gridArea(o.m_gridArea)
     , m_flexShrink(o.m_flexShrink)
     , m_flexBasis(o.m_flexBasis)
     , m_alignContent(o.m_alignContent)
@@ -992,6 +996,8 @@ bool RenderStyle::operator==(const RenderStyle& o) const
             m_gridAutoColumns == o.m_gridAutoColumns &&
             m_gridColumn == o.m_gridColumn &&
             m_gridRow == o.m_gridRow &&
+            m_gridTemplateAreas == o.m_gridTemplateAreas &&
+            m_gridArea == o.m_gridArea &&
             m_aspectRatio == o.m_aspectRatio &&
             m_flexShrink == o.m_flexShrink &&
             m_flexBasis == o.m_flexBasis &&

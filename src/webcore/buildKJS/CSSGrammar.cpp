@@ -224,6 +224,8 @@ int getPropertyID(const char* tagStr, int len)
             { "grid-auto-columns", CSS_PROP_GRID_AUTO_COLUMNS },
             { "grid-column", CSS_PROP_GRID_COLUMN },
             { "grid-row", CSS_PROP_GRID_ROW },
+            { "grid-template-areas", CSS_PROP_GRID_TEMPLATE_AREAS },
+            { "grid-area", CSS_PROP_GRID_AREA },
             { "-webkit-app-region", CSS_PROP__WEBKIT_APP_REGION }
         };
 
