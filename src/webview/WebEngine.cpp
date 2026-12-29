@@ -192,6 +192,10 @@ MC_STATUS macross_view_update(MaCrossView* view, const MC_RECT* rc)
 
 	AntRuntime::activateContext(view->jscontext);
 
+	/* Coalesced rendering frame: rAF callbacks mutate the DOM here, before
+	 * paintView() lays out and paints, so their changes reach this frame. */
+	AntRuntime::runAnimationFrames();
+
 	if (rc) {
 		view->view->setDirtyRect(rc->x, rc->y, rc->w, rc->h);
 	}

@@ -372,6 +372,7 @@ console.log('realm=' + i.realm.toString(16) + ' doc=' + i.document.toString(16) 
 | 网络 | `AGB_SKIPRES=<file>` | 资源跳过表（默认读 `skipres.txt`） |
 | 字体 | `AGB_FONT_LOG=1` | `[fontsel] src[i] ... supported=0/1` 与 `[font] beginLoad/data` |
 | 控件 | `AGB_LOOP_DEBUG=1` / `AWG_CTX_DEBUG=1` | 控件帧循环 / 引擎上下文切换 |
+| rAF | `AGB_FRAME_MS=<1..1000>` / `AGB_RAF_LOG=1` | 覆盖 `requestAnimationFrame` 的帧间隔（默认按主显示器刷新率的整毫秒，60Hz≈16）；`AGB_RAF_LOG=1` 在某个 realm 的 rAF runner 调用出错时打 `[raf] view=... doc=...`。见 [arch-raf.md](arch-raf.md) |
 | JS 文件 | `AGB_PRELUDE` / `AGB_POLYFILLS` | 指向别处的 `prelude.js` / `polyfills.js` 副本 |
 | 注入脚本 | `AGB_INSPECTOR` | 覆盖外壳「注入 inspector.js」读取的路径（默认 exe 同目录的 `inspector.js`）。vConsole 固定读 exe 旁的 `vconsole.min.js` |
 | profile | `AGB_USERDATA` | 整个 profile 根（cookies/localStorage/模块缓存/HTTP 缓存/shell state）。`--probe` 默认 `%LOCALAPPDATA%\Agave\probe`，`--userdata` 等价 |

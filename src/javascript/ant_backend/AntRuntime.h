@@ -240,6 +240,11 @@ void frameDocumentWillUnload(void* document);
  * current document. */
 void setViewVisible(int visible);
 
+/* Runs the pending requestAnimationFrame callbacks for the active view, if
+ * this frame is due. No-op when the host marked the view hidden; callers run
+ * it at frame start before layout/paint. */
+void runAnimationFrames();
+
 /* Runs the page's beforeunload guards (window.onbeforeunload /
  * addEventListener). Returns true when leaving must be confirmed and fills
  * `text` with the message to show. Called from Frame::shouldClose(). */

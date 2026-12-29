@@ -1335,9 +1335,74 @@
       __agbFramePostMessage(message, targetOrigin == null ? '' : String(targetOrigin));
     } catch (e) {}
   };
-  if (typeof g.requestAnimationFrame === 'undefined') {
-    g.requestAnimationFrame = function (cb) { return setTimeout(function () { cb((new Date()).getTime()); }, 16); };
-    g.cancelAnimationFrame = function (id) { clearTimeout(id); };
+  /* requestAnimationFrame is driven by the host rendering frame, not by a
+   * timer: AntRuntime::runAnimationFrames() calls __agbRunAnimationFrames()
+   * before layout/paint on a visible view. The queue lives in this realm, so
+   * navigation/iframe teardown naturally drops pending callbacks, and a hidden
+   * view simply never receives the call. A callback registered from inside a
+   * callback lands in the next frame's queue. */
+  if (g.document) {
+    var _agbRafQueue = [];
+    var _agbRafRunning = null;
+    var _agbRafNextId = 1;
+    function _agbRafError(err) {
+      var msg = (typeof g.__agbDescribe === 'function') ? g.__agbDescribe(err) : String(err);
+      try { if (g.console && g.console.error) g.console.error('uncaught (requestAnimationFrame): ' + msg); } catch (_) {}
+    }
+    g.requestAnimationFrame = function (cb) {
+      if (typeof cb !== 'function')
+        throw new TypeError("Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'Function'.");
+      var id = _agbRafNextId++;
+      _agbRafQueue.push({ id: id, cb: cb, cancelled: false });
+      return id;
+    };
+    g.cancelAnimationFrame = function (id) {
+      var n = Number(id);
+      if (!isFinite(n))
+        return;
+      for (var i = 0; i < _agbRafQueue.length; i++) {
+        if (_agbRafQueue[i].id === n) {
+          _agbRafQueue[i].cancelled = true;
+          _agbRafQueue[i].cb = null;
+          _agbRafQueue.splice(i, 1);
+          return;
+        }
+      }
+      if (_agbRafRunning) {
+        for (var j = 0; j < _agbRafRunning.length; j++) {
+          if (_agbRafRunning[j].id === n) {
+            _agbRafRunning[j].cancelled = true;
+            _agbRafRunning[j].cb = null;
+            return;
+          }
+        }
+      }
+    };
+    g.__agbRunAnimationFrames = function () {
+      if (_agbRafRunning || _agbRafQueue.length === 0)
+        return 0;
+      var batch = _agbRafQueue;
+      _agbRafQueue = [];
+      _agbRafRunning = batch;
+      var ts = (g.performance && typeof g.performance.now === 'function')
+        ? g.performance.now() : (new Date()).getTime();
+      var ran = 0;
+      try {
+        for (var i = 0; i < batch.length; i++) {
+          var req = batch[i];
+          if (req.cancelled || typeof req.cb !== 'function')
+            continue;
+          var cb = req.cb;
+          req.cancelled = true;
+          req.cb = null;
+          ran++;
+          try { cb.call(g, ts); } catch (e) { _agbRafError(e); }
+        }
+      } finally {
+        _agbRafRunning = null;
+      }
+      return ran;
+    };
   }
   /* Minimal MutationObserver: the generic ctor stub below leaves instances
    * with no methods, and defensive scripts then die on .observe() (deepseek's

@@ -14,6 +14,7 @@
  * Env: AGB_RENDER_LOG=1 traces commands to stderr.
  */
 #include <windows.h>
+#include <mmsystem.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -823,6 +824,10 @@ int main(int argc, char** argv)
         crashAvAfterMs = atoi(crashAvEnv);
 
     started = GetTickCount64();
+    /* Same 1ms timer resolution as AgaveWebView's engine loop: requestAnimationFrame
+     * is coalesced to the refresh interval, so sleeping at the default ~15.6ms
+     * granularity would halve the frame rate. */
+    timeBeginPeriod(1);
 
     for (;;) {
         if (!drainCommands())
@@ -898,5 +903,6 @@ int main(int argc, char** argv)
     InterlockedExchange(&g_hdr->running, 0);
     macross_view_destroy(g_view);
     macross_shutdown();
+    timeEndPeriod(1);
     return 0;
 }

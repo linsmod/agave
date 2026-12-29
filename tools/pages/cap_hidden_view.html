@@ -19,11 +19,23 @@
 window.__ticks = 0;
 window.__hiddenSeen = 0;
 window.__shownSeen = 0;
+window.__rafTicks = 0;
+window.__rafAtHide = -1;
+window.__rafAtShow = -1;
 
 setInterval(function () { window.__ticks++; }, 5);
 
+/* requestAnimationFrame is frame-driven: it must freeze while the view is
+ * hidden (timers above keep running) and resume after the view is shown. */
+function rafLoop() {
+  window.__rafTicks++;
+  requestAnimationFrame(rafLoop);
+}
+requestAnimationFrame(rafLoop);
+
 function markHidden() {
   window.__hiddenSeen++;
+  window.__rafAtHide = window.__rafTicks;
   /* Repaint regression guard: the box changes colour while the view is
    * hidden, so the first frame after it comes back must not be the stale
    * pre-hide image (R150's full repaint). rgb(30,180,60) = 1eb43c. */
@@ -35,6 +47,7 @@ document.addEventListener('visibilitychange', function () {
     markHidden();
   } else {
     window.__shownSeen++;
+    window.__rafAtShow = window.__rafTicks;
   }
 });
 

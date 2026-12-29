@@ -37,9 +37,9 @@
   见 [dev-debugging.md](dev-debugging.md) 的"真卡/慢"表）：**有人等**（导航/停止/查找）→
   `antb_interrupt_all_engines()` 中断；**没人等**（页面无响应）→ 只报告（tab 级提示 + 每事件一份
   `agb_busy_*.txt` 带 JS 栈），不杀页面；
-  ②帧泵对每个 view 依次更新：可见的走 `macross_view_update()`（布局 + 绘制 + 泵定时器），不可见的
+  ②帧泵对每个 view 依次更新：可见的走 `macross_view_update()`（先跑 rAF，再布局 + 绘制 + 泵定时器），不可见的
   （后台 tab / 最小化窗口，Page Visibility 由宿主给出）只走 `macross_view_pump()`（标题 + 异步工作），
-  不布局不绘制，回到可见时整幅重绘一次（R150）；
+  不布局不绘制也不跑 rAF，回到可见时整幅重绘一次（R150）。rAF 细节见 [arch-raf.md](arch-raf.md)；
   ③重 tab 会拖慢其他 tab 的帧率（同一条循环）。
   想真正并行：**渲染后端可插拔**（local / Win32 子进程 / RVVM 实例，共用一个"渲染后端协议"），
   `AGB_VIEW_BACKEND=process` 时每个 view 是一个独立的 `agave_render_host.exe`：控件只发命令/收事件，

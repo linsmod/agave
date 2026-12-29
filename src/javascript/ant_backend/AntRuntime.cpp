@@ -291,6 +291,10 @@ struct RuntimeState {
      * the teardown forces to 1 without changing what the host said. */
     int                hidden;
     int                viewHidden;
+    /* Last host frame at which requestAnimationFrame callbacks ran on this
+     * view (monotonic milliseconds). Frames are coalesced to the display
+     * refresh interval instead of firing once per engine loop iteration. */
+    double             lastRafMs;
     /* The engine's main realm already got its document object, window and
      * global API. False until the first document binds after beginNewRealm();
      * a later document in the same realm (a frame in the shared-realm mode)
@@ -20970,11 +20974,171 @@ void setViewVisible(int visible)
 
     g_currentState->viewHidden = hidden;
 
+    if (!hidden)
+        g_currentState->lastRafMs = 0;   /* first frame after returning runs rAF */
+
     if (g_currentState->hidden == hidden)
         return;
 
     g_currentState->hidden = hidden;
     dispatchWindowEvent("visibilitychange");
+}
+
+/* requestAnimationFrame is a rendering-frame hook, not a timer: the webview
+ * calls this at frame start (before layout/paint) for every visible view.
+ * Callbacks are queued per realm in prelude.js; here we visit every live
+ * document realm once and invoke its runner. Hidden views are skipped
+ * entirely (the queue survives until the view is shown again), and frames are
+ * coalesced to the display refresh interval even when the engine loop runs
+ * faster. */
+static double rafNowMs()
+{
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER now;
+
+    if (!freq.QuadPart)
+        QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
+static double rafFrameIntervalMs()
+{
+    static double interval = 0.0;
+    const char* env;
+
+    if (interval > 0.0)
+        return interval;
+
+    env = getenv("AGB_FRAME_MS");
+    if (env && env[0]) {
+        double v = atof(env);
+
+        if (v >= 1.0 && v <= 1000.0)
+            interval = v;
+    }
+
+    if (interval <= 0.0) {
+        int hz = 0;
+        HDC dc = GetDC(NULL);
+
+        if (dc) {
+            hz = GetDeviceCaps(dc, VREFRESH);
+            ReleaseDC(NULL, dc);
+        }
+        /* Whole milliseconds: the frame deadline is compared against the
+         * engine loop's millisecond sleeps, and 16.667 would slip to the next
+         * 4ms/6ms loop tick (50Hz instead of 60Hz). */
+        interval = (hz >= 30 && hz <= 240) ? (double)(1000 / hz) : 16.0;
+    }
+
+    return interval;
+}
+
+void runAnimationFrames()
+{
+    struct RafTarget {
+        AntbRealm* realm;
+        WebCore::Document* document;
+        unsigned long generation;
+    };
+
+    RuntimeState* state = g_currentState;
+    AntbEngine* engine;
+    std::vector<DocumentRuntime*>* documents;
+    std::vector<RafTarget> targets;
+    std::set<AntbRealm*> seen;
+    DocumentRuntime* previousDocument;
+    double now;
+
+    if (!state || state == &g_emptyState || !state->engine || state->viewHidden)
+        return;
+
+    now = rafNowMs();
+    if (state->lastRafMs > 0.0 && now - state->lastRafMs < rafFrameIntervalMs())
+        return;
+
+    documents = documentsOf(state);
+    if (!documents || documents->empty())
+        return;
+
+    for (size_t i = 0; i < documents->size(); ++i) {
+        DocumentRuntime* document = (*documents)[i];
+
+        if (!document || !document->realm || !document->document)
+            continue;
+        if (!seen.insert(document->realm).second)
+            continue;
+
+        RafTarget target = { document->realm, document->document, document->generation };
+        targets.push_back(target);
+    }
+
+    if (targets.empty())
+        return;
+
+    state->lastRafMs = now;
+    engine = state->engine;
+    previousDocument = g_currentDocument;
+
+    for (size_t i = 0; i < targets.size(); ++i) {
+        DocumentRuntime* runtime;
+        AntbValue* global;
+        AntbValue* runner;
+
+        if (g_currentState != state || state->engine != engine || state->viewHidden)
+            break;
+
+        runtime = documentRuntimeOf(state, targets[i].document);
+        if (!runtime || runtime->generation != targets[i].generation
+                || runtime->realm != targets[i].realm)
+            continue;
+
+        antb_realm_enter(engine, runtime->realm);
+        activateDocument(runtime);
+
+        global = antb_global(engine);
+        if (!global)
+            continue;
+
+        runner = antb_get_prop(engine, global, "__agbRunAnimationFrames");
+        if (runner && antb_is_function(runner)) {
+            char* callErr = NULL;
+            AntbValue* result = antb_call(engine, runner, global, NULL, 0, &callErr);
+
+            if (result)
+                antb_value_release(result);
+            if (callErr) {
+                if (getenv("AGB_RAF_LOG"))
+                    fprintf(stderr, "[raf] view=%d doc=%p: %s\n",
+                            state->hostViewId, (void*)runtime->document, callErr);
+                free(callErr);
+            }
+        }
+
+        if (runner)
+            antb_value_release(runner);
+        antb_value_release(global);
+    }
+
+    if (state->engine == engine) {
+        DocumentRuntime* restore = NULL;
+
+        if (previousDocument && previousDocument != &g_emptyDocument
+                && documentRuntimeOf(state, previousDocument->document) == previousDocument)
+            restore = previousDocument;
+        else if (state->mainRealm)
+            restore = documentForRealm(state, state->mainRealm);
+
+        if (restore && restore->realm) {
+            antb_realm_enter(engine, restore->realm);
+            activateDocument(restore);
+        } else {
+            if (state->mainRealm)
+                antb_realm_enter(engine, state->mainRealm);
+            activateDocument(NULL);
+        }
+    }
 }
 
 /* Builds the JS event object: the prelude adds the DOM methods (which only set
