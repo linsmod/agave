@@ -85,6 +85,7 @@ namespace WebCore {
         IntRect contentsToWindow(const IntRect& rect) const { return IntRect(contentsToWindow(rect.location()), rect.size()); }
         IntRect windowToContents(const IntRect& rect) const { return IntRect(windowToContents(rect.location()), rect.size()); }
         void setStaticBackground(bool);
+        bool isStaticBackground() const;
 
         bool inWindow() const;
 

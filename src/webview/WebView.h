@@ -36,7 +36,16 @@ public:
 	~WebView();
 
 	void resizeView(unsigned char* buffer, int width, int height, int pitch);
+	enum DirtyKind {
+		DirtyContent = 0,
+		DirtyLayout,
+		DirtyScroll,
+		DirtyHost,
+		DirtyOverlay,
+		DirtyFull
+	};
 	void updateRect(int x, int y, int width, int height);
+	void updateRectWithKind(int x, int y, int width, int height, int kind);
 	void scrollRect(int sx, int sy, int x, int y, int width, int height);
 	void paintView(void);
 	void updateViewNow(void);

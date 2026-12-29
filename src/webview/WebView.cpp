@@ -59,6 +59,7 @@ using namespace WebCore;
 namespace WebCore {
 extern ps_color_format pixelFormat(void);
 extern ps_context* getGlobalContext(void);
+extern int pixelPerBytes(void);
 }
 
 namespace MaCross {
@@ -72,11 +73,13 @@ class WebViewPrivate
 {
 public:
 	WebViewPrivate(struct _mc_view* v, unsigned char* buf, int w, int h, int p)
-		: m_view(v), m_buffer(buf), m_width(w), m_height(h), m_mode(0), m_txtanti(false)
-		, m_canvas(0), m_context(0), m_drawRect(0, 0, 0, 0), m_minLayoutSize(0, 0), m_oldLayoutSize(0, 0)
+		: m_view(v), m_buffer(buf), m_width(w), m_height(h), m_pitch(p), m_bpp(4), m_mode(0), m_txtanti(false)
+		, m_canvas(0), m_context(0), m_drawRect(0, 0, 0, 0), m_dirtyKindMask(0), m_minLayoutSize(0, 0), m_oldLayoutSize(0, 0)
 		, m_activePopup(0), m_swallowNextText(false)
 		, m_clickCount(0), m_lastClickTime(0), m_lastClickPos(0, 0), m_pressedButton(MOUSE_BTN_NONE)
 	{
+		m_bpp = pixelPerBytes();
+		if (m_bpp <= 0) m_bpp = 4;
 		m_canvas = ps_canvas_create_with_data(buf, pixelFormat(), w, h, p);
 		m_context = ps_context_create(m_canvas, 0);
 		ps_set_filter(m_context, FILTER_NEAREST);
@@ -96,16 +99,20 @@ public:
 		m_buffer = buf;
 		m_width = w;
 		m_height = h;
+		m_pitch = p;
+		m_bpp = pixelPerBytes();
+		if (m_bpp <= 0) m_bpp = 4;
 
 		m_canvas = ps_canvas_create_with_data(buf, pixelFormat(), w, h, p);
 		m_context = ps_context_create(m_canvas, 0);
 		ps_set_filter(m_context, FILTER_NEAREST);
 	}
 
-	void addDirtyRect(const IntRect& r)
+	void addDirtyRect(const IntRect& r, int kind)
 	{
 		// Keep the exact damage list bounded; if it grows beyond this, fall
 		// back to the union rect (correct, just less selective).
+		m_dirtyKindMask |= (1u << kind);
 		if (m_dirtyRects.size() >= 4096) {
 			m_dirtyRects.clear();
 			m_dirtyRects.append(m_drawRect);
@@ -118,6 +125,8 @@ public:
 	unsigned char* m_buffer;
 	int m_width;
 	int m_height;
+	int m_pitch;
+	int m_bpp;
 	int m_mode;
 	bool m_txtanti;
 	ps_canvas* m_canvas;
@@ -125,6 +134,7 @@ public:
 	// webkit object
 	IntRect m_drawRect;
 	Vector<IntRect> m_dirtyRects;
+	unsigned m_dirtyKindMask;
 	IntSize m_minLayoutSize;
 	IntSize m_oldLayoutSize;
     RefPtr<Frame> m_frame;
@@ -250,7 +260,76 @@ void WebView::resizeView(unsigned char* buffer, int width, int height, int pitch
 
 void WebView::scrollRect(int sx, int sy, int x, int y, int width, int height)
 {
-	updateRect(x, y, width, height);
+	/* Scroll compositing fast path: move the already-painted pixels in the
+	 * host surface by (sx, sy) and only repaint the newly exposed strips.
+	 * That turns a full-viewport repaint per wheel/timer scroll step into a
+	 * memmove plus a narrow band. Fixed/sticky content and open popups do not
+	 * scroll with the page, so those keep the full repaint path. */
+	static int blitEnv = -1;
+	if (blitEnv < 0) {
+		const char* e = getenv("AGB_SCROLL_BLIT");
+		blitEnv = (e && e[0] == '0') ? 0 : 1;
+	}
+	if (!blitEnv || !d->m_buffer || d->m_bpp != 4 || d->m_pitch < d->m_width * 4
+		|| !sx && !sy || d->m_activePopup || (d->m_frameView && d->m_frameView->isStaticBackground())) {
+		updateRect(x, y, width, height);
+		return;
+	}
+
+	IntRect clip(x, y, width, height);
+	clip.intersect(IntRect(0, 0, d->m_width, d->m_height));
+	if (clip.isEmpty())
+		return;
+
+	IntRect dst = clip;
+	dst.move(sx, sy);
+	dst.intersect(clip);
+
+	const int bytes = 4;
+	long long copyBytes = 0;
+	static int scrollLog = -1;
+	if (scrollLog < 0) scrollLog = getenv("AGB_SCROLL_LOG") ? 1 : 0;
+	LARGE_INTEGER qf, q0, q1;
+	if (scrollLog) { QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0); }
+	if (!dst.isEmpty()) {
+		/* Copy old pixels to their shifted place. Rows are copied in the
+		 * direction that never overwrites a source row before it is read. */
+		const int dy = sy;
+		const int startRow = (dy > 0) ? dst.height() - 1 : 0;
+		const int endRow = (dy > 0) ? -1 : dst.height();
+		const int step = (dy > 0) ? -1 : 1;
+		unsigned char* base = d->m_buffer;
+		for (int row = startRow; row != endRow; row += step) {
+			unsigned char* dstRow = base + (dst.y() + row) * d->m_pitch + dst.x() * bytes;
+			unsigned char* srcRow = base + (dst.y() + row - sy) * d->m_pitch + (dst.x() - sx) * bytes;
+			memmove(dstRow, srcRow, (size_t)dst.width() * bytes);
+			copyBytes += (long long)dst.width() * bytes;
+		}
+	}
+	if (scrollLog) {
+		QueryPerformanceCounter(&q1);
+		fprintf(stderr, "[scrollblit] %dx%d@%d,%d shift=%d,%d bytes=%lld ms=%.2f\n",
+		        dst.width(), dst.height(), dst.x(), dst.y(), sx, sy, copyBytes,
+		        (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart);
+	}
+
+	/* Exposed region = clip minus the moved copy. Invalidate as two strips. */
+	if (sy > 0) {
+		int h = min(sy, clip.height());
+		updateRectWithKind(clip.x(), clip.y(), clip.width(), h, DirtyScroll);
+	} else if (sy < 0) {
+		int h = min(-sy, clip.height());
+		updateRectWithKind(clip.x(), clip.bottom() - h, clip.width(), h, DirtyScroll);
+	}
+	if (sx > 0) {
+		int w = min(sx, clip.width());
+		updateRectWithKind(clip.x(), clip.y(), w, clip.height(), DirtyScroll);
+	} else if (sx < 0) {
+		int w = min(-sx, clip.width());
+		updateRectWithKind(clip.right() - w, clip.y(), w, clip.height(), DirtyScroll);
+	}
+	if (!sx && !sy)
+		updateRectWithKind(clip.x(), clip.y(), clip.width(), clip.height(), DirtyScroll);
 }
 
 static int g_dbgDirtyCount = 0;
@@ -314,13 +393,32 @@ static void buildPaintClips(const Vector<IntRect>& dirty, const IntRect& fallbac
 		std::sort(src.begin() + i, src.begin() + j, dirtyRectLessX);
 		unsigned k = i;
 		while (k < j) {
-			unsigned m = k;
+			unsigned m = k + 1;
 			int left = src[k].x();
 			int right = src[k].right();
+			int top = src[k].y();
+			int bottom = src[k].bottom();
+			long long covered = (long long)src[k].width() * src[k].height();
 			while (m < j && src[m].x() <= right + xGap) {
-				int r = src[m].right();
-				if (r > right)
-					right = r;
+				/* Only merge into the current cluster when the bounding box
+				 * does not inflate its area much. A narrow freshly exposed
+				 * scroll strip and the full-height scrollbar touch at x but
+				 * their bounding box is the whole viewport; keeping them as
+				 * two clips is the difference between a 13px repaint and a
+				 * full-screen repaint per scroll step. A later rect that
+				 * overlaps the cluster in x must merge to keep clips
+				 * disjoint (no double paint of translucent content). */
+				if (src[m].x() >= right) {
+					long long newArea = (long long)(max(right, src[m].right()) - left) *
+						(max(bottom, src[m].bottom()) - min(top, src[m].y()));
+					if (newArea > covered + (covered >> 1) + 512)
+						break;
+				}
+				left = min(left, src[m].x());
+				right = max(right, src[m].right());
+				top = min(top, src[m].y());
+				bottom = max(bottom, src[m].bottom());
+				covered += (long long)src[m].width() * src[m].height();
 				++m;
 			}
 			clips.append(IntRect(left, top, right - left, bottom - top));
@@ -338,6 +436,11 @@ static void buildPaintClips(const Vector<IntRect>& dirty, const IntRect& fallbac
 
 void WebView::updateRect(int x, int y, int width, int height)
 {
+	updateRectWithKind(x, y, width, height, DirtyContent);
+}
+
+void WebView::updateRectWithKind(int x, int y, int width, int height, int kind)
+{
 	/* The host surface is exactly the viewport, so anything outside it cannot be
 	 * shown. Long documents do invalidate their whole height (css3test asked for
 	 * 1096x21593 on every frame), and that rect drives both the paint walk and
@@ -350,16 +453,16 @@ void WebView::updateRect(int x, int y, int width, int height)
 		return;
 
 	d->m_drawRect.unite(rect);
-	d->addDirtyRect(rect);
+	d->addDirtyRect(rect, kind);
 	if (getenv("AGB_RECTS_LOG")) {
 		const char* we = dirtyOriginWhichEl();
-		fprintf(stderr, "[dr] %d,%d %dx%d el=%s reason=%d\n", rect.x(), rect.y(), rect.width(), rect.height(), (we && we[0]) ? we : "?", dirtyOriginReason());
+		fprintf(stderr, "[dr] %d,%d %dx%d kind=%d el=%s reason=%d\n", rect.x(), rect.y(), rect.width(), rect.height(), kind, (we && we[0]) ? we : "?", dirtyOriginReason());
 	}
 	if (getenv("AGB_DIRTY_LOG")) {
 		g_dbgDirtyCount++;
 		g_dbgDirtyArea += (long long)rect.width() * rect.height();
 		if ((long long)rect.width() * rect.height() > (long long)g_dbgDirtyMax.width() * g_dbgDirtyMax.height()) { g_dbgDirtyMax = rect.size(); g_dbgDirtyMaxPos = rect.location(); }
-		if ((long long)rect.width() * rect.height() > 60000) fprintf(stderr, "[bigdirty] %dx%d@%d,%d\n", rect.width(), rect.height(), rect.x(), rect.y());
+		if ((long long)rect.width() * rect.height() > 60000) fprintf(stderr, "[bigdirty] %dx%d@%d,%d kind=%d\n", rect.width(), rect.height(), rect.x(), rect.y(), kind);
 	}
 
 	if (cb_invalidate_rect) {
@@ -375,7 +478,7 @@ void WebView::setDirtyRect(int x, int y, int width, int height)
 	d->m_drawRect.unite(rect);
 	rect.intersect(IntRect(0, 0, d->m_width, d->m_height));
 	if (!rect.isEmpty())
-		d->addDirtyRect(rect);
+		d->addDirtyRect(rect, DirtyHost);
 }
 
 _mc_size WebView::getSize(void) const
@@ -455,10 +558,12 @@ void WebView::paintView(void)
 			d->m_drawRect = IntRect(0, 0, d->m_width, d->m_height);
 		//last draw update rect
 		IntRect painted = d->m_drawRect;
+		unsigned frameKinds = d->m_dirtyKindMask;
 		/* Take the rect before painting, not after: a paint can invalidate more
 		 * (a partially decoded image asks for the next slice), and that request
 		 * must survive into the next frame instead of being cleared here. */
 		d->m_drawRect = IntRect(0, 0, 0, 0);
+		d->m_dirtyKindMask = 0;
 		Vector<IntRect> clips;
 		int clipCount = 0;
 		long long clipArea = 0;
@@ -496,9 +601,17 @@ void WebView::paintView(void)
 		double decodeMs = imageDecodeStatsPeekMs();
 
 		if (getenv("AGB_DIRTY_LOG") && !painted.isEmpty()) {
-			fprintf(stderr, "[dirty] n=%d sum=%lld max=%dx%d@%d,%d union=%dx%d@%d,%d clips=%d clipsum=%lld paint=%.1fms\n",
+			static const char* kindNames[] = { "content", "layout", "scroll", "host", "overlay", "full" };
+			char kinds[96]; kinds[0] = 0;
+			for (int k = 0; k < 6; ++k) {
+				if (frameKinds & (1u << k)) {
+					if (kinds[0]) strcat(kinds, "+");
+					strcat(kinds, kindNames[k]);
+				}
+			}
+			fprintf(stderr, "[dirty] n=%d sum=%lld max=%dx%d@%d,%d union=%dx%d@%d,%d clips=%d clipsum=%lld kinds=%s layout=%.1fms paint=%.1fms\n",
 			        g_dbgDirtyCount, g_dbgDirtyArea, g_dbgDirtyMax.width(), g_dbgDirtyMax.height(), g_dbgDirtyMaxPos.x(), g_dbgDirtyMaxPos.y(),
-			        painted.width(), painted.height(), painted.x(), painted.y(), clipCount, clipArea, paintMs);
+			        painted.width(), painted.height(), painted.x(), painted.y(), clipCount, clipArea, kinds[0] ? kinds : "none", layoutMs, paintMs);
 			fflush(stderr);
 			g_dbgDirtyCount = 0; g_dbgDirtyArea = 0; g_dbgDirtyMax = IntSize(0, 0);
 		}

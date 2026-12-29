@@ -458,6 +458,11 @@ void ScrollView::setStaticBackground(bool flag)
     m_data->m_hasStaticBackground = flag;
 }
 
+bool ScrollView::isStaticBackground() const
+{
+    return m_data->m_hasStaticBackground;
+}
+
 void ScrollView::updateScrollbars(const IntSize& desiredOffset)
 {
     // Don't allow re-entrancy into this function.
