@@ -190,7 +190,11 @@ for-in 枚举（含原型链），节点的原型 accessor（`style` → `style.
 `fillText`/`measureText` 仍缺（见 [plan-roadmap.md](plan-roadmap.md) 的 canvas 项）。
 另有一个**默认关闭**的场函数渐进填充模式：`AGB_CANVAS_FIELD=tile16` 时每帧首个大 `fillRect`
 按 16×16 瓷砖场逐帧更新，未选中像素保留上一帧；底层是 Picasso `ps_set_field_mask`。
-详见 [ref-canvas-field.md](ref-canvas-field.md)，回归 `tools/run_canvas_field_tests.ps1`。
+场函数渐进填充也接进了 **CSS 背景**：面积 >320×480 的页面级（根/`body`）背景默认走 tile16
+（纯色/渐变/背景图，`WebView::paintView` 整帧遮罩，首帧及背景/几何/滚动变化整帧绘制，
+周期内新脏区会补完 tile），`AGB_BACKGROUND_FIELD=0` 可关闭。Picasso 的 `ps_canvas_bitblt`/
+阴影最终合成都已支持场掩码。详见 [ref-canvas-field.md](ref-canvas-field.md)，回归
+`tools/run_canvas_field_tests.ps1`、`tools/run_background_field_tests.ps1`。
 复测页：`debug/canvas_drawimage.html`（`big_image.jpg` 画进 canvas）。
 
 `Audio` 全局构造器在 `prelude.js` 里：`new Audio(src)` 返回真正的 `<audio>` 元素

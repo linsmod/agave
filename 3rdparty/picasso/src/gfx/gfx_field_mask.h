@@ -56,6 +56,30 @@ inline FieldMaskSnapshot field_mask_snapshot()
     return m;
 }
 
+// Temporarily disable the field mask for offscreen intermediate rendering
+// (shadow layers, masks) whose coordinates are not destination coordinates.
+struct FieldMaskSuspend {
+    FieldMaskSnapshot saved;
+    FieldMaskSuspend()
+        : saved(field_mask_snapshot())
+    {
+        g_field_mask_func = 0;
+        g_field_mask_user = 0;
+        g_field_mask_time = 0.0;
+        g_field_mask_threshold = 0.0f;
+    }
+    ~FieldMaskSuspend()
+    {
+        g_field_mask_func = saved.func;
+        g_field_mask_user = saved.user;
+        g_field_mask_time = saved.time;
+        g_field_mask_threshold = saved.threshold;
+    }
+private:
+    FieldMaskSuspend(const FieldMaskSuspend&);
+    FieldMaskSuspend& operator=(const FieldMaskSuspend&);
+};
+
 inline bool field_mask_skip(const FieldMaskSnapshot& m, int x, int y)
 {
     if (!m.func) {

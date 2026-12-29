@@ -9,6 +9,7 @@
 
 #include "common.h"
 #include "graphic_helper.h"
+#include "gfx_field_mask.h"
 
 namespace gfx {
 
@@ -159,7 +160,8 @@ public:
                     int dy1 = rdst.y1;
                     int sy1 = rsrc.y1;
                     while (y2 > 0) {
-                        if (pixel_in_path(rdst.x1, dy1)) {
+                        if (pixel_in_path(rdst.x1, dy1)
+                            && !(field_mask_active() && field_mask_skip(rdst.x1, dy1))) {
                             m_pixfmt->copy_point_from(from, rdst.x1, dy1, rsrc.x1, sy1);
                         }
                         dy1 += incy;
@@ -182,7 +184,15 @@ public:
                 }
 
                 while (rc.y2 > 0) {
-                    m_pixfmt->copy_from(from, rdst.x1, rdst.y1, rsrc.x1, rsrc.y1, rc.x2);
+                    if (field_mask_active()) {
+                        for (int i = 0; i < rc.x2; ++i) {
+                            int dx = rdst.x1 + i;
+                            if (!field_mask_skip(dx, rdst.y1))
+                                m_pixfmt->copy_point_from(from, dx, rdst.y1, rsrc.x1 + i, rsrc.y1);
+                        }
+                    } else {
+                        m_pixfmt->copy_from(from, rdst.x1, rdst.y1, rsrc.x1, rsrc.y1, rc.x2);
+                    }
 
                     rdst.y1 += incy;
                     rsrc.y1 += incy;
@@ -230,7 +240,8 @@ public:
                     int dy1 = rdst.y1;
                     int sy1 = rsrc.y1;
                     while (y2 > 0) {
-                        if (pixel_in_path(rdst.x1, dy1)) {
+                        if (pixel_in_path(rdst.x1, dy1)
+                            && !(field_mask_active() && field_mask_skip(rdst.x1, dy1))) {
                             m_pixfmt->blend_point_from(from, rdst.x1, dy1, rsrc.x1, sy1, cover);
                         }
                         dy1 += incy;
@@ -271,7 +282,15 @@ public:
                             }
 
                             if (len > 0) {
-                                m_pixfmt->blend_from(from, x1dst, rdst.y1, x1src, rsrc.y1, len, cover);
+                                if (field_mask_active()) {
+                                    for (int i = 0; i < len; ++i) {
+                                        int dx = x1dst + i;
+                                        if (!field_mask_skip(dx, rdst.y1))
+                                            m_pixfmt->blend_point_from(from, dx, rdst.y1, x1src + i, rsrc.y1, cover);
+                                    }
+                                } else {
+                                    m_pixfmt->blend_from(from, x1dst, rdst.y1, x1src, rsrc.y1, len, cover);
+                                }
                             }
                         }
                     }

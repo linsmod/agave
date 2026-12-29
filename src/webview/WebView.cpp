@@ -18,7 +18,12 @@
 #include "HTMLNames.h"
 #include "Document.h"
 #include "Node.h"
+#include "HTMLElement.h"
 #include "RenderObject.h"
+#include "RenderStyle.h"
+#include "CSSGradientValue.h"
+#include "CachedImage.h"
+#include "CanvasField.h"
 #include <stdio.h>
 #include "FrameTree.h"
 #include "FrameView.h"
@@ -63,6 +68,118 @@ extern ps_context* getGlobalContext(void);
 
 namespace MaCross {
 
+static unsigned bgFieldMix(unsigned hash, unsigned value)
+{
+    return (hash ^ value) * 16777619u;
+}
+
+static unsigned bgFieldHashPtr(unsigned hash, const void* ptr)
+{
+    return bgFieldMix(hash, static_cast<unsigned>(reinterpret_cast<size_t>(ptr)));
+}
+
+static bool bgLayersHavePaint(const Color& color, const BackgroundLayer* layer)
+{
+    if (color.isValid() && color.alpha() > 0)
+        return true;
+    for (const BackgroundLayer* l = layer; l; l = l->next()) {
+        if (l->backgroundImage() || l->backgroundGradient())
+            return true;
+    }
+    return false;
+}
+
+// Mirrors RenderBox::paintRootBoxDecorations: the canvas background comes
+// from the root style, or from <body> when the root has no background.
+static bool effectivePageBackground(Document* doc, const RenderStyle*& style,
+                                    Color& color, const BackgroundLayer*& layer)
+{
+    if (!doc)
+        return false;
+    RenderObject* root = doc->renderer();
+    if (!root || !root->style())
+        return false;
+    style = root->style();
+    color = style->backgroundColor();
+    layer = style->backgroundLayers();
+    if (doc->isHTMLDocument() && !style->hasBackground()) {
+        HTMLElement* body = doc->body();
+        RenderObject* bodyObject = (body && body->hasLocalName(HTMLNames::bodyTag)) ? body->renderer() : 0;
+        if (bodyObject && bodyObject->style()) {
+            style = bodyObject->style();
+            color = style->backgroundColor();
+            layer = style->backgroundLayers();
+        }
+    }
+    return true;
+}
+
+// Returns true when the page background is large enough for tile16 and fills
+// `key` with everything that must invalidate the field cycle when it changes.
+static bool pageBackgroundFieldKey(Document* doc, int viewWidth, int viewHeight,
+                                   int scrollX, int scrollY, unsigned& key)
+{
+    const RenderStyle* style = 0;
+    Color color;
+    const BackgroundLayer* layer = 0;
+    if (!effectivePageBackground(doc, style, color, layer))
+        return false;
+    if (!bgLayersHavePaint(color, layer))
+        return false;
+    if (static_cast<long long>(viewWidth) * static_cast<long long>(viewHeight) <= 320LL * 480LL)
+        return false;
+
+    unsigned h = 2166136261u;
+    h = bgFieldHashPtr(h, doc);
+    h = bgFieldHashPtr(h, style);
+    h = bgFieldMix(h, color.isValid() ? color.rgb() : 0u);
+    h = bgFieldMix(h, color.isValid() ? 1u : 0u);
+    h = bgFieldMix(h, static_cast<unsigned>(viewWidth));
+    h = bgFieldMix(h, static_cast<unsigned>(viewHeight));
+    h = bgFieldMix(h, static_cast<unsigned>(scrollX));
+    h = bgFieldMix(h, static_cast<unsigned>(scrollY));
+
+    float zoom = style ? style->effectiveZoom() : 1.0f;
+    for (const BackgroundLayer* l = layer; l; l = l->next()) {
+        h = bgFieldHashPtr(h, l);
+        CachedImage* image = l->backgroundImage();
+        h = bgFieldHashPtr(h, image);
+        if (image) {
+            h = bgFieldMix(h, image->isLoaded() ? 1u : 0u);
+            h = bgFieldMix(h, image->errorOccurred() ? 1u : 0u);
+            h = bgFieldMix(h, image->canRender(zoom) ? 1u : 0u);
+            IntSize imageSize = image->imageSize(zoom);
+            h = bgFieldMix(h, static_cast<unsigned>(imageSize.width()));
+            h = bgFieldMix(h, static_cast<unsigned>(imageSize.height()));
+        }
+        const CSSGradientValue* gradient = l->backgroundGradient();
+        h = bgFieldHashPtr(h, gradient);
+        if (gradient) {
+            const Vector<CSSGradientValue::Stop>& stops = gradient->stops();
+            h = bgFieldMix(h, static_cast<unsigned>(stops.size()));
+            h = bgFieldMix(h, gradient->isRadial() ? 1u : 0u);
+            h = bgFieldMix(h, static_cast<unsigned>(gradient->angle() * 1000.0f));
+            for (unsigned i = 0; i < stops.size(); ++i) {
+                h = bgFieldMix(h, static_cast<unsigned>(stops[i].offset * 1000.0f));
+                h = bgFieldMix(h, stops[i].color.rgb());
+            }
+        }
+        h = bgFieldMix(h, static_cast<unsigned>(l->backgroundRepeat()));
+        h = bgFieldMix(h, l->backgroundAttachment() ? 1u : 0u);
+        h = bgFieldMix(h, static_cast<unsigned>(l->backgroundClip()));
+        h = bgFieldMix(h, static_cast<unsigned>(l->backgroundOrigin()));
+        h = bgFieldMix(h, static_cast<unsigned>(l->backgroundComposite()));
+        h = bgFieldMix(h, l->isBackgroundSizeSet() ? 1u : 0u);
+        if (l->isBackgroundSizeSet()) {
+            const LengthSize size = l->backgroundSize();
+            h = bgFieldMix(h, static_cast<unsigned>(size.width.value() * 100.0f));
+            h = bgFieldMix(h, static_cast<unsigned>(size.height.value() * 100.0f));
+        }
+    }
+    key = h;
+    return true;
+}
+
 static void garbageRelease(void)
 {
 	WebCore::gcController().garbageCollectSoon();
@@ -74,6 +191,9 @@ public:
 	WebViewPrivate(struct _mc_view* v, unsigned char* buf, int w, int h, int p)
 		: m_view(v), m_buffer(buf), m_width(w), m_height(h), m_mode(0), m_txtanti(false)
 		, m_canvas(0), m_context(0), m_drawRect(0, 0, 0, 0), m_minLayoutSize(0, 0), m_oldLayoutSize(0, 0)
+		, m_bgFieldKey(0), m_bgFieldLastFrame(0), m_bgFieldNextTile(0), m_bgFieldMaskTile(0)
+		, m_bgFieldStarted(false), m_bgFieldMasked(false)
+		, m_bgFieldExternalDirty(false), m_bgFieldCycleDirty(false), m_bgFieldInFollowup(false)
 		, m_activePopup(0), m_swallowNextText(false)
 		, m_clickCount(0), m_lastClickTime(0), m_lastClickPos(0, 0), m_pressedButton(MOUSE_BTN_NONE)
 	{
@@ -125,6 +245,17 @@ public:
 	// webkit object
 	IntRect m_drawRect;
 	Vector<IntRect> m_dirtyRects;
+	// Page-background tile16 state: whole-frame field masking on the view
+	// backing store, keyed by effective root/body background + geometry.
+	unsigned m_bgFieldKey;
+	unsigned m_bgFieldLastFrame;
+	unsigned char m_bgFieldNextTile;
+	unsigned char m_bgFieldMaskTile;
+	bool m_bgFieldStarted;
+	bool m_bgFieldMasked;
+	bool m_bgFieldExternalDirty;
+	bool m_bgFieldCycleDirty;
+	bool m_bgFieldInFollowup;
 	IntSize m_minLayoutSize;
 	IntSize m_oldLayoutSize;
     RefPtr<Frame> m_frame;
@@ -240,6 +371,11 @@ void WebView::resizeView(unsigned char* buffer, int width, int height, int pitch
 		d->resizeView(buffer, width, height, pitch);
 		ps_set_text_antialias(d->m_context, isTextAntialias() ? True : False);
 		d->m_txtanti = isTextAntialias();
+		d->m_bgFieldStarted = false;
+		d->m_bgFieldMasked = false;
+		d->m_bgFieldNextTile = 0;
+		d->m_bgFieldCycleDirty = false;
+		d->m_bgFieldExternalDirty = false;
 	}
     d->m_frameView->resize(width, height);
     /* The resize event is NOT sent here: this runs before the layout has picked
@@ -351,6 +487,8 @@ void WebView::updateRect(int x, int y, int width, int height)
 
 	d->m_drawRect.unite(rect);
 	d->addDirtyRect(rect);
+	if (!d->m_bgFieldInFollowup)
+		d->m_bgFieldExternalDirty = true;
 	if (getenv("AGB_RECTS_LOG")) {
 		const char* we = dirtyOriginWhichEl();
 		fprintf(stderr, "[dr] %d,%d %dx%d el=%s reason=%d\n", rect.x(), rect.y(), rect.width(), rect.height(), (we && we[0]) ? we : "?", dirtyOriginReason());
@@ -373,6 +511,7 @@ void WebView::setDirtyRect(int x, int y, int width, int height)
 {
 	IntRect rect(x, y, width, height);
 	d->m_drawRect.unite(rect);
+	d->m_bgFieldExternalDirty = true;
 	rect.intersect(IntRect(0, 0, d->m_width, d->m_height));
 	if (!rect.isEmpty())
 		d->addDirtyRect(rect);
@@ -445,6 +584,8 @@ void WebView::paintView(void)
 		imageDecodeStatsBeginFrame();
 
 		d->m_frameView->layoutIfNeededRecursive();
+		bool hadExternalDirty = d->m_bgFieldExternalDirty;
+		d->m_bgFieldExternalDirty = false;
 
 		QueryPerformanceCounter(&t1);
 		/* AGB_PAINT_FULL=1 repaints the whole viewport instead of the
@@ -476,6 +617,74 @@ void WebView::paintView(void)
 			if (clips.isEmpty())
 				clips.append(painted);
 			clipCount = (int)clips.size();
+			/* Page-background tile16: when the effective root/body background
+			 * (solid, gradient or image) covers more than 320x480 pixels, the
+			 * whole page paint is field-masked. Masking the complete paint
+			 * (background + content) rather than only background fills is
+			 * required: skipped tiles keep last frame's full composite, so
+			 * translucent shadows do not accumulate and moved content is
+			 * cleanly erased when its tile comes up. First paint and any
+			 * background/geometry/scroll change stay unmasked and complete;
+			 * a masked frame requests follow-ups until the 4/8-frame cycle
+			 * finishes. */
+			bool maskFrame = false;
+			unsigned maskTile = 0;
+			Document* pageDoc = d->m_frame ? d->m_frame->document() : 0;
+			int scrollX = 0;
+			int scrollY = 0;
+			if (FrameView* fv = d->m_frame ? d->m_frame->view() : 0) {
+				scrollX = fv->contentsX();
+				scrollY = fv->contentsY();
+			}
+			unsigned bgFieldKey = 0;
+			bool bgFieldCandidate = backgroundFieldTile16Enabled()
+				&& pageBackgroundFieldKey(pageDoc, d->m_width, d->m_height, scrollX, scrollY, bgFieldKey);
+			if (bgFieldCandidate) {
+				if (d->m_bgFieldKey != bgFieldKey) {
+					d->m_bgFieldKey = bgFieldKey;
+					d->m_bgFieldStarted = false;
+					d->m_bgFieldLastFrame = 0;
+					d->m_bgFieldNextTile = 0;
+					d->m_bgFieldMasked = false;
+					d->m_bgFieldCycleDirty = false;
+				}
+				unsigned frame = canvasFieldFrame();
+				if (d->m_bgFieldLastFrame != frame) {
+					d->m_bgFieldLastFrame = frame;
+					if (!d->m_bgFieldStarted) {
+						d->m_bgFieldStarted = true;
+						d->m_bgFieldMasked = false;
+					} else {
+						int period = canvasFieldTile16Period(d->m_width, d->m_height);
+						d->m_bgFieldMaskTile = d->m_bgFieldNextTile;
+						if (period > 0)
+							d->m_bgFieldNextTile = static_cast<unsigned char>((d->m_bgFieldNextTile + 1) % period);
+						d->m_bgFieldMasked = true;
+					}
+				}
+				maskFrame = d->m_bgFieldMasked;
+				maskTile = d->m_bgFieldMaskTile;
+				if (!maskFrame || maskTile == 0) {
+					// Full frame or the start of a masked cycle covers every
+					// tile; dirty accumulated before it is satisfied here.
+					d->m_bgFieldCycleDirty = false;
+				} else if (hadExternalDirty) {
+					// A content invalidation arrived after tile 0 of this
+					// cycle was painted; repeat a cycle after tile N so the
+					// already-passed tiles are updated too.
+					d->m_bgFieldCycleDirty = true;
+				}
+				if (getenv("AGB_BG_FIELD_LOG"))
+					fprintf(stderr, "[bgfield] %s view=%dx%d scroll=%d,%d frame=%u tile=%u\n",
+					        maskFrame ? "mask" : "full", d->m_width, d->m_height,
+					        scrollX, scrollY, frame, maskFrame ? maskTile : 0u);
+			} else {
+				d->m_bgFieldStarted = false;
+				d->m_bgFieldMasked = false;
+				d->m_bgFieldCycleDirty = false;
+			}
+			if (maskFrame)
+				canvasFieldBeginTile16Mask(maskTile, d->m_width, d->m_height);
 			for (unsigned ci = 0; ci < clips.size(); ++ci) {
 				const IntRect& clip = clips[ci];
 				clipArea += (long long)clip.width() * clip.height();
@@ -484,6 +693,16 @@ void WebView::paintView(void)
 				gc.clip(clip);
 				d->m_frameView->paint(&gc, clip);
 				gc.restore();
+			}
+			if (maskFrame) {
+				canvasFieldEndTile16Mask();
+				if (d->m_bgFieldExternalDirty)
+					d->m_bgFieldCycleDirty = true;
+				if (d->m_bgFieldNextTile != 0 || d->m_bgFieldCycleDirty) {
+					d->m_bgFieldInFollowup = true;
+					updateRect(painted.x(), painted.y(), painted.width(), painted.height());
+					d->m_bgFieldInFollowup = false;
+				}
 			}
 		} else {
 			d->m_dirtyRects.clear();

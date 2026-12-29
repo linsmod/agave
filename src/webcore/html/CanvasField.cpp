@@ -25,6 +25,7 @@ namespace {
 
 static unsigned g_canvasFieldFrame = 1;
 static int g_canvasFieldTile16Enabled = -1;
+static int g_backgroundFieldTile16Enabled = -1;
 
 static const unsigned char kTile16Order[16] = {
     0x0, 0x5, 0x9, 0xC, 0xF, 0xA, 0x6, 0x3,
@@ -112,6 +113,18 @@ bool canvasFieldTile16Enabled()
         g_canvasFieldTile16Enabled = envTurnsOnTile16(value) ? 1 : 0;
     }
     return g_canvasFieldTile16Enabled == 1;
+}
+
+bool backgroundFieldTile16Enabled()
+{
+    if (g_backgroundFieldTile16Enabled < 0) {
+        const char* value = getenv("AGB_BACKGROUND_FIELD");
+        bool disable = value && (!strcmp(value, "0") || !strcmp(value, "off")
+                                  || !strcmp(value, "false") || !strcmp(value, "OFF")
+                                  || !strcmp(value, "FALSE"));
+        g_backgroundFieldTile16Enabled = disable ? 0 : 1;
+    }
+    return g_backgroundFieldTile16Enabled == 1;
 }
 
 void canvasFieldAdvanceFrame()

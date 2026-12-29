@@ -66,7 +66,7 @@
 | [ref-virtpass-browser.md](ref-virtpass-browser.md) | **virtpass_browser v1**（跨仓库接口规格，交付 RVVM 侧）：两跳拓扑、共享控制块、ecall 表、中断/帧搬运、RVVM 侧待实现清单、验收 | 做 S3 B3（RVVM 渲染后端）/ 与 RVVM 侧对接 |
 | [ref-ant-engine.md](ref-ant-engine.md) | ant/桥接**哪份是真的**、改引擎链路、ant 的反直觉 | 碰到 JS 引擎、桥接、worker、wasm |
 | [ref-code-index.md](ref-code-index.md) | 函数/机制锚点索引 | 知道机制名、要找函数 |
-| [ref-canvas-field.md](ref-canvas-field.md) | Canvas2D tile16 场函数渐进填充：开关、行为、代码锚点、限制、回归 | 改 Canvas 渐进填充 / 用 `AGB_CANVAS_FIELD` |
+| [ref-canvas-field.md](ref-canvas-field.md) | field mask（tile16）：Canvas2D 与 CSS 背景的开关、行为、代码锚点、限制、回归 | 改 Canvas/背景渐进填充、用 `AGB_CANVAS_FIELD` / `AGB_BACKGROUND_FIELD` |
 
 ## 常见路径
 

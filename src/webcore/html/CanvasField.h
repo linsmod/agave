@@ -12,6 +12,9 @@
 namespace WebCore {
 
 bool canvasFieldTile16Enabled();
+// Page/element backgrounds use tile16 by default for boxes larger than
+// 320x480. AGB_BACKGROUND_FIELD=0/off disables it for A/B testing.
+bool backgroundFieldTile16Enabled();
 void canvasFieldAdvanceFrame();
 unsigned canvasFieldFrame();
 
