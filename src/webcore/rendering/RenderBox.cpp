@@ -860,11 +860,26 @@ void RenderBox::paintBackgroundExtended(GraphicsContext* context, const Color& c
                 }
 
                 if (!shape.isEmpty()) {
-                    if (style()->hasBorderRadius())
+                    if (style()->hasBorderRadius()) {
                         context->fillRoundedRect(shape, shapeTopLeft, shapeTopRight, shapeBottomLeft, shapeBottomRight,
                                                  canvasGradient.get());
-                    else
-                        context->fillRect(FloatRect(shape), canvasGradient.get());
+                    } else {
+                        /* The gradient brush ignores context clip in picasso and
+                         * rasterizes the full shape. Limit a plain rectangular
+                         * shape to the visible paint band (same trick as the
+                         * tiled background below); gradient coordinates are
+                         * absolute, so the clipped result is pixel-identical
+                         * while the cost now scales with the dirty area instead
+                         * of the whole document. */
+                        const char* bandEnv = getenv("AGB_GRADIENT_BAND");
+                        IntRect drawShape = shape;
+                        if (!bandEnv || bandEnv[0] != '0') {
+                            IntRect band(tx, clipY, w, clipH);
+                            drawShape.intersect(band);
+                        }
+                        if (!drawShape.isEmpty())
+                            context->fillRect(FloatRect(drawShape), canvasGradient.get());
+                    }
                 }
             }
         }
