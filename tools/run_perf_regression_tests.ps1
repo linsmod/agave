@@ -13,6 +13,9 @@
 #   glyph_cache    AGB_GLYPH_CACHE=1 and =0 must render the same text within
 #                  antialias rounding (per-channel delta <= 32 on < 2% of pixels)
 #                  after a full-page text repaint.
+#   repaint_coalesce  AGB_REPAINT_COALESCE=1 and =0 must render identical pixels
+#                  after an inherited body-color change, and coalescing must fold
+#                  the descendant repaints into the single full-view dirty rect.
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -30,6 +33,7 @@ if (-not (Test-Path $exe)) { throw "agave_shell.exe not found: $exe" }
 $scrollUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_scroll.html') -replace '\\', '/')
 $gradUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_gradient_overlay.html') -replace '\\', '/')
 $textUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_text_move.html') -replace '\\', '/') + '#full'
+$inheritUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_inherit_color.html') -replace '\\', '/')
 $runDir = Join-Path $root "$BuildDir\perf-runs"
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
@@ -119,6 +123,26 @@ if ((Test-Path $g1.Shot) -and (Test-Path $g0.Shot)) {
         Check 'glyph_cache: pixels match outline path within AA rounding' ($maxDelta -le 32 -and $frac -lt 0.02) "maxDelta $maxDelta diffPx $diffPx/$totalPx"
     }
 }
+
+# --- repaint_coalesce ---------------------------------------------------------
+# Inherited body color change: body invalidates the full view; coalescing must
+# skip the ~240 descendant repaint() calls (few dirty rects, same final pixels).
+$c1 = RunProbe -Name 'repaint_coalesce_on' -Url $inheritUrl -Env @{ AGB_REPAINT_COALESCE = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+$c0 = RunProbe -Name 'repaint_coalesce_off' -Url $inheritUrl -Env @{ AGB_REPAINT_COALESCE = '0'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+Check 'repaint_coalesce: probes exit 0 with screenshots' ($c1.Code -eq 0 -and $c0.Code -eq 0 -and (Test-Path $c1.Shot) -and (Test-Path $c0.Shot)) "codes $($c1.Code)/$($c0.Code)"
+if ((Test-Path $c1.Shot) -and (Test-Path $c0.Shot)) {
+    $h1 = (Get-FileHash $c1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $c0.Shot -Algorithm SHA256).Hash
+    Check 'repaint_coalesce: coalesced pixels == uncoalesced pixels' ($h1 -eq $h0) "hashes differ"
+}
+function DirtyCounts([string]$Log) {
+    @([regex]::Matches($Log, '\[dirty\][^\r\n]*\bn=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+}
+$c1Counts = DirtyCounts $c1.Log
+$c0Counts = DirtyCounts $c0.Log
+$c1Min = if ($c1Counts.Count -gt 0) { ($c1Counts | Measure-Object -Minimum).Minimum } else { 999 }
+$c0Max = if ($c0Counts.Count -gt 0) { ($c0Counts | Measure-Object -Maximum).Maximum } else { 0 }
+Check 'repaint_coalesce: inherited color change folds into one dirty rect' ($c1Min -le 2 -and $c0Max -gt 10) "coalesced min n=$c1Min, uncoalesced max n=$c0Max"
 
 if ($failures -gt 0) {
     Write-Host "PERF REGRESSION FAILED ($failures)"

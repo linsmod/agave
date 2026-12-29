@@ -1904,6 +1904,18 @@ void RenderObject::repaint(bool immediate)
     RenderView* view = static_cast<RenderView*>(o);
     if (view->printing())
         return; // Don't repaint if we're printing.
+    /* Once the whole view is queued for repaint, invalidating individual
+     * descendants adds nothing: the full viewport is repainted from scratch.
+     * A color change inherited through a large subtree used to walk
+     * absoluteClippedOverflowRect() + dirty-rect bookkeeping for every
+     * descendant even though <body> had already invalidated the whole view. */
+    static const bool coalesce = !(getenv("AGB_REPAINT_COALESCE") && !strcmp(getenv("AGB_REPAINT_COALESCE"), "0"));
+    if (coalesce) {
+        if (this == view)
+            view->setFullRepaintPending(true);
+        else if (view->fullRepaintPending())
+            return;
+    }
     IntRect dbgR = absoluteClippedOverflowRect();
     if (getenv("AGB_DIRTY_LOG") && (long long)dbgR.width() * dbgR.height() > 60000) {
         WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class");
@@ -1934,6 +1946,9 @@ void RenderObject::repaintRectangle(const IntRect& r, bool immediate)
     RenderView* view = static_cast<RenderView*>(o);
     if (view->printing())
         return; // Don't repaint if we're printing.
+    static const bool coalesce = !(getenv("AGB_REPAINT_COALESCE") && !strcmp(getenv("AGB_REPAINT_COALESCE"), "0"));
+    if (coalesce && this != view && view->fullRepaintPending())
+        return;
     IntRect absRect(r);
     computeAbsoluteRepaintRect(absRect);
     if (getenv("AGB_DIRTY_LOG") && (long long)absRect.width() * absRect.height() > 60000) {

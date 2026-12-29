@@ -19,6 +19,7 @@
 #include "Document.h"
 #include "Node.h"
 #include "RenderObject.h"
+#include "RenderView.h"
 #include <stdio.h>
 #include "FrameTree.h"
 #include "FrameView.h"
@@ -651,6 +652,16 @@ void WebView::paintView(void)
 		gc.strokeRect(FloatRect(pr.x() + 0.5f, pr.y() + 0.5f,
 		                        pr.width() - 1.0f, pr.height() - 1.0f), 1.0f);
 		gc.restore();
+	}
+
+	/* Everything queued so far (including any full-view invalidation that
+	 * let descendants coalesce their repaints) has been painted; start a
+	 * fresh invalidation batch. */
+	if (d->m_frameView && d->m_frameView->frame()) {
+		if (RenderObject* root = d->m_frameView->frame()->renderer()) {
+			if (root->isRenderView())
+				static_cast<RenderView*>(root)->setFullRepaintPending(false);
+		}
 	}
 }
 

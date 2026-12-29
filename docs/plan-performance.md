@@ -59,6 +59,19 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
 开启抗锯齿且 gamma=1 时启用；字形位置非整数、非 outline 字形或缓存满时对该字形
 回退到原 outline/mono 路径，不影响原有渲染语义。`AGB_GLYPH_CACHE=0` 可整体关闭对拍。
 
+### 5. 全视图重绘时的后代失效合并（RenderObject / RenderView）
+
+继承属性变化（如 `body { color }`）会让整棵子树重新计算样式；`<body>` 的样式变化已经
+调用 `view()->repaint()` 把整个视口标脏，但每个后代 renderer 的 `setStyle()` 仍会各自
+走 `absoluteClippedOverflowRect()` + `repaintViewRectangle()`，在 245 个节点/244 次
+`styleForElement`（238 次样式共享命中）的场景里，样式匹配+diff 只占 0.15ms，
+`setRenderStyle` 的逐节点失效却占约 7–12ms。
+
+现在 `RenderView` 记录 `fullRepaintPending`：当视图本身被标脏时置位，
+`RenderObject::repaint()` / `repaintRectangle()` 在同一个失效批次里跳过后续后代失效
+（整个视口已经会重画，任何后代矩形都是子集）；`WebView::paintView()` 消费完脏区后清零。
+`AGB_REPAINT_COALESCE=0` 可关闭做对拍。局部样式变化（后代先于视图失效）不受影响。
+
 ## 结果（同机、同页、1000x700、Release）
 
 | 场景 | 改前 | 改后 | 倍数 |
@@ -69,13 +82,17 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
 | 渐变+小方块移动 paint | 15.1 ms | **0.3 ms** | ~50x |
 | 渐变+小方块移动 rAF fps | 31.6 | **52.2** | +65% |
 | `perf_text_move.html#full` 整页文字重绘 paint | 7.8–7.9 ms | **1.3–1.4 ms** | ~5.8x |
+| `perf_text_move.html#full` 整页文字重绘 recalc/layout 阶段 | 7–13 ms（n=60，sum=3554762） | **0.3–0.6 ms**（n=1，sum=689500） | ~20x |
+| `perf_inherit_color.html` 继承颜色变化 recalc/layout 阶段 | 8.6 ms（n=68，sum=4407324） | **0.5 ms**（n=1，sum=868000） | ~17x |
 
 像素一致性：
 - `perf_scroll.html?steps=40` 在 `AGB_SCROLL_BLIT=1` / `=0` 下截图逐字节一致；
 - `perf_gradient_overlay.html?scroll=777` 在 `AGB_GRADIENT_BAND=1` / `=0` 下截图逐字节一致；
 - `perf_text_move.html#full` 在 `AGB_GLYPH_CACHE=1` / `=0` 下截图仅抗锯齿覆盖有 ±1 舍入
   差异（8159/700000 像素，99.9% 为 ±1，极少数字形重叠处 ≤21），由
-  `run_perf_regression_tests.ps1` 的 `glyph_cache` 项按容差断言。
+  `run_perf_regression_tests.ps1` 的 `glyph_cache` 项按容差断言；
+- `perf_inherit_color.html` 在 `AGB_REPAINT_COALESCE=1` / `=0` 下截图逐字节一致，
+  且 `repaint_coalesce` 项断言合并路径的 `[dirty] n` 从 60+ 降到 1。
 
 说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
 数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
@@ -87,14 +104,15 @@ AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`appl
   `AGB_DIRTY_LOG=1` 解析 `[dirty]` 行的 `paint=` / `clipsum=` / `kinds=`。
 - 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
   （约 5 s，无时间敏感断言）。
-- 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`
-  配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
+- 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`、
+  `AGB_REPAINT_COALESCE=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
+- 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color）。
 
 ## 下一轮候选
 
 1. dirty kind 继续下沉到 `RenderObject/RenderLayer`（区分 layout/overlay/decode），
    并给滚动暴露条以外的局部更新加 tile 级脏集。
 2. 静态层离屏缓存（页面背景/固定头/滚动容器），滚动与变换动画只改合成参数。
-3. ~~文字整页重绘的 glyph 位图缓存~~（已落地：paint 7.8→1.3ms；剩余大头是
-   layout 侧的样式/排版 7ms 与逐字形 `render_glyph_gray` 调用开销，可考虑字形合并
-   span 或命中后直接 blit 的整行缓存）。
+3. ~~文字整页重绘的 glyph 位图缓存~~、~~整页继承色变化的逐节点失效开销~~（已落地：
+   paint 7.8→1.3ms，recalc 7–13→0.3–0.6ms；剩余为逐字形 `render_glyph_gray` 调用开销，
+   可考虑字形合并 span 或命中后直接 blit 的整行缓存）。
