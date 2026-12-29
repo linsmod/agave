@@ -1,21 +1,23 @@
 {
   "app": "file-manager",
-  "generatedAt": "2026-12-25T16:07:19.766Z",
+  "generatedAt": "2026-12-29T06:57:53.201Z",
   "wb": {
-    "commit": "",
-    "dirty": false,
-    "root": "C:\\Users\\linswin\\AppData\\Local\\Doubao\\User Data\\Default\\.doubao\\agent_mode\\workspace\\.sessions\\38461686506842370\\agents\\m_0cwrq2sPi4X\\wb_dist_stage"
+    "name": "wbkit",
+    "version": "1.0.0",
+    "commit": "19922fd",
+    "dirty": true,
+    "root": "C:\\Users\\linswin\\mySoundZoneGrid\\wb"
   },
   "files": [
     {
       "path": "composite/asset-grid.js",
-      "sha256": "7c519615d046b0b22e7b1f4b1516ea05b4b025534b866186990bb17c3939f1ac",
-      "bytes": 19250
+      "sha256": "35a60219dea162726ad2ec81b2576628e25630cdc51666c9feaba40f9082607f",
+      "bytes": 19881
     },
     {
       "path": "composite/list-view.js",
-      "sha256": "1bee279d5879a3518cc8c464446115c91a5587526d033025298b2d45d2f8070c",
-      "bytes": 18821
+      "sha256": "fe3203603086dd46f9c8e389d8e6e021459a73df806c6995b5f78ebe2239b9bd",
+      "bytes": 18863
     },
     {
       "path": "composite/property-grid.js",
@@ -24,8 +26,8 @@
     },
     {
       "path": "composite/tree-view.js",
-      "sha256": "92357a676657f711f22a737e1e6fb1bc4f42078308dd40c64527f6ca2d37f6f2",
-      "bytes": 23133
+      "sha256": "ccc7c317c1ebff8e96780ab8edfaa79706ddbdfc0ec663bb254f9c8fbf5fab6e",
+      "bytes": 23175
     },
     {
       "path": "composite/vector3-field.js",
@@ -51,6 +53,11 @@
       "path": "controls/checkbox.js",
       "sha256": "9b6ac7977449eab75c42f5f821449646918e8d5117eae87dfb02da48f6c7fc15",
       "bytes": 3432
+    },
+    {
+      "path": "controls/collapsible-split.js",
+      "sha256": "eaf9b7aba084720f4da539bda82b7ecaebc63ea3f0f0e03f24889d62396ca9ac",
+      "bytes": 11012
     },
     {
       "path": "controls/color-picker.js",
@@ -119,8 +126,8 @@
     },
     {
       "path": "controls/select.js",
-      "sha256": "974452d8763044f14df65c439d02d2dea657aab4237a2334342b2befb2d16306",
-      "bytes": 15512
+      "sha256": "f2c5d145e2dea6fc7b9447763bd948640e46b2bff010b8d9a8d205694af2362d",
+      "bytes": 15802
     },
     {
       "path": "controls/slider.js",
@@ -219,8 +226,8 @@
     },
     {
       "path": "core/services/overlay.js",
-      "sha256": "84d6c72717c655bcdd905adb64ac4ec3c5cf1bb485515dc329c460f92e9ece08",
-      "bytes": 11310
+      "sha256": "2b7d5c9c801eb5838dc1fcbf90e5a4aaf8672e5210febb2b23fcd45c1e50b4d4",
+      "bytes": 11902
     },
     {
       "path": "core/services/persist.js",
@@ -249,8 +256,8 @@
     },
     {
       "path": "editors/standard.js",
-      "sha256": "d68b201b902dea89c25d0d636ae3658bc1a628d7b7a54dfb52423886270fe7c9",
-      "bytes": 2844
+      "sha256": "7d1760548ec88d63c7bacae4bd118cb84750ccdd2f2e09ba3a3887d9c7608638",
+      "bytes": 2887
     },
     {
       "path": "studio.js",

@@ -67,6 +67,11 @@ function normalizeEntry(raw, parentRel) {
     kind: raw.kind,
     size: raw.kind === 'folder' ? 0 : Math.max(0, Number(raw.size) || 0),
     mtime: Number(raw.mtime) || 0,
+    createdMs: Number(raw.createdMs) || 0,
+    readonly: !!raw.readonly,
+    hidden: !!raw.hidden,
+    system: !!raw.system,
+    reparse: !!raw.reparse,
   };
   return node;
 }
@@ -534,6 +539,24 @@ export class HostFileModel {
     await this._afterChange();
     const label = labels.length === 1 ? `删除「${labels[0]}」` : `删除 ${labels.length} 项`;
     return { ok: true, label };
+  }
+
+  async open(id) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const rel = relOfId(id);
+    if (rel == null) return fail('BAD_PATH', '非法路径');
+    const res = await this._call('openPath', [rel]);
+    if (!res || !res.ok) return res;
+    return { ok: true, label: `已用默认程序打开「${baseName(rel)}」` };
+  }
+
+  async reveal(id) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const rel = relOfId(id);
+    if (rel == null) return fail('BAD_PATH', '非法路径');
+    const res = await this._call('reveal', [rel]);
+    if (!res || !res.ok) return res;
+    return { ok: true, label: rel ? `已在资源管理器中显示「${baseName(rel)}」` : '已在资源管理器中显示根目录' };
   }
 
   async copy(ids, targetId) {

@@ -74,6 +74,8 @@
         capabilityDeclared('fs', 'write') || capabilityDeclared('fs', 'append') ||
         capabilityDeclared('fs', 'list') || capabilityDeclared('fs', 'stat') ||
         capabilityDeclared('fs', 'watch') || capabilityDeclared('fs', 'root') ||
+        capabilityDeclared('fs', 'openRoot') || capabilityDeclared('fs', 'volumes') ||
+        capabilityDeclared('fs', 'knownRoots') || capabilityDeclared('fs', 'trash') ||
         capabilityDeclared('fs', 'mkdir') || capabilityDeclared('fs', 'remove') ||
         capabilityDeclared('fs', 'rename') || capabilityDeclared('fs', 'move') ||
         capabilityDeclared('fs', 'copy');
@@ -909,6 +911,13 @@
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle remove expects a relative path'));
         return fsCall('remove', [handleId, relPath], opts);
       };
+      handle.trash = function (relPath, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
+        if (typeof relPath !== 'string' || !relPath)
+          return Promise.reject(new HostError('E_BAD_ARG', 'directory handle trash expects a relative path'));
+        return fsCall('trash', [handleId, relPath], opts);
+      };
       handle.rename = function (relPath, newRelPath, opts) {
         var blocked = mutateBlocked();
         if (blocked) return blocked;
@@ -989,6 +998,17 @@
   host.fs = {
     root: function (name) {
       return req('fs', 'root', [String(name)]).then(makeFsHandle);
+    },
+    openRoot: function (path) {
+      if (typeof path !== 'string' || !path)
+        return Promise.reject(new HostError('E_BAD_ARG', 'fs.openRoot expects a directory path'));
+      return req('fs', 'openRoot', [path]).then(makeFsHandle);
+    },
+    volumes: function () {
+      return req('fs', 'volumes', []);
+    },
+    knownRoots: function () {
+      return req('fs', 'knownRoots', []);
     }
   };
 
@@ -1517,12 +1537,30 @@
         return Promise.reject(new HostError('E_BAD_ARG',
           'clipboard.writeText expects a string'));
       return req('clipboard', 'writeText', [text], opts || {});
+    },
+    readText: function (opts) {
+      return req('clipboard', 'readText', [], opts || {});
+    },
+    writeFiles: function (paths, opts) {
+      if (!Array.isArray(paths) || !paths.length ||
+          paths.some(function (p) { return typeof p !== 'string' || !p; }))
+        return Promise.reject(new HostError('E_BAD_ARG',
+          'clipboard.writeFiles expects a non-empty path array'));
+      return req('clipboard', 'writeFiles', [paths], opts || {});
+    },
+    readFiles: function (opts) {
+      return req('clipboard', 'readFiles', [], opts || {});
     }
   };
 
   host.shell = {
     openExternal: function (url, opts) {
       return req('shell', 'openExternal', [String(url)], opts || {});
+    },
+    openPath: function (path, opts) {
+      if (typeof path !== 'string' || !path)
+        return Promise.reject(new HostError('E_BAD_ARG', 'shell.openPath expects a path string'));
+      return req('shell', 'openPath', [path], opts || {});
     },
     reveal: function (path, opts) {
       if (typeof path !== 'string')

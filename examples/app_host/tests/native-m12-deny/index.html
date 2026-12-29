@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M12 Deny</title></head>
+<body>
+<h1>native-m12-deny</h1>
+<script>
+(async function () {
+  var R = {};
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function codeResult(p) {
+    return Promise.resolve(p).then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  try {
+    var data = await host.fs.root('data');
+    R.volumes = await codeResult(host.fs.volumes());
+    R.known = await codeResult(host.fs.knownRoots());
+    R.openRoot = await codeResult(host.fs.openRoot('C:\\'));
+    R.trash = await codeResult(data.trash('x'));
+    R.openPath = await codeResult(host.shell.openPath('C:\\Windows\\win.ini'));
+    R.clipReadText = await codeResult(host.clipboard.readText());
+    R.clipReadFiles = await codeResult(host.clipboard.readFiles());
+    R.clipWriteFiles = await codeResult(host.clipboard.writeFiles(['C:\\Windows\\win.ini']));
+    R.rawVolumes = await codeResult(host.__test.rawCall('fs', 'volumes', []));
+    R.rawOpenPath = await codeResult(host.__test.rawCall('shell', 'openPath', ['C:\\Windows\\win.ini']));
+    R.rawClipFiles = await codeResult(host.__test.rawCall('clipboard', 'writeFiles', [['C:\\Windows\\win.ini']]));
+    await data.close();
+  } catch (e) {
+    R.fatal = codeOf(e);
+  }
+  try { await host.__test.report('m12-deny', R); } catch (e2) {}
+  try { await host.window.current.close(); } catch (e3) {}
+})();
+</script>
+</body>
+</html>

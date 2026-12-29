@@ -15,27 +15,27 @@
  *    清空它是公开调用，不摸控件内部。
  */
 
-import { Studio } from '../../studio.js';
-import { MenuBar } from '../../controls/menu-bar.js';
-import { IconButton } from '../../controls/icon-button.js';
-import { Breadcrumb } from '../../controls/breadcrumb.js';
-import { SearchBox } from '../../controls/search-box.js';
-import { Checkbox } from '../../controls/checkbox.js';
-import { Segmented } from '../../controls/segmented.js';
-import { Panel } from '../../controls/panel.js';
-import { TextInput } from '../../controls/text-input.js';
-import { Modal } from '../../controls/modal.js';
-import { ContextMenu } from '../../controls/context-menu.js';
-import { Notice } from '../../controls/notice.js';
-import { EmptyState } from '../../controls/empty-state.js';
-import { ProgressBar } from '../../controls/progress-bar.js';
-import { TreeView } from '../../composite/tree-view.js';
-import { ListView } from '../../composite/list-view.js';
-import { AssetGrid } from '../../composite/asset-grid.js';
-import { PropertyGrid } from '../../composite/property-grid.js';
-import { iconSvg } from '../../core/icons.js';
-import { createSelection } from '../../core/services/selection.js';
-import { isTyping } from '../../core/util.js';
+import { Studio } from '../../wb/studio.js';
+import { MenuBar } from '../../wb/controls/menu-bar.js';
+import { IconButton } from '../../wb/controls/icon-button.js';
+import { Breadcrumb } from '../../wb/controls/breadcrumb.js';
+import { SearchBox } from '../../wb/controls/search-box.js';
+import { Checkbox } from '../../wb/controls/checkbox.js';
+import { Segmented } from '../../wb/controls/segmented.js';
+import { Panel } from '../../wb/controls/panel.js';
+import { TextInput } from '../../wb/controls/text-input.js';
+import { Modal } from '../../wb/controls/modal.js';
+import { ContextMenu } from '../../wb/controls/context-menu.js';
+import { Notice } from '../../wb/controls/notice.js';
+import { EmptyState } from '../../wb/controls/empty-state.js';
+import { ProgressBar } from '../../wb/controls/progress-bar.js';
+import { TreeView } from '../../wb/composite/tree-view.js';
+import { ListView } from '../../wb/composite/list-view.js';
+import { AssetGrid } from '../../wb/composite/asset-grid.js';
+import { PropertyGrid } from '../../wb/composite/property-grid.js';
+import { iconSvg } from '../../wb/core/icons.js';
+import { createSelection } from '../../wb/core/services/selection.js';
+import { isTyping } from '../../wb/core/util.js';
 import { FileModel, validateName } from './model.js';
 import { DEFAULT_EXPANDED } from './seed.js';
 import { runSelfTest as runChecks } from './selftest.js';
@@ -660,6 +660,7 @@ export class FileManagerApp {
         { key: 'type', label: '类型', control: { type: 'TextInput', disabled: true } },
         { key: 'size', label: '大小', control: { type: 'TextInput', disabled: true } },
         { key: 'mtime', label: '修改时间', control: { type: 'TextInput', disabled: true } },
+        { key: 'ctime', label: '创建时间', control: { type: 'TextInput', disabled: true } },
         { key: 'path', label: '位置', control: { type: 'TextInput', disabled: true } },
       ],
       values: {},
@@ -1181,6 +1182,7 @@ export class FileManagerApp {
         type: typeLabelOf(node),
         size: (this._isHost() && node.kind === 'folder') ? '—' : formatBytes(m.sizeOf(id)),
         mtime: formatTime(node.mtime),
+        ctime: node.createdMs ? formatTime(node.createdMs) : '—',
         path: m.pathText(id) || '根目录',
       });
       return;
@@ -1433,6 +1435,10 @@ export class FileManagerApp {
       this.navigate(id);
       return;
     }
+    if (this._isHost() && this._model && typeof this._model.open === 'function') {
+      this._op(`打开「${node.name}」`, () => this._model.open(id));
+      return;
+    }
     this._notice(`已打开 ${node.name}`);
     this._setStatusMessage(`已打开 ${node.name}`);
   }
@@ -1617,12 +1623,12 @@ export class FileManagerApp {
       title: '删除项目',
       width: 440,
       text: this.hostMode
-        ? `确定要删除 ${names} 吗？\n本地文件模式下会直接从磁盘删除，无法撤销。`
+        ? `确定要删除 ${names} 吗？\n项目将移到系统回收站。`
         : `确定要删除 ${names} 吗？\n删除后可以 Ctrl+Z 撤销。`,
       buttons: [
         { text: '取消', action: 'cancel' },
         {
-          text: '删除',
+          text: this.hostMode ? '移到回收站' : '删除',
           action: 'confirm',
           variant: 'danger',
           onClick: ({ modal }) => this._op(
@@ -1793,6 +1799,7 @@ export class FileManagerApp {
       return [
         { label: '新建文件夹', action: 'new-folder', icon: 'folder' },
         { label: '新建文件', action: 'new-file', icon: 'file' },
+        ...(this._isHost() ? [{ label: '在资源管理器中显示', action: 'reveal', icon: 'folderOpen' }] : []),
         { separator: true },
         { label: '重命名', action: 'rename', icon: 'edit', disabled: busy },
         { label: '删除', action: 'delete', icon: 'trash', danger: true, disabled: top || busy },
@@ -1818,6 +1825,7 @@ export class FileManagerApp {
 
     return [
       { label: '打开', action: 'open', icon: 'folderOpen', disabled: !one },
+      ...(this._isHost() ? [{ label: '在资源管理器中显示', action: 'reveal', icon: 'folderOpen', disabled: !one }] : []),
       { separator: true },
       { label: '新建文件夹', action: 'new-folder', icon: 'folder' },
       { label: '新建文件', action: 'new-file', icon: 'file' },
@@ -1838,6 +1846,11 @@ export class FileManagerApp {
     const name = String(action || '');
     switch (name) {
       case 'open': if (ctx.id != null) this._openItem(ctx.id); break;
+      case 'reveal':
+        if (ctx.id != null && this._isHost() && typeof this._model.reveal === 'function') {
+          this._op('在资源管理器中显示', () => this._model.reveal(ctx.id));
+        }
+        break;
       case 'new-folder': this.openNewFolder(ctx.folderId); break;
       case 'new-file': this.openNewFile(ctx.folderId); break;
       case 'copy': this.copySelection(); break;
@@ -1960,7 +1973,7 @@ export class FileManagerApp {
       title: '关于',
       width: 460,
       text: this.hostMode
-        ? '本地文件管理器 · FM1（app_host）\n异步直读本地文件系统，不维护目录树缓存；所有修改直接落盘，删除不可撤销。\n搜索只覆盖当前目录；文件夹不递归统计大小；不会枚举整棵目录树。'
+        ? '本地文件管理器 · FM1（app_host）\n异步直读本地文件系统，不维护目录树缓存；有界面修改直接落盘，删除会移到系统回收站。\n双击文件用系统默认程序打开；搜索只覆盖当前目录；文件夹不递归统计大小；不会枚举整棵目录树。'
         : 'WBKit 文件管理器 · FM1\n虚拟文件系统 Demo：模型、持久化、撤销重做、列表/网格、搜索排序、拖放与右键菜单。\n数据保存在当前浏览器，不读写真实磁盘。',
       buttons: [{ text: '关闭', action: 'close' }],
     });

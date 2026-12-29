@@ -26,6 +26,7 @@ import '../controls/tabs.js';
 import '../controls/widescreen.js';
 import '../controls/segmented.js';
 import '../controls/split-pane.js';
+import '../controls/collapsible-split.js';
 import '../controls/status-bar.js';
 import '../controls/modal.js';
 import '../controls/context-menu.js';

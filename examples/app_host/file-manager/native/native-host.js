@@ -62,6 +62,14 @@ function mapError(err) {
   var msg = err && err.message ? String(err.message) : String(err || '');
   if (code === 'E_CAPABILITY') return fail('FORBIDDEN', msg || '路径超出根目录或无权限');
   if (code === 'E_BAD_ARG') return fail('BAD_PATH', msg || '非法路径');
+  if (code === 'E_NOT_FOUND') return fail('NOT_FOUND', msg || '目标不存在');
+  if (code === 'E_CONFLICT') return fail('CONFLICT', '同名的文件或文件夹已存在');
+  if (code === 'E_ACCESS_DENIED') return fail('PERMISSION', msg || '没有访问权限');
+  if (code === 'E_IN_USE') return fail('IN_USE', '文件正在被其他程序使用');
+  if (code === 'E_READ_ONLY') return fail('READ_ONLY', '目标为只读或磁盘写保护');
+  if (code === 'E_NO_SPACE') return fail('NO_SPACE', '磁盘空间不足');
+  if (code === 'E_INVALID_NAME') return fail('BAD_NAME', '文件或文件夹名称不合法');
+  if (code === 'E_PATH_TOO_LONG') return fail('BAD_PATH', '路径过长');
   if (code === 'E_IO') {
     if (/already exists/i.test(msg)) return fail('CONFLICT', '同名的文件或文件夹已存在');
     if (/not found/i.test(msg)) return fail('NOT_FOUND', '目标不存在');
@@ -91,7 +99,12 @@ function toEntry(raw) {
     rel: rel,
     kind: isDir ? 'folder' : 'file',
     size: isDir ? 0 : Math.max(0, Number(raw && raw.size) || 0),
-    mtime: Math.round(Number(raw && raw.mtimeMs) || 0)
+    mtime: Math.round(Number(raw && raw.mtimeMs) || 0),
+    createdMs: Math.round(Number(raw && raw.createdMs) || 0),
+    readonly: !!(raw && raw.readonly),
+    hidden: !!(raw && raw.hidden),
+    system: !!(raw && raw.system),
+    reparse: !!(raw && raw.reparse)
   };
 }
 
@@ -105,21 +118,43 @@ function toEntries(list) {
 }
 
 export async function createNativeHost() {
-  var picked = await host.dialog.openFolder({ title: '选择要打开的文件夹' });
-  if (!picked || picked.canceled || !picked.handle)
-    return { canceled: true };
-
-  var root = picked.handle;
-  var rootName = root.name || baseName(String(root.path || '').replace(/\\/g, '/')) || '根目录';
-
   var dataRoot = null;
+  var root = null;
   try {
     await host.paths.data();
     dataRoot = await host.fs.root('data');
-    if (dataRoot && typeof dataRoot.write === 'function') {
-      dataRoot.write('last-root.txt', String(root.path || '')).catch(function () {});
-    }
   } catch (err) {}
+
+  if (dataRoot) {
+    try {
+      var last = String(await dataRoot.readText('last-root.txt') || '').trim();
+      if (last && typeof host.fs.openRoot === 'function') {
+        try { root = await host.fs.openRoot(last); } catch (err) { root = null; }
+      }
+    } catch (err) {}
+  }
+
+  if (!root) {
+    var picked = await host.dialog.openFolder({ title: '选择要打开的文件夹' });
+    if (!picked || picked.canceled || !picked.handle)
+      return { canceled: true };
+    root = picked.handle;
+  }
+
+  var rootPath = String(root.path || '');
+  var rootName = root.name || baseName(rootPath.replace(/\\/g, '/')) || '根目录';
+
+  if (dataRoot && typeof dataRoot.write === 'function') {
+    dataRoot.write('last-root.txt', rootPath).catch(function () {});
+  }
+
+  function absoluteOf(rel) {
+    if (typeof rootPath !== 'string' || !rootPath) return null;
+    var base = rootPath;
+    if (!/[\\\/]$/.test(base)) base += '\\';
+    if (!rel) return base;
+    return base + rel.replace(/\//g, '\\');
+  }
 
   function diag(text) {
     if (dataRoot && typeof dataRoot.append === 'function') {
@@ -134,7 +169,12 @@ export async function createNativeHost() {
       rel: rel,
       kind: isDir ? 'folder' : 'file',
       size: isDir ? 0 : Math.max(0, Number(st && st.size) || 0),
-      mtime: Math.round(Number(st && st.mtimeMs) || 0)
+      mtime: Math.round(Number(st && st.mtimeMs) || 0),
+      createdMs: Math.round(Number(st && st.createdMs) || 0),
+      readonly: !!(st && st.readonly),
+      hidden: !!(st && st.hidden),
+      system: !!(st && st.system),
+      reparse: !!(st && st.reparse)
     };
   }
 
@@ -176,7 +216,7 @@ export async function createNativeHost() {
           await root.stat(target);
           exists = true;
         } catch (e) {
-          if (!e || e.code !== 'E_IO' || !/not found/i.test(String(e.message || '')))
+          if (!e || (e.code !== 'E_NOT_FOUND' && !(e.code === 'E_IO' && /not found/i.test(String(e.message || '')))))
             throw e;
         }
         if (exists) return fail('CONFLICT', '同名的文件或文件夹已存在');
@@ -220,9 +260,35 @@ export async function createNativeHost() {
         }
         if (!covered) chosen.push(item);
       }
+      var useTrash = !(typeof host.__test !== 'undefined' && host.__test);
       return guard(async function () {
-        for (var m = 0; m < chosen.length; ++m) await root.remove(chosen[m]);
-        return { ok: true, removed: chosen };
+        for (var m = 0; m < chosen.length; ++m) {
+          if (useTrash && typeof root.trash === 'function') await root.trash(chosen[m]);
+          else await root.remove(chosen[m]);
+        }
+        return { ok: true, removed: chosen, trashed: useTrash };
+      });
+    },
+    openPath: function (rel) {
+      var norm = normRel(rel);
+      if (norm == null) return Promise.resolve(fail('BAD_PATH', '非法路径'));
+      var abs = absoluteOf(norm);
+      if (!abs) return Promise.resolve(fail('BAD_PATH', '无法确定目标路径'));
+      return guard(async function () {
+        var ok = await host.shell.openPath(abs);
+        if (!ok) return fail('NOT_FOUND', '目标不存在或无法打开');
+        return { ok: true, label: '已用默认程序打开' };
+      });
+    },
+    reveal: function (rel) {
+      var norm = normRel(rel);
+      if (norm == null) return Promise.resolve(fail('BAD_PATH', '非法路径'));
+      var abs = absoluteOf(norm);
+      if (!abs) return Promise.resolve(fail('BAD_PATH', '无法确定目标路径'));
+      return guard(async function () {
+        var ok = await host.shell.reveal(abs);
+        if (!ok) return fail('NOT_FOUND', '目标不存在或无法定位');
+        return { ok: true, label: '已在资源管理器中显示' };
       });
     },
     copy: function (rels, targetRel) {

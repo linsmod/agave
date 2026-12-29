@@ -340,9 +340,12 @@ export class Select extends Control {
       row.dataset.active = on ? 'true' : 'false';
       if (on) {
         this._btn.setAttribute('aria-activedescendant', row.id);
-        if (typeof row.scrollIntoView === 'function') {
-          row.scrollIntoView({ block: 'nearest' });
-        }
+        // 只滚列表自身：scrollIntoView 会连带滚动外层 overflow 容器
+        // （例如 WideScreen 的横向 viewport），把整页布局带偏。
+        const lr = list.getBoundingClientRect();
+        const rr = row.getBoundingClientRect();
+        if (rr.top < lr.top) list.scrollTop -= lr.top - rr.top;
+        else if (rr.bottom > lr.bottom) list.scrollTop += rr.bottom - lr.bottom;
       }
     }
     if (this._active < 0) this._btn.removeAttribute('aria-activedescendant');

@@ -329,14 +329,14 @@ export class ListView extends Control {
     return key === undefined ? null : this._byId.get(key);
   }
 
-  _select(id, { additive = false, range = false, source = 'api', mods = null } = {}) {
+  _select(id, { additive = false, range = false, source = 'api', mods = null, notify = true } = {}) {
     const item = this._itemAt(id);
     if (!item || item.disabled) return;
     const key = this._keyOf(item);
     const before = this._selection.ids.join('\u0001');
     this._selection.select(key, { additive, range, source });
     this._focusId = key;
-    if (this._selection.ids.join('\u0001') !== before) {
+    if (notify && this._selection.ids.join('\u0001') !== before) {
       this.emit('action', { action: 'select', id: key, ids: this._selection.ids, item, mods });
     }
   }
@@ -419,7 +419,7 @@ export class ListView extends Control {
     if (hit.item.disabled) return;
     const id = this._keyOf(hit.item);
     // 右键未选项 → 先单选；右键已选项 → 保留现有多选，菜单对整组生效
-    if (!this._selection.has(id)) this._select(id, { source: 'click' });
+    if (!this._selection.has(id)) this._select(id, { source: 'context', notify: false });
     else this._focusId = id;
     this.emit('action', {
       action: 'menu', id, ids: this._selection.ids, item: hit.item, x: ev.clientX, y: ev.clientY,

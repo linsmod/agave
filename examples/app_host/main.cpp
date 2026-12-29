@@ -953,6 +953,111 @@ static bool isLocalAbsolutePath(const std::string& path)
     return path[2] == '\\' || path[2] == '/';
 }
 
+static bool clipboardOpenWithRetry(HWND owner)
+{
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (OpenClipboard(owner))
+            return true;
+        Sleep(5);
+    }
+    return false;
+}
+
+static std::string clipboardReadText(HWND owner)
+{
+    std::string text;
+    if (!clipboardOpenWithRetry(owner))
+        return text;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t* p = (const wchar_t*)GlobalLock(h);
+        if (p) {
+            text = wideToUtf8(std::wstring(p));
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return text;
+}
+
+static bool clipboardWriteFiles(const std::vector<std::string>& paths, HWND owner)
+{
+    if (paths.empty())
+        return false;
+    std::wstring payload;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (!isLocalAbsolutePath(paths[i]))
+            return false;
+        std::wstring w = utf8ToWide(paths[i]);
+        payload.append(w);
+        payload.push_back(L'\0');
+    }
+    payload.push_back(L'\0');
+    size_t bytes = sizeof(DROPFILES) + payload.size() * sizeof(wchar_t);
+    if (!clipboardOpenWithRetry(owner))
+        return false;
+    if (!EmptyClipboard()) {
+        CloseClipboard();
+        return false;
+    }
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (!h) {
+        CloseClipboard();
+        return false;
+    }
+    DROPFILES* df = (DROPFILES*)GlobalLock(h);
+    if (!df) {
+        GlobalFree(h);
+        CloseClipboard();
+        return false;
+    }
+    df->pFiles = sizeof(DROPFILES);
+    df->fWide = TRUE;
+    memcpy((unsigned char*)df + sizeof(DROPFILES), payload.data(),
+           payload.size() * sizeof(wchar_t));
+    GlobalUnlock(h);
+    if (!SetClipboardData(CF_HDROP, h))
+        GlobalFree(h);
+    CloseClipboard();
+    return true;
+}
+
+static std::vector<std::string> clipboardReadFiles(HWND owner)
+{
+    std::vector<std::string> out;
+    if (!clipboardOpenWithRetry(owner))
+        return out;
+    HANDLE h = GetClipboardData(CF_HDROP);
+    if (h) {
+        UINT n = DragQueryFileW((HDROP)h, 0xFFFFFFFF, NULL, 0);
+        for (UINT i = 0; i < n; ++i) {
+            UINT len = DragQueryFileW((HDROP)h, i, NULL, 0);
+            if (!len)
+                continue;
+            std::wstring w(len + 1, L'\0');
+            if (DragQueryFileW((HDROP)h, i, &w[0], len + 1) == 0)
+                continue;
+            w.resize(len);
+            std::string u = wideToUtf8(w);
+            if (isLocalAbsolutePath(u))
+                out.push_back(u);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
+static bool shellOpenPath(const std::string& path)
+{
+    if (!isLocalAbsolutePath(path))
+        return false;
+    std::wstring w = utf8ToWide(path);
+    if (GetFileAttributesW(w.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return false;
+    HINSTANCE r = ShellExecuteW(NULL, L"open", w.c_str(), NULL, NULL, SW_SHOWNORMAL);
+    return (INT_PTR)r > 32;
+}
+
 /* ------------------------------------------------------------------------- */
 /* host state                                                                */
 /* ------------------------------------------------------------------------- */
@@ -3745,6 +3850,7 @@ enum FsResolveStatus {
     FS_RESOLVE_OK = 0,
     FS_RESOLVE_BAD_ARG,
     FS_RESOLVE_CAPABILITY,
+    FS_RESOLVE_NOT_FOUND,
     FS_RESOLVE_IO
 };
 
@@ -3847,7 +3953,7 @@ static FsResolveStatus fsResolveTarget(const FsHandle& h, const apphost::Json* r
 
     if (!forWrite) {
         if (errMsg) *errMsg = "file not found: " + relNorm;
-        return FS_RESOLVE_IO;
+        return FS_RESOLVE_NOT_FOUND;
     }
 
     std::string parent, leaf;
@@ -3858,7 +3964,7 @@ static FsResolveStatus fsResolveTarget(const FsHandle& h, const apphost::Json* r
     std::string pcanon;
     if (!fsCanonicalExisting(parent, &pcanon)) {
         if (errMsg) *errMsg = "parent directory not found: " + relNorm;
-        return FS_RESOLVE_IO;
+        return FS_RESOLVE_NOT_FOUND;
     }
     if (!fsPathWithinRoot(pcanon, h.rootCanon, true)) {
         if (errMsg) *errMsg = "path escapes authorized root: " + relNorm;
@@ -3887,6 +3993,51 @@ static bool fsOpenHandleStaysInRoot(HANDLE f, const FsHandle& h, std::string* er
     return ok;
 }
 
+static long long fsFiletimeToMs(const FILETIME& ft)
+{
+    ULONGLONG v = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    return (long long)(v / 10000ULL) - 11644473600000LL;
+}
+
+static const char* fsWinErrorCode(DWORD e)
+{
+    switch (e) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_NO_MORE_FILES:
+        return "E_NOT_FOUND";
+    case ERROR_FILE_EXISTS:
+    case ERROR_ALREADY_EXISTS:
+        return "E_CONFLICT";
+    case ERROR_ACCESS_DENIED:
+    case ERROR_PRIVILEGE_NOT_HELD:
+        return "E_ACCESS_DENIED";
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+        return "E_IN_USE";
+    case ERROR_WRITE_PROTECT:
+        return "E_READ_ONLY";
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+        return "E_NO_SPACE";
+    case ERROR_INVALID_NAME:
+    case ERROR_BAD_PATHNAME:
+        return "E_INVALID_NAME";
+    case ERROR_FILENAME_EXCED_RANGE:
+        return "E_PATH_TOO_LONG";
+    default:
+        return "E_IO";
+    }
+}
+
+static void fsSetAttrFields(apphost::Json* j, DWORD attrs)
+{
+    j->set("readonly", apphost::Json::makeBool((attrs & FILE_ATTRIBUTE_READONLY) != 0));
+    j->set("hidden", apphost::Json::makeBool((attrs & FILE_ATTRIBUTE_HIDDEN) != 0));
+    j->set("system", apphost::Json::makeBool((attrs & FILE_ATTRIBUTE_SYSTEM) != 0));
+    j->set("reparse", apphost::Json::makeBool((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0));
+}
+
 static bool fsStatJson(const std::string& displayPath, apphost::Json* out, std::string* errMsg)
 {
     using apphost::Json;
@@ -3898,21 +4049,15 @@ static bool fsStatJson(const std::string& displayPath, apphost::Json* out, std::
     }
     bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     ULONGLONG size = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow;
-    ULONGLONG ft = ((ULONGLONG)data.ftLastWriteTime.dwHighDateTime << 32) |
-                   data.ftLastWriteTime.dwLowDateTime;
-    long long mtimeMs = (long long)(ft / 10000ULL) - 11644473600000LL;
     Json j = Json::makeObject();
     j.set("kind", Json::makeString(isDir ? "directory" : "file"));
     j.set("size", Json::makeNumber((double)size));
-    j.set("mtimeMs", Json::makeNumber((double)mtimeMs));
+    j.set("mtimeMs", Json::makeNumber((double)fsFiletimeToMs(data.ftLastWriteTime)));
+    j.set("createdMs", Json::makeNumber((double)fsFiletimeToMs(data.ftCreationTime)));
+    j.set("accessedMs", Json::makeNumber((double)fsFiletimeToMs(data.ftLastAccessTime)));
+    fsSetAttrFields(&j, data.dwFileAttributes);
     *out = j;
     return true;
-}
-
-static long long fsFiletimeToMs(const FILETIME& ft)
-{
-    ULONGLONG v = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    return (long long)(v / 10000ULL) - 11644473600000LL;
 }
 
 static bool fsListDirJson(const std::string& displayDir, const std::string& relNorm,
@@ -3924,6 +4069,9 @@ static bool fsListDirJson(const std::string& displayDir, const std::string& relN
         bool isDir;
         double size;
         double mtime;
+        double created;
+        double accessed;
+        DWORD attrs;
     };
     std::vector<Ent> rows;
     WIN32_FIND_DATAW fd;
@@ -3939,9 +4087,12 @@ static bool fsListDirJson(const std::string& displayDir, const std::string& relN
             continue;
         Ent e;
         e.name = wideToUtf8(wn);
+        e.attrs = fd.dwFileAttributes;
         e.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         e.size = (double)(((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
         e.mtime = (double)fsFiletimeToMs(fd.ftLastWriteTime);
+        e.created = (double)fsFiletimeToMs(fd.ftCreationTime);
+        e.accessed = (double)fsFiletimeToMs(fd.ftLastAccessTime);
         rows.push_back(e);
     } while (FindNextFileW(find, &fd));
     FindClose(find);
@@ -3959,6 +4110,9 @@ static bool fsListDirJson(const std::string& displayDir, const std::string& relN
         e.set("kind", Json::makeString(rows[i].isDir ? "directory" : "file"));
         e.set("size", Json::makeNumber(rows[i].size));
         e.set("mtimeMs", Json::makeNumber(rows[i].mtime));
+        e.set("createdMs", Json::makeNumber(rows[i].created));
+        e.set("accessedMs", Json::makeNumber(rows[i].accessed));
+        fsSetAttrFields(&e, rows[i].attrs);
         arr.push(e);
     }
     *out = arr;
@@ -6888,7 +7042,8 @@ static void handleDialogRequest(const BrokerInboxItem& src, int id,
 static const char* fsResolveErrCode(FsResolveStatus rs)
 {
     return (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
-         : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
+         : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG"
+         : (rs == FS_RESOLVE_NOT_FOUND) ? "E_NOT_FOUND" : "E_IO";
 }
 
 static bool fsCheckTreeSafe(const std::string& display, const std::string& rootCanon,
@@ -7058,11 +7213,153 @@ static bool fsRelIsDescendant(const std::string& rel, const std::string& ancesto
            rel[ancestor.size()] == '/';
 }
 
+static bool fsTrashPath(const std::string& displayPath)
+{
+    std::wstring w = utf8ToWide(displayPath);
+    std::vector<wchar_t> from(w.begin(), w.end());
+    from.push_back(L'\0');
+    from.push_back(L'\0');
+    SHFILEOPSTRUCTW op;
+    memset(&op, 0, sizeof(op));
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.data();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    int r = SHFileOperationW(&op);
+    return r == 0 && !op.fAnyOperationsAborted;
+}
+
+static std::string fsDriveKindName(UINT type)
+{
+    switch (type) {
+    case DRIVE_FIXED: return "fixed";
+    case DRIVE_REMOVABLE: return "removable";
+    case DRIVE_REMOTE: return "network";
+    case DRIVE_CDROM: return "cdrom";
+    case DRIVE_RAMDISK: return "ramdisk";
+    default: return "unknown";
+    }
+}
+
+static bool fsKnownFolderItem(REFKNOWNFOLDERID id, const char* key,
+                              apphost::Json* out)
+{
+    using apphost::Json;
+    PWSTR pw = NULL;
+    if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, NULL, &pw)) || !pw)
+        return false;
+    std::string path = wideToUtf8(std::wstring(pw));
+    CoTaskMemFree(pw);
+    DWORD attr = GetFileAttributesW(utf8ToWide(path).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+
+    std::string name = path;
+    PIDLIST_ABSOLUTE pidl = NULL;
+    if (SUCCEEDED(SHGetKnownFolderIDList(id, 0, NULL, &pidl)) && pidl) {
+        PWSTR dn = NULL;
+        if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &dn)) && dn) {
+            name = wideToUtf8(std::wstring(dn));
+            CoTaskMemFree(dn);
+        }
+        CoTaskMemFree(pidl);
+    }
+    Json item = Json::makeObject();
+    item.set("id", Json::makeString(key));
+    item.set("name", Json::makeString(name));
+    item.set("path", Json::makeString(path));
+    *out = item;
+    return true;
+}
+
 static void handleFsRequest(const BrokerInboxItem& src, int id, const std::string& method,
                             const apphost::Json* arg0, const apphost::Json* arg1,
                             const apphost::Json* arg2)
 {
     using apphost::Json;
+
+    if (method == "volumes") {
+        Json arr = Json::makeArray();
+        DWORD mask = GetLogicalDrives();
+        for (int i = 0; i < 26; ++i) {
+            if (!(mask & (1u << i)))
+                continue;
+            wchar_t root[4] = { (wchar_t)(L'A' + i), L':', L'\\', 0 };
+            UINT type = GetDriveTypeW(root);
+            if (type == DRIVE_UNKNOWN || type == DRIVE_NO_ROOT_DIR)
+                continue;
+            wchar_t label[256] = { 0 };
+            bool hasLabel = GetVolumeInformationW(root, label, 255, NULL, NULL, NULL, NULL, 0) != FALSE;
+            ULARGE_INTEGER total, freeBytes, avail;
+            bool ready = GetDiskFreeSpaceExW(root, &avail, &total, &freeBytes) != FALSE;
+            Json item = Json::makeObject();
+            item.set("id", Json::makeString(std::string(1, (char)(L'A' + i)) + ":"));
+            item.set("path", Json::makeString(wideToUtf8(std::wstring(root))));
+            std::string name = hasLabel ? wideToUtf8(std::wstring(label)) : "";
+            item.set("name", Json::makeString(name));
+            item.set("kind", Json::makeString(fsDriveKindName(type)));
+            item.set("ready", Json::makeBool(ready));
+            item.set("totalBytes", Json::makeNumber(ready ? (double)total.QuadPart : 0.0));
+            item.set("freeBytes", Json::makeNumber(ready ? (double)freeBytes.QuadPart : 0.0));
+            arr.push(item);
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, arr);
+        return;
+    }
+
+    if (method == "knownRoots") {
+        struct Known { const KNOWNFOLDERID* id; const char* key; };
+        const Known known[] = {
+            { &FOLDERID_Profile, "home" },
+            { &FOLDERID_Desktop, "desktop" },
+            { &FOLDERID_Documents, "documents" },
+            { &FOLDERID_Downloads, "downloads" },
+            { &FOLDERID_Pictures, "pictures" },
+            { &FOLDERID_Music, "music" },
+            { &FOLDERID_Videos, "videos" },
+        };
+        Json arr = Json::makeArray();
+        for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); ++i) {
+            Json item;
+            if (fsKnownFolderItem(*known[i].id, known[i].key, &item))
+                arr.push(item);
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, arr);
+        return;
+    }
+
+    if (method == "openRoot") {
+        if (!arg0 || !arg0->isString() || !isLocalAbsolutePath(arg0->string)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs.openRoot expects a local absolute directory path");
+            return;
+        }
+        std::string display = arg0->string;
+        std::wstring wdisplay = utf8ToWide(display);
+        DWORD attr = GetFileAttributesW(wdisplay.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            DWORD e = GetLastError();
+            respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e),
+                             "cannot open root directory");
+            return;
+        }
+        if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs.openRoot target is not a directory");
+            return;
+        }
+        std::string canon;
+        if (!fsCanonicalExisting(display, &canon)) {
+            DWORD e = GetLastError();
+            respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e),
+                             "cannot resolve root directory");
+            return;
+        }
+        std::string parent, leaf;
+        std::string name = fsSplitParentLeaf(display, &parent, &leaf) ? leaf : display;
+        FsHandle* h = fsAddHandle(src.appRealm, src.windowId, "directory", display, canon, name);
+        respondBrokerOk(src.appRealm, src.windowId, id, fsHandleDescriptor(*h));
+        return;
+    }
 
     if (method == "root") {
         if (!arg0 || !arg0->isString()) {
@@ -7131,6 +7428,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
 
     if (h->readOnly && (method == "write" || method == "append" ||
                         method == "mkdir" || method == "remove" ||
+                        method == "trash" ||
                         method == "rename" || method == "move" ||
                         method == "copy")) {
         respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
@@ -7167,6 +7465,42 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         return;
     }
 
+    if (method == "trash") {
+        if (h->kind != "directory") {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs.trash requires a directory handle");
+            return;
+        }
+        std::string display, canon, rel, msg;
+        FsResolveStatus rs = fsResolveTarget(*h, arg1, false, &display, &canon, &rel, &msg);
+        if (rs != FS_RESOLVE_OK) {
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
+            return;
+        }
+        if (rel.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "cannot trash authorized root");
+            return;
+        }
+        DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_NOT_FOUND", "path not found");
+            return;
+        }
+        if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "reparse points are not allowed for trash");
+            return;
+        }
+        if (!fsTrashPath(display)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(GetLastError()),
+                             "cannot move target to recycle bin");
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
     if (method == "mkdir" || method == "remove" || method == "rename" ||
         method == "move" || method == "copy") {
         if (h->kind != "directory") {
@@ -7191,12 +7525,12 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
             DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
             if (method == "mkdir") {
                 if (attr != INVALID_FILE_ATTRIBUTES) {
-                    respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_CONFLICT",
                                      "target already exists");
                     return;
                 }
                 if (!CreateDirectoryW(utf8ToWide(display).c_str(), NULL)) {
-                    respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                    respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(GetLastError()),
                                      "cannot create directory");
                     return;
                 }
@@ -7217,7 +7551,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                 return;
             }
             if (attr == INVALID_FILE_ATTRIBUTES) {
-                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "path not found");
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_NOT_FOUND", "path not found");
                 return;
             }
             if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
@@ -7250,7 +7584,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         }
         DWORD srcAttr = GetFileAttributesW(utf8ToWide(srcDisplay).c_str());
         if (srcAttr == INVALID_FILE_ATTRIBUTES) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "source not found");
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_NOT_FOUND", "source not found");
             return;
         }
         if (srcAttr & FILE_ATTRIBUTE_REPARSE_POINT) {
@@ -7270,7 +7604,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
             return;
         }
         if (GetFileAttributesW(utf8ToWide(dstDisplay).c_str()) != INVALID_FILE_ATTRIBUTES) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CONFLICT",
                              "target already exists");
             return;
         }
@@ -7326,7 +7660,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                     return;
                 }
             } else {
-                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e),
                                  e == ERROR_ACCESS_DENIED
                                      ? "access denied renaming or moving target"
                                      : "cannot rename or move target");
@@ -7352,14 +7686,12 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         FsResolveStatus rs = fsResolveTarget(*h, arg1, false, &display, &canon,
                                              &relNorm, &rerr);
         if (rs != FS_RESOLVE_OK) {
-            const char* code = (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
-                             : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
-            respondBrokerErr(src.appRealm, src.windowId, id, code, rerr);
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), rerr);
             return;
         }
         DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
         if (attr == INVALID_FILE_ATTRIBUTES) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "path not found");
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_NOT_FOUND", "path not found");
             return;
         }
         if (method == "list") {
@@ -7390,14 +7722,12 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         FsResolveStatus rs = fsResolveTarget(*h, arg1, false, &display, &canon,
                                              &relNorm, &msg);
         if (rs != FS_RESOLVE_OK) {
-            const char* code = (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
-                             : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
-            respondBrokerErr(src.appRealm, src.windowId, id, code, msg);
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
             return;
         }
         DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
         if (attr == INVALID_FILE_ATTRIBUTES) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_NOT_FOUND",
                              "file not found");
             return;
         }
@@ -7410,7 +7740,8 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         if (f == INVALID_HANDLE_VALUE) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", "cannot open file for reading");
+            DWORD e = GetLastError();
+            respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e), "cannot open file for reading");
             return;
         }
         if (!fsOpenHandleStaysInRoot(f, *h, &msg)) {
@@ -7450,9 +7781,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         FsResolveStatus rs = fsResolveTarget(*h, arg1, true, &display, &canon,
                                              &relNorm, &msg);
         if (rs != FS_RESOLVE_OK) {
-            const char* code = (rs == FS_RESOLVE_CAPABILITY) ? "E_CAPABILITY"
-                             : (rs == FS_RESOLVE_BAD_ARG) ? "E_BAD_ARG" : "E_IO";
-            respondBrokerErr(src.appRealm, src.windowId, id, code, msg);
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
             return;
         }
         std::string payload;
@@ -7471,7 +7800,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                                NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (f == INVALID_HANDLE_VALUE) {
             DWORD e = GetLastError();
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+            respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e),
                              e == ERROR_ACCESS_DENIED ? "access denied writing file"
                                                       : "cannot open file for writing");
             return;
@@ -8158,6 +8487,8 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
                           capAllows("write") || capAllows("append") ||
                           capAllows("list") || capAllows("stat") ||
                           capAllows("watch") || capAllows("root") ||
+                          capAllows("openRoot") || capAllows("volumes") ||
+                          capAllows("knownRoots") || capAllows("trash") ||
                           capAllows("mkdir") || capAllows("remove") ||
                           capAllows("rename") || capAllows("move") ||
                           capAllows("copy");
@@ -8503,24 +8834,66 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
         return;
     }
 
-    if (module == "clipboard" && method == "writeText") {
-        if (!arg0 || !arg0->isString()) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
-                             "clipboard.writeText expects a string");
-            return;
-        }
+    if (module == "clipboard") {
         HWND owner = NULL;
         if (!src.appRealm) {
             AppWindow* ow = findWindow(src.windowId);
             if (ow)
                 owner = ow->hwnd;
         }
-        if (!clipboardWriteText(arg0->string, owner)) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
-                             "clipboard.writeText failed");
+        if (method == "writeText") {
+            if (!arg0 || !arg0->isString()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "clipboard.writeText expects a string");
+                return;
+            }
+            if (!clipboardWriteText(arg0->string, owner)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 "clipboard.writeText failed");
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
             return;
         }
-        respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        if (method == "readText") {
+            respondBrokerOk(src.appRealm, src.windowId, id,
+                            Json::makeString(clipboardReadText(owner)));
+            return;
+        }
+        if (method == "writeFiles") {
+            if (!arg0 || !arg0->isArray() || arg0->items.empty()) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "clipboard.writeFiles expects a non-empty path array");
+                return;
+            }
+            std::vector<std::string> paths;
+            for (size_t i = 0; i < arg0->items.size(); ++i) {
+                const Json& item = arg0->items[i];
+                if (!item.isString() || !isLocalAbsolutePath(item.string)) {
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                     "clipboard.writeFiles accepts local absolute paths only");
+                    return;
+                }
+                paths.push_back(item.string);
+            }
+            if (!clipboardWriteFiles(paths, owner)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 "clipboard.writeFiles failed");
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "readFiles") {
+            std::vector<std::string> files = clipboardReadFiles(owner);
+            Json arr = Json::makeArray();
+            for (size_t i = 0; i < files.size(); ++i)
+                arr.push(Json::makeString(files[i]));
+            respondBrokerOk(src.appRealm, src.windowId, id, arr);
+            return;
+        }
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "clipboard method not available: clipboard." + method);
         return;
     }
 
@@ -8540,6 +8913,25 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
             if (!shellOpenExternal(url)) {
                 respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
                                  "shell.openExternal failed");
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            return;
+        }
+        if (method == "openPath") {
+            if (!arg0 || !arg0->isString() || !isLocalAbsolutePath(arg0->string)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "shell.openPath expects a local absolute path");
+                return;
+            }
+            std::wstring wpath = utf8ToWide(arg0->string);
+            if (GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(false));
+                return;
+            }
+            if (!shellOpenPath(arg0->string)) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 "shell.openPath failed");
                 return;
             }
             respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));

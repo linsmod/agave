@@ -1,0 +1,137 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M12 FS Product</title></head>
+<body>
+<h1>native-m12-fs-product</h1>
+<script>
+(async function () {
+  var R = { errors: [] };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function codeResult(p) {
+    return Promise.resolve(p).then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function waitVisible() {
+    var st = null;
+    for (var i = 0; i < 80; ++i) {
+      st = await host.window.current.getState();
+      if (st.visible) return st;
+      await sleep(50);
+    }
+    return st;
+  }
+  function findArg(prefix) {
+    for (var i = 0; i < host.app.args.length; ++i) {
+      var a = host.app.args[i];
+      if (a.indexOf(prefix) === 0) return a.substring(prefix.length);
+    }
+    return '';
+  }
+
+  try {
+    var rootPath = findArg('--root=');
+    var filePath = findArg('--file=');
+    var missingDir = findArg('--missing=');
+
+    var root = await host.fs.openRoot(rootPath);
+    R.rootKind = root.kind;
+    R.rootPath = root.path;
+    R.rootReadOnly = root.readOnly;
+
+    var st = await root.stat('a.txt');
+    R.st = {
+      kind: st.kind,
+      createdAt: typeof st.createdMs === 'number' && st.createdMs > 0,
+      accessedAt: typeof st.accessedMs === 'number' && st.accessedMs > 0,
+      readonly: st.readonly === false,
+      hidden: st.hidden === false,
+      system: st.system === false,
+      reparse: st.reparse === false
+    };
+    var list = await root.list('');
+    var entry = null;
+    for (var i = 0; i < list.length; ++i) {
+      if (list[i].name === 'a.txt') entry = list[i];
+    }
+    R.list = {
+      hasA: !!entry,
+      createdAt: !!entry && typeof entry.createdMs === 'number' && entry.createdMs > 0,
+      readonly: !!entry && entry.readonly === false,
+      hidden: !!entry && entry.hidden === false,
+      system: !!entry && entry.system === false,
+      reparse: !!entry && entry.reparse === false
+    };
+
+    var vols = await host.fs.volumes();
+    R.volumes = {
+      isArray: Array.isArray(vols),
+      count: Array.isArray(vols) ? vols.length : 0,
+      hasReadyFixed: false,
+      samplePath: ''
+    };
+    if (Array.isArray(vols)) {
+      for (var vi = 0; vi < vols.length; ++vi) {
+        if (vols[vi].ready && vols[vi].kind === 'fixed' && /^[A-Z]:\\$/.test(vols[vi].path)) {
+          R.volumes.hasReadyFixed = true;
+          R.volumes.samplePath = vols[vi].path;
+          break;
+        }
+      }
+    }
+    var known = await host.fs.knownRoots();
+    R.known = {
+      isArray: Array.isArray(known),
+      count: Array.isArray(known) ? known.length : 0,
+      hasHome: false,
+      shapeOk: true
+    };
+    if (Array.isArray(known)) {
+      for (var ki = 0; ki < known.length; ++ki) {
+        if (!known[ki].id || !known[ki].path || !known[ki].name) R.known.shapeOk = false;
+        if (known[ki].id === 'home') R.known.hasHome = true;
+      }
+    }
+
+    R.notFoundStat = await codeResult(root.stat('missing.txt'));
+    R.notFoundRemove = await codeResult(root.remove('missing.txt'));
+    R.conflictMkdir = await codeResult(root.mkdir('sub'));
+    R.openRootFile = await codeResult(host.fs.openRoot(filePath));
+    R.openRootRelative = await codeResult(host.fs.openRoot('relative'));
+    R.openRootMissing = await codeResult(host.fs.openRoot(missingDir));
+    R.trashRoot = await codeResult(root.trash(''));
+    R.trashDotDot = await codeResult(root.trash('..'));
+    R.trashMissing = await codeResult(root.trash('missing.txt'));
+
+    R.openMissing = await host.shell.openPath(missingDir);
+    R.openRelative = await codeResult(host.shell.openPath('relative.txt'));
+    R.openUrl = await codeResult(host.shell.openPath('https://example.com/x'));
+    R.openBadType = await codeResult(host.shell.openPath(123));
+
+    R.clipWriteText = await host.clipboard.writeText('m12-clip-text');
+    R.clipReadText = await host.clipboard.readText();
+    R.clipReadFilesEmpty = await host.clipboard.readFiles();
+    R.clipWriteFiles = await host.clipboard.writeFiles([filePath]);
+    var cf = await host.clipboard.readFiles();
+    R.clipReadFiles = Array.isArray(cf) ? cf : [];
+    R.clipFilesHas = false;
+    for (var ci = 0; ci < R.clipReadFiles.length; ++ci) {
+      if (String(R.clipReadFiles[ci]).toLowerCase() === String(filePath).toLowerCase()) R.clipFilesHas = true;
+    }
+    R.clipWriteBad = await codeResult(host.clipboard.writeFiles('nope'));
+    R.clipWriteRelative = await codeResult(host.clipboard.writeFiles(['relative.txt']));
+    R.clipWriteEmpty = await codeResult(host.clipboard.writeFiles([]));
+    await root.close();
+
+    var vis = await waitVisible();
+    R.visible = !!vis.visible;
+  } catch (e) {
+    R.fatal = codeOf(e);
+    R.fatalStack = String(e && e.stack || e);
+  }
+
+  try { await host.__test.report('m12-fs-product', R); } catch (e2) {}
+  try { await host.window.current.close(); } catch (e3) {}
+})();
+</script>
+</body>
+</html>

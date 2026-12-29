@@ -344,18 +344,20 @@ export class AssetGrid extends Control {
   }
 
   /** 用户交互后的统一出口：程序化 select() 不走这里，因此不会发事件 */
-  _commitSelection(previous, source) {
+  _commitSelection(previous, source, { notify = true } = {}) {
     const next = this._selection.ids;
     if (next.join('\u0001') === previous.join('\u0001')) return;
     this.emit('change', {
       value: next, previous, source: 'user', origin: source,
     });
-    this.emit('action', {
-      action: 'select',
-      id: next.length ? next[next.length - 1] : null,
-      ids: next,
-      item: this._itemAt(next[next.length - 1]),
-    });
+    if (notify) {
+      this.emit('action', {
+        action: 'select',
+        id: next.length ? next[next.length - 1] : null,
+        ids: next,
+        item: this._itemAt(next[next.length - 1]),
+      });
+    }
   }
 
   _userSelect(raw, { additive = false, range = false, source = 'click' } = {}) {
@@ -433,9 +435,9 @@ export class AssetGrid extends Control {
     // 右键未选项 → 先单选；右键已选项 → 保留现有多选，菜单对整组生效
     if (!this._selection.has(id)) {
       const previous = this._selection.ids;
-      this._selection.select(id, { source: 'click' });
+      this._selection.select(id, { source: 'context' });
       this._focusId = id;
-      this._commitSelection(previous, 'click');
+      this._commitSelection(previous, 'context', { notify: false });
     } else this._focusId = id;
     this.emit('action', {
       action: 'menu', id, ids: this._selection.ids, item: hit.item, x: ev.clientX, y: ev.clientY,

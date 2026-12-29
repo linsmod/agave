@@ -332,13 +332,13 @@ export class TreeView extends Control {
 
   /* ── 选择 ─────────────────────────────────────────────────── */
 
-  _select(id, { additive = false, range = false, source = 'api' } = {}) {
+  _select(id, { additive = false, range = false, source = 'api', notify = true } = {}) {
     const node = this._byId.get(id);
     if (!node || node.disabled) return;
     const before = this._selection.ids.join('\u0001');
     this._selection.select(id, { additive, range, source });
     this._focusId = id;
-    if (this._selection.ids.join('\u0001') !== before) {
+    if (notify && this._selection.ids.join('\u0001') !== before) {
       this.emit('action', { action: 'select', id, ids: this._selection.ids, node });
     }
   }
@@ -377,7 +377,7 @@ export class TreeView extends Control {
     const node = this._byId.get(id);
     if (!node || node.disabled) return;
     // 右键未选项 → 先单选；右键已选项 → 保留现有多选
-    if (!this._selection.has(id)) this._select(id, { source: 'click' });
+    if (!this._selection.has(id)) this._select(id, { source: 'context', notify: false });
     else this._focusId = id;
     this.emit('action', {
       action: 'menu', id, ids: this._selection.ids, node, x: ev.clientX, y: ev.clientY,

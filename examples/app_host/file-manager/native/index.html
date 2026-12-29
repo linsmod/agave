@@ -5,20 +5,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>文件管理器 · WBKit</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="../web/theme/tokens.css">
-<link rel="stylesheet" href="../web/theme/base.css">
+<link rel="stylesheet" href="../web/wb/theme/tokens.css">
+<link rel="stylesheet" href="../web/wb/theme/base.css">
 <link rel="stylesheet" href="../web/apps/file-manager/file-manager.css">
 </head>
 <body>
 <script type="module">
-  import '../web/editors/standard.js';
+  import '../web/wb/editors/standard.js';
   import { FileManagerApp } from '../web/apps/file-manager/app.js';
   import { HostFileModel } from '../web/apps/file-manager/host-model.js';
   import { createNativeHost } from './native-host.js';
 
   const args = Array.isArray(host.app.args) ? host.app.args : [];
   const selftest = args.indexOf('--selftest') !== -1;
-  const fast = selftest || args.indexOf('--fast') !== -1;
+  const smoke = args.indexOf('--smoke') !== -1;
+  const fast = selftest || smoke || args.indexOf('--fast') !== -1;
 
   window.__WB_FM_CHECKS = [];
   function reportDiag(text) {
@@ -92,6 +93,20 @@
       await ready;
       await app.whenIdle();
       const report = await mod.runHostSelfTest(app, window.hostFs);
+      try { await window.hostFs.report(report); } catch (err) {}
+      closeWindow();
+      return;
+    }
+    if (smoke) {
+      const res = await ready;
+      await app.whenIdle();
+      const report = {
+        ok: !!(res && res.ok !== false),
+        passed: 0,
+        total: 0,
+        smoke: true,
+        rootName: (res && res.rootName) || model.rootName || '',
+      };
       try { await window.hostFs.report(report); } catch (err) {}
       closeWindow();
       return;

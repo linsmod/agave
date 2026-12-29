@@ -1,0 +1,19 @@
+{
+  "id": "native-m12-fs-product",
+  "name": "Native M12 FS Product",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M12 FS Product",
+    "size": [640, 420]
+  },
+  "capabilities": {
+    "app": true,
+    "paths": ["data"],
+    "window": ["state", "close"],
+    "fs": ["root", "list", "stat", "mkdir", "remove", "openRoot", "volumes", "knownRoots", "trash"],
+    "shell": ["openPath"],
+    "clipboard": ["writeText", "readText", "writeFiles", "readFiles"]
+  }
+}

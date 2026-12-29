@@ -66,6 +66,20 @@ function place(el, anchor, placement, centered) {
   const vw = document.documentElement.clientWidth;
   const vh = document.documentElement.clientHeight;
   el.style.position = 'fixed';
+  // 浮层挂在控件的 shadow root 里；若祖先带 transform（如 WideScreen 的
+  // surface），position:fixed 会相对该祖先而不是视口定位。先用 (0,0) 量出
+  // 实际包含块原点/缩放，再把视口坐标换算回包含块坐标。
+  el.style.left = '0px';
+  el.style.top = '0px';
+  const origin = el.getBoundingClientRect();
+  const ox = origin.left;
+  const oy = origin.top;
+  const sx = el.offsetWidth ? origin.width / el.offsetWidth : 1;
+  const sy = el.offsetHeight ? origin.height / el.offsetHeight : 1;
+  const apply = (x, y) => {
+    el.style.left = `${Math.round((x - ox) / (sx || 1))}px`;
+    el.style.top = `${Math.round((y - oy) / (sy || 1))}px`;
+  };
 
   const w = el.offsetWidth;
   const h = el.offsetHeight;
@@ -73,8 +87,7 @@ function place(el, anchor, placement, centered) {
   if (centered) {
     const x = Math.max(MARGIN, Math.round((vw - w) / 2));
     const y = Math.max(MARGIN, Math.round((vh - h) / 2));
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
+    apply(x, y);
     el.dataset.placement = 'center';
     return 'center';
   }
@@ -114,8 +127,7 @@ function place(el, anchor, placement, centered) {
     actual = `${side}-${align}`;
   }
 
-  el.style.left = `${Math.round(pos.x)}px`;
-  el.style.top = `${Math.round(pos.y)}px`;
+  apply(pos.x, pos.y);
   el.dataset.placement = actual;
   return actual;
 }

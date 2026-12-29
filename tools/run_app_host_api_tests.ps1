@@ -917,7 +917,7 @@ function Invoke-NativeM4Test {
             if ($folderOk) { Write-Pass 'native-m4 folder handle list/stat/relative read+write+append/close' }
             else { Write-Fail 'native-m4 folder handle' (($fo | ConvertTo-Json -Depth 6 -Compress)) }
 
-            $escOk = ($fo.missingWriteCode -eq 'E_IO') -and ($fo.dotDotCode -eq 'E_CAPABILITY') -and
+            $escOk = ($fo.missingWriteCode -eq 'E_NOT_FOUND') -and ($fo.dotDotCode -eq 'E_CAPABILITY') -and
                 ($fo.backslashDotDotCode -eq 'E_CAPABILITY') -and ($fo.absCode -eq 'E_CAPABILITY') -and
                 ($fo.junctionReadCode -eq 'E_CAPABILITY') -and
                 ($fo.junctionWriteCode -eq 'E_CAPABILITY') -and
@@ -1659,36 +1659,36 @@ function Invoke-NativeM7Test {
             $initNames = @($s.initialNames)
             $finalNames = @($s.finalNames)
             $basicOk = ($s.rootKind -eq 'directory') -and ($initNames -contains 'sample.txt') -and ($initNames -contains 'tree') -and
-                ($s.mkdirKind -eq 'directory') -and ($s.mkdirDupCode -eq 'E_IO') -and
-                ($s.mkdirDotDotCode -eq 'E_CAPABILITY') -and ($s.mkdirMissingParentCode -eq 'E_IO') -and
+                ($s.mkdirKind -eq 'directory') -and ($s.mkdirDupCode -eq 'E_CONFLICT') -and
+                ($s.mkdirDotDotCode -eq 'E_CAPABILITY') -and ($s.mkdirMissingParentCode -eq 'E_NOT_FOUND') -and
                 ($s.mkdirEmptyCode -eq 'E_BAD_ARG')
             if ($basicOk) { Write-Pass 'native-m7 fs.mkdir creates directory and rejects duplicate/escape/missing-parent/empty' }
             else { Write-Fail 'native-m7 mkdir' ($s | ConvertTo-Json -Depth 6 -Compress) }
 
             $copyOk = ($s.copyKind -eq 'directory') -and ($s.copyAText -eq 'alpha') -and ($s.copyBText -eq 'beta') -and
-                ($s.copyIntoSelfCode -eq 'E_CAPABILITY') -and ($s.copyExistsCode -eq 'E_IO')
+                ($s.copyIntoSelfCode -eq 'E_CAPABILITY') -and ($s.copyExistsCode -eq 'E_CONFLICT')
             if ($copyOk) { Write-Pass 'native-m7 fs.copy copies directory tree and rejects self-descendant/existing destination' }
             else { Write-Fail 'native-m7 copy' (($s | Select-Object *Copy*,*AText*,*BText*,*Self*,*Exists* | ConvertTo-Json -Depth 5 -Compress)) }
 
             $moveOk = ($s.renameKind -eq 'file') -and ($s.renameSize -eq 5) -and ($s.renameAText -eq 'alpha') -and
-                ($s.oldNameCode -eq 'E_IO') -and ($s.moveKind -eq 'file') -and ($s.movedBText -eq 'beta') -and
+                ($s.oldNameCode -eq 'E_NOT_FOUND') -and ($s.moveKind -eq 'file') -and ($s.movedBText -eq 'beta') -and
                 ($s.renameDirKind -eq 'directory') -and ($s.renamedDirText -eq 'gamma') -and
-                ($s.moveIntoSelfCode -eq 'E_CAPABILITY') -and ($s.renameExistsCode -eq 'E_IO') -and
-                ($s.renameMissingSrcCode -eq 'E_IO')
+                ($s.moveIntoSelfCode -eq 'E_CAPABILITY') -and ($s.renameExistsCode -eq 'E_CONFLICT') -and
+                ($s.renameMissingSrcCode -eq 'E_NOT_FOUND')
             if ($moveOk) { Write-Pass 'native-m7 fs.rename/fs.move rename files and directories and reject self/existing/missing' }
             else { Write-Fail 'native-m7 rename/move' ($s | ConvertTo-Json -Depth 5 -Compress) }
 
-            $removeOk = ($s.removeCopyResult -eq $true) -and ($s.removedCopyStatCode -eq 'E_IO') -and
-                ($s.removeWorkResult -eq $true) -and ($s.removedWorkStatCode -eq 'E_IO') -and
-                ($s.removeMovedResult -eq $true) -and ($s.removedMovedStatCode -eq 'E_IO') -and
+            $removeOk = ($s.removeCopyResult -eq $true) -and ($s.removedCopyStatCode -eq 'E_NOT_FOUND') -and
+                ($s.removeWorkResult -eq $true) -and ($s.removedWorkStatCode -eq 'E_NOT_FOUND') -and
+                ($s.removeMovedResult -eq $true) -and ($s.removedMovedStatCode -eq 'E_NOT_FOUND') -and
                 ($s.removeEmptyCode -eq 'E_BAD_ARG') -and ($s.removeDotDotCode -eq 'E_CAPABILITY') -and
-                ($s.removeMissingCode -eq 'E_IO')
+                ($s.removeMissingCode -eq 'E_NOT_FOUND')
             if ($removeOk) { Write-Pass 'native-m7 fs.remove deletes files and directory trees recursively with guards' }
             else { Write-Fail 'native-m7 remove' (($s | Select-Object *remove*,*Remove*,*removed* | ConvertTo-Json -Depth 5 -Compress)) }
 
             $reparseOk = ($s.junctionReadCode -eq 'E_CAPABILITY') -and ($s.removeTreeCode -eq 'E_CAPABILITY') -and
                 ($s.treeStillKind -eq 'directory') -and ($s.copyTreeCode -eq 'E_CAPABILITY') -and
-                ($s.treeCopyStatCode -eq 'E_IO') -and ($s.removeLinkCode -eq 'E_CAPABILITY') -and
+                ($s.treeCopyStatCode -eq 'E_NOT_FOUND') -and ($s.removeLinkCode -eq 'E_CAPABILITY') -and
                 ($s.renameLinkCode -eq 'E_CAPABILITY') -and ($s.moveLinkCode -eq 'E_CAPABILITY') -and
                 ($s.mkdirThroughLinkCode -eq 'E_CAPABILITY')
             if ($reparseOk) { Write-Pass 'native-m7 fs mutations reject junctions/reparse points without touching outside or leaving partial copies' }
@@ -2679,6 +2679,115 @@ function Invoke-FileManagerNativeTest {
     }
 }
 
+function Invoke-NativeM12FsProductTest {
+    $saved = @{}
+    $proc = $null
+    $savedClipboard = $null
+    $clipboardSaved = $false
+    try {
+        $dir = Join-Path $root 'examples\app_host\tests\native-m12-fs-product'
+        $runDir = New-RunDir 'native-m12-fs-product'
+        $workRoot = Join-Path $runDir 'work-root'
+        New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $workRoot 'sub') | Out-Null
+        $filePath = Join-Path $workRoot 'a.txt'
+        [IO.File]::WriteAllText($filePath, 'alpha', [Text.UTF8Encoding]::new($false))
+        $missingDir = Join-Path $runDir 'does-not-exist'
+
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        try { $savedClipboard = Get-Clipboard -Raw -ErrorAction Stop; $clipboardSaved = $true } catch { $clipboardSaved = $false }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt') @(
+            "--root=$workRoot", "--file=$filePath", "--missing=$missingDir")
+        $exited = Wait-ProcessExit $proc 12
+        $lines = @(Read-JsonLines $report)
+        $res = $lines | Where-Object { $_.tag -eq 'm12-fs-product' } | Select-Object -First 1
+        if (-not $res) {
+            Write-Fail 'native-m12-fs-product report' "missing report (exited=$($proc.HasExited) code=$($proc.ExitCode))"
+        } else {
+            $d = $res.data
+            $rootOk = ($d.rootKind -eq 'directory') -and ($d.rootPath -ieq $workRoot) -and ($d.rootReadOnly -eq $false)
+            $statOk = $d.st.kind -eq 'file' -and $d.st.createdAt -and $d.st.accessedAt -and
+                $d.st.readonly -and $d.st.hidden -and $d.st.system -and $d.st.reparse
+            $listOk = $d.list.hasA -and $d.list.createdAt -and $d.list.readonly -and
+                $d.list.hidden -and $d.list.system -and $d.list.reparse
+            $volOk = $d.volumes.isArray -and ($d.volumes.count -ge 1) -and $d.volumes.hasReadyFixed
+            $knownOk = $d.known.isArray -and ($d.known.count -ge 3) -and $d.known.hasHome -and $d.known.shapeOk
+            $errOk = ($d.notFoundStat -eq 'E_NOT_FOUND') -and ($d.notFoundRemove -eq 'E_NOT_FOUND') -and
+                ($d.conflictMkdir -eq 'E_CONFLICT') -and ($d.openRootFile -eq 'E_BAD_ARG') -and
+                ($d.openRootRelative -eq 'E_BAD_ARG') -and ($d.openRootMissing -eq 'E_NOT_FOUND') -and
+                ($d.trashRoot -eq 'E_BAD_ARG') -and ($d.trashDotDot -eq 'E_CAPABILITY') -and
+                ($d.trashMissing -eq 'E_NOT_FOUND')
+            $shellOk = ($d.openMissing -eq $false) -and ($d.openRelative -eq 'E_BAD_ARG') -and
+                ($d.openUrl -eq 'E_BAD_ARG') -and ($d.openBadType -eq 'E_BAD_ARG')
+            $clipOk = ($d.clipWriteText -eq $true) -and ($d.clipReadText -eq 'm12-clip-text') -and
+                ($d.clipWriteFiles -eq $true) -and $d.clipFilesHas -and
+                ($d.clipWriteBad -eq 'E_BAD_ARG') -and ($d.clipWriteRelative -eq 'E_BAD_ARG') -and
+                ($d.clipWriteEmpty -eq 'E_BAD_ARG')
+            if ($rootOk) { Write-Pass 'native-m12 fs.openRoot opens local directory root' }
+            else { Write-Fail 'native-m12 fs.openRoot' (($d | Select-Object rootKind,rootPath,rootReadOnly,fatal | ConvertTo-Json -Compress)) }
+            if ($statOk -and $listOk) { Write-Pass 'native-m12 fs.stat/list expose createdMs/accessedMs/readonly/hidden/system/reparse' }
+            else { Write-Fail 'native-m12 stat/list fields' (($d | Select-Object st,list,fatal | ConvertTo-Json -Depth 5 -Compress)) }
+            if ($volOk) { Write-Pass 'native-m12 fs.volumes lists ready fixed volumes with capacity fields' }
+            else { Write-Fail 'native-m12 fs.volumes' (($d | Select-Object volumes,fatal | ConvertTo-Json -Depth 5 -Compress)) }
+            if ($knownOk) { Write-Pass 'native-m12 fs.knownRoots lists home/known folders with name/path' }
+            else { Write-Fail 'native-m12 fs.knownRoots' (($d | Select-Object known,fatal | ConvertTo-Json -Depth 5 -Compress)) }
+            if ($errOk) { Write-Pass 'native-m12 structured fs error codes (NOT_FOUND/CONFLICT) and openRoot/trash guards' }
+            else { Write-Fail 'native-m12 fs errors' (($d | Select-Object notFoundStat,notFoundRemove,conflictMkdir,openRootFile,openRootRelative,openRootMissing,trashRoot,trashDotDot,trashMissing,fatal | ConvertTo-Json -Compress)) }
+            if ($shellOk) { Write-Pass 'native-m12 shell.openPath missing->false and validates local absolute path' }
+            else { Write-Fail 'native-m12 shell.openPath' (($d | Select-Object openMissing,openRelative,openUrl,openBadType,fatal | ConvertTo-Json -Compress)) }
+            if ($clipOk) { Write-Pass 'native-m12 clipboard readText/writeFiles/readFiles roundtrip and guards' }
+            else { Write-Fail 'native-m12 clipboard' (($d | Select-Object clipWriteText,clipReadText,clipWriteFiles,clipFilesHas,clipWriteBad,clipWriteRelative,clipWriteEmpty,fatal | ConvertTo-Json -Compress)) }
+            if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m12 fs-product fixture exits cleanly' }
+            else { Write-Fail 'native-m12 fs-product exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+        }
+
+        $denyDir = Join-Path $root 'examples\app_host\tests\native-m12-deny'
+        $runDir2 = New-RunDir 'native-m12-deny'
+        $pathsRoot2 = Join-Path $runDir2 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot2 | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot2 /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot2
+        } $saved
+        $report2 = Join-Path $runDir2 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $denyDir $report2 (Join-Path $runDir2 'out.txt') (Join-Path $runDir2 'err.txt')
+        $exited2 = Wait-ProcessExit $proc 8
+        $lines2 = @(Read-JsonLines $report2)
+        $deny = $lines2 | Where-Object { $_.tag -eq 'm12-deny' } | Select-Object -First 1
+        $okDeny = [bool]$deny -and
+            ($deny.data.volumes -eq 'E_CAPABILITY') -and ($deny.data.known -eq 'E_CAPABILITY') -and
+            ($deny.data.openRoot -eq 'E_CAPABILITY') -and ($deny.data.trash -eq 'E_CAPABILITY') -and
+            ($deny.data.openPath -eq 'E_CAPABILITY') -and ($deny.data.clipReadText -eq 'E_CAPABILITY') -and
+            ($deny.data.clipReadFiles -eq 'E_CAPABILITY') -and ($deny.data.clipWriteFiles -eq 'E_CAPABILITY') -and
+            ($deny.data.rawVolumes -eq 'E_CAPABILITY') -and ($deny.data.rawOpenPath -eq 'E_CAPABILITY') -and
+            ($deny.data.rawClipFiles -eq 'E_CAPABILITY')
+        if ($okDeny) { Write-Pass 'native-m12 new fs/shell/clipboard caps denied on local and raw broker paths' }
+        else { Write-Fail 'native-m12 deny' ($deny | ConvertTo-Json -Depth 5 -Compress) }
+        if ($exited2 -and $proc.ExitCode -eq 0) { Write-Pass 'native-m12 deny fixture exits cleanly' }
+        else { Write-Fail 'native-m12 deny exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        if ($clipboardSaved) {
+            try { Set-Clipboard -Value $(if ($null -eq $savedClipboard) { '' } else { $savedClipboard }) -ErrorAction SilentlyContinue } catch {}
+        }
+        Restore-TestEnv $saved
+    }
+}
+
 Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1-M6b native API)"
 Invoke-HostBinaryContractTest
 if ($EngineGateOnly) {
@@ -2704,6 +2813,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM9WindowTest
         Invoke-NativeM10WebOriginTest
         Invoke-NativeM11WindowFrameTest
+        Invoke-NativeM12FsProductTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression; Invoke-FileManagerNativeTest }

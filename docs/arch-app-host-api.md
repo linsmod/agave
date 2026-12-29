@@ -134,7 +134,15 @@
 | `E_NATIVE_DENIED` | 原生模块未声明、不在应用目录或路径/扩展名校验被拒 |
 | `E_NATIVE_LOAD` | 原生模块已放行但系统加载/初始化失败 |
 | `E_SECRET_DECRYPT` | 密钥缺失/损坏或密文认证失败（失败关闭，保留现场） |
-| `E_IO` | 文件/系统 IO 失败 |
+| `E_IO` | 文件/系统 IO 失败（未细分或未映射的兜底） |
+| `E_NOT_FOUND` | 文件/目录/父目录/源不存在 |
+| `E_CONFLICT` | 目标已存在 |
+| `E_ACCESS_DENIED` | 权限不足 |
+| `E_IN_USE` | 文件被占用（sharing/lock violation） |
+| `E_READ_ONLY` | 写保护/只读介质 |
+| `E_NO_SPACE` | 磁盘空间不足 |
+| `E_INVALID_NAME` | Windows 非法名称 (`ERROR_INVALID_NAME`/`ERROR_BAD_PATHNAME`) |
+| `E_PATH_TOO_LONG` | 路径超过 Win32 限制 (`ERROR_FILENAME_EXCED_RANGE`) |
 | `E_BUSY` | 资源忙（如模态对话框重入） |
 | `E_SERVICE` | main service handler 抛出未知错误 |
 | `E_TASK` | `host.tasks` handler 以非 Error 失败或任务失败兜底 |
@@ -148,14 +156,14 @@
 | `host.paths` | `data/cache/logs/temp/resources/app` | `data/cache/logs/temp/resources` 为按 app id 隔离的私有目录，启动时创建并验可写；**`resources` 是私有可写资源目录，不是应用包只读根**。`app()` 返回应用包根绝对路径（`app.manifest.json` 所在目录），capability `paths.app`，只读 |
 | `host.secrets` | `get/set/delete/has/clear` | 字符串值；缺失 `get` 返回 `null`；解密失败 `E_SECRET_DECRYPT` |
 | `host.dialog` | `openFile/openFolder/saveFile` | 取消 `{canceled:true}`；成功 `{canceled:false, handle}`；同一时刻仅一个模态对话框，重入 `E_BUSY` |
-| `host.fs` | `root(name)`（`name` 取 `data/cache/logs/temp/resources/app`）；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`、`mkdir/remove/rename/move/copy`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change`。`root('app')` 为只读应用包根句柄：仅放行 `list/stat/readText/readBytes/watch`，`write/append/mkdir/remove/rename/move/copy` 返回 `E_CAPABILITY`（本地与 raw broker 双侧一致），仍走既有路径规范化与重解析点检查 |
+| `host.fs` | `root(name)`（`name` 取 `data/cache/logs/temp/resources/app`）；`openRoot(path)`、`volumes()`、`knownRoots()`；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`、`mkdir/remove/trash/rename/move/copy`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog、`host.paths` 声明目录或 `openRoot(本机绝对目录)`；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change`。`volumes()` 返回逻辑卷 `{id,path,name,kind,ready,totalBytes,freeBytes}`；`knownRoots()` 返回 `home/desktop/documents/downloads/pictures/music/videos` 的 `{id,name,path}`（仅存在目录）；`trash(rel)` 将条目移入系统回收站，拒绝根/越界/重解析点；`stat` 与 `list` 条目额外带 `createdMs/accessedMs/readonly/hidden/system/reparse`。`root('app')` 为只读应用包根句柄：仅放行 `list/stat/readText/readBytes/watch`，`write/append/mkdir/remove/trash/rename/move/copy` 返回 `E_CAPABILITY`（本地与 raw broker 双侧一致），仍走既有路径规范化与重解析点检查 |
 | `host.services` | `provide(name, impl)`（仅 App Realm）、`<name>.<method>`、`.on(event, fn)`、`dispose` | 应用私有模块（§7） |
 | `host.lifecycle` | `on('before-quit')`、`on('second-instance')` | 退出准备、等待、阻止；第二实例 argv/cwd |
 | `host.tasks` | `run/register/list/cancel/wait/on('progress')`（仅 App Realm） | 后台长任务登记、可取消、可等待；进度按任务合并最新值；退出时统一取消/等待 |
 | `host.log` | `info/warn/error` | 写 `<logs>/<appId>.log`，256KiB 轮转保留 3 份；不自动 dump 敏感参数 |
 | `host.native` | `load(name)`（仅 App Realm） | 返回 Promise<addon exports>；manifest `native` 文件白名单且位于应用目录内，路径/扩展名校验 |
-| `host.shell` | `openExternal(url)`、`reveal(path)`、`getFileIcon(path, {size?})` | 仅 http/https 外链；`reveal` 只接受本机盘符绝对路径，文件不存在返回 `false`，定位失败 `E_IO`；`getFileIcon` 的 `size` 为 8..512 逻辑像素（默认 32，返回 PNG data URL，路径不存在/无图标返回 `null`，非法参数 `E_BAD_ARG`）；三者均不读取文件内容 |
-| `host.clipboard` | `writeText(text) -> Promise<true>` | 非字符串 `E_BAD_ARG`，写入失败 `E_IO`；按方法声明 capability，如 `"clipboard": ["writeText"]` |
+| `host.shell` | `openExternal(url)`、`openPath(path)`、`reveal(path)`、`getFileIcon(path, {size?})` | 仅 http/https 外链；`openPath` 只接受本机盘符绝对路径，调用系统默认程序打开，路径不存在返回 `false`，启动失败 `E_IO`；`reveal` 只接受本机盘符绝对路径，文件不存在返回 `false`，定位失败 `E_IO`；`getFileIcon` 的 `size` 为 8..512 逻辑像素（默认 32，返回 PNG data URL，路径不存在/无图标返回 `null`，非法参数 `E_BAD_ARG`）；四者均不读取文件内容 |
+| `host.clipboard` | `writeText/readText`、`writeFiles/readFiles` | 文本为空或无文本时 `readText` 返回 `''`；`writeFiles(paths)` 写 `CF_HDROP`（仅本机绝对路径数组），`readFiles()` 返回本机绝对路径数组（无文件列表返回 `[]`）；非字符串/非法路径 `E_BAD_ARG`，写入失败 `E_IO`；按方法声明 capability，如 `"clipboard": ["writeText","readText","writeFiles","readFiles"]` |
 | `host.web` | `origin`（只读，固定 `https://appassets.agave.invalid`，无 `web` 配置为 `null`）；`route(pattern, handler)`（仅 App Realm，capability `web.route`） | `pattern` 为 `/` 开头的精确路径或尾部 `/*` 前缀；精确优先、前缀取最长匹配；重复注册 `E_BUSY`，非法模式/处理器 `E_BAD_ARG`，View 或未声明能力 `E_CAPABILITY`；返回退订函数。`handler(req)` 收到 `{method,url,path,query,headers(小写键),body(Buffer)}`，可同步返回或返回 Promise，响应 `{status?,headers?,body?}`（`body` 支持 string/Buffer/Uint8Array）；请求体上限 1 MiB（413），响应体上限 8 MiB，默认超时 30s（504），未匹配 404，处理异常 500 |
 
 说明：`host.http` 明确不做（D11）；`host.notification/system` 等按真实样例需要再加入，每个方法必须有 capability 与拒绝测试。
@@ -167,10 +175,11 @@
 - 句柄事件按 `payload.windowId` 归属：`handle.on` 只回调本窗事件；App Realm 的 `host.window.on` 收到全部窗口事件，自行按 `windowId` 过滤。
 
 `host.fs` 目录变更契约（仅目录句柄，每个方法须在 manifest `fs` 能力中显式声明，如 `"fs": ["root","list","mkdir","rename"]` 或 `fs: true`）：
-- `mkdir(rel)`：创建单个目录（父目录必须已存在且已授权），成功返回该目录 `stat`；已存在或父目录缺失 `E_IO`。
-- `rename(rel, newRel)` / `move(rel, newRel)`：在同根内重命名或移动文件/目录，`newRel` 父目录必须存在，目标不得已存在；成功返回目标 `stat`；同路径/目标已存在/源不存在 `E_IO`，移入自身后代 `E_CAPABILITY`；跨卷时回退为复制后删除源。
-- `copy(srcRel, dstRel)`：递归复制文件/目录树，目标不得已存在；成功返回目标 `stat`；复制失败清理已创建的部分目标；不能复制到自身后代。
-- `remove(rel)`：递归删除文件/目录树，成功返回 `true`；目标不存在 `E_IO`。
+- `mkdir(rel)`：创建单个目录（父目录必须已存在且已授权），成功返回该目录 `stat`；已存在 `E_CONFLICT`，父目录缺失 `E_NOT_FOUND`。
+- `rename(rel, newRel)` / `move(rel, newRel)`：在同根内重命名或移动文件/目录，`newRel` 父目录必须存在，目标不得已存在；成功返回目标 `stat`；同路径 `E_IO`/目标已存在 `E_CONFLICT`/源不存在 `E_NOT_FOUND`，移入自身后代 `E_CAPABILITY`；跨卷时回退为复制后删除源。
+- `copy(srcRel, dstRel)`：递归复制文件/目录树，目标不得已存在；成功返回目标 `stat`；复制失败清理已创建的部分目标；不能复制到自身后代；目标已存在 `E_CONFLICT`。
+- `remove(rel)`：递归删除文件/目录树，成功返回 `true`；目标不存在 `E_NOT_FOUND`。
+- `trash(rel)`：把条目移入系统回收站（`SHFileOperationW` + `FOF_ALLOWUNDO`），成功返回 `true`；拒绝授权根本身、越界路径与重解析点；失败按 `fsWinErrorCode` 映射。
 - 以上均拒绝授权根本身（`E_CAPABILITY`）、绝对路径/盘符/`..`/越界；源、目标父链或待删/待复制树内出现重解析点（junction/symlink）时返回 `E_CAPABILITY` 且不跟随、不删除链接之外的内容；句柄关闭后 `E_HANDLE_CLOSED`。
 - `root('app')` 句柄对应应用包根（`host.paths.app()` 返回的目录），为只读句柄：仅 `list/stat/readText/readBytes/watch/close/unwatch` 可用，其余变更方法一律 `E_CAPABILITY`；包根不随包修改，读取/复制随包资源由 App Realm 经 Node `fs` 完成。
 
@@ -295,8 +304,8 @@ running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) �
 | `ipcMain.handle/on` | main realm `native` 桥 | `host.services` / broker（按 op 迁移） |
 | `safeStorage.isEncryptionAvailable/encryptString/decryptString` | DPAPI 原路径 | `host.secrets` 底层 DPAPI/AES-GCM 原语（旧路径保留） |
 | `dialog.showOpenDialog/showSaveDialog` | Win32 公共对话框 | `host.dialog`（取消 `{canceled:true}`） |
-| `clipboard` | Win32 剪贴板回调 | `host.clipboard.writeText`（已提供，M7） |
-| `shell.openExternal/showItemInFolder/app.getFileIcon` | ShellExecute / SHOpenFolderAndSelectItems / SHGetFileInfo | `host.shell.openExternal/reveal/getFileIcon`（已提供，M7） |
+| `clipboard` | Win32 剪贴板回调 | `host.clipboard.writeText/readText/writeFiles/readFiles`（M7 + v0.2） |
+| `shell.openExternal/openPath/showItemInFolder/app.getFileIcon` | ShellExecute / SHOpenFolderAndSelectItems / SHGetFileInfo | `host.shell.openExternal/openPath/reveal/getFileIcon`（M7 + v0.2） |
 | `BrowserWindow` 的 minWidth/minHeight/backgroundColor/icon/show:false | 宿主窗口创建/显示/关闭 | `host.window.current` + manifest `window.minSize/icon/backgroundColor` + 宿主首帧显示/超时兜底 |
 | `app.setAppUserModelId` | legacy op 日志 | 宿主按 manifest `id` 自动设置，应用不调用 |
 | `preload` + `contextBridge.exposeInMainWorld` | 进程级全局 preload 注入 | 仅旧应用保留；新应用全局 `host` |
@@ -304,7 +313,7 @@ running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) �
 
 ## 12. 验收入口
 
-- 引擎门控与契约测试：`tools/run_app_host_api_tests.ps1`（含 M0.5 夹具；M6a 退出夹具）
+- 引擎门控与契约测试：`tools/run_app_host_api_tests.ps1`（含 M0.5 夹具、M6a 退出夹具、M12 fs/shell/clipboard v0.2 夹具）
 - 旧兼容回归：legacy 夹具、`tools/run_file_manager_example_test.ps1`、Argus 启动链（可用时）
 - 从零新建应用与最小模板：[dev-app-host-new-app.md](dev-app-host-new-app.md) / `examples/app_host/hello-native/`
 - 设计依据与阶段划分：[plan-app-host-api.md](plan-app-host-api.md)
