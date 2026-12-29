@@ -1,10 +1,10 @@
 {
   "app": "file-manager",
-  "generatedAt": "2026-12-29T10:19:10.537Z",
+  "generatedAt": "2026-12-29T10:34:58.547Z",
   "wb": {
     "name": "wbkit",
     "version": "1.0.0",
-    "commit": "956019d",
+    "commit": "84fd1d4",
     "dirty": true,
     "root": "E:\\gitee-repos\\wb"
   },
@@ -81,8 +81,8 @@
     },
     {
       "path": "controls/menu-bar.js",
-      "sha256": "cb474569b545e765247018089c73259ec8b713867cd1154e37306a4e0f6e5fe8",
-      "bytes": 9925
+      "sha256": "245846adf8b10e5ccaf0f8af1a1b6307fa35e5ce4c289a25f36d264afc6859bc",
+      "bytes": 10493
     },
     {
       "path": "controls/modal.js",

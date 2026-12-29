@@ -508,6 +508,12 @@ async function uiChecks(app) {
     assert(document.querySelector('[data-fm="cmd-new"]'), '命令栏缺少“新建”');
     assert(['cmd-cut', 'cmd-copy', 'cmd-paste', 'cmd-rename', 'cmd-delete'].every((k) => document.querySelector(`[data-fm="${k}"]`)), '命令栏缺操作按钮');
     assert(document.querySelector('[data-fm="view-menu"]'), '缺少 排序/查看/⋯ 菜单组');
+    const menuRoot = shadowOf(app.viewMenu.el);
+    const menuBtns = menuRoot ? [...menuRoot.querySelectorAll('.mb-item')] : [];
+    assert(menuBtns.length === 3, `菜单栏应有 3 个顶级项，实际 ${menuBtns.length}`);
+    assert(menuBtns.every((b) => !b.textContent.includes('▾')), '顶级菜单文字不应含缺失字形的 ▾');
+    assert(menuBtns[0].querySelector('.mb-chev svg') && menuBtns[1].querySelector('.mb-chev svg'),
+      '排序/查看应使用 SVG 下拉箭头');
     assert(!document.querySelector('[data-fm="recursive"]'), '不应再有“仅当前目录”复选框');
     assert(!document.querySelector('[data-fm="center-title"]'), '不应再有中栏大标题');
     assert(!document.querySelector('[data-fm="center-stats"]'), '不应再有中栏统计行');

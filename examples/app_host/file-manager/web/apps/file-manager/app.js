@@ -643,7 +643,8 @@ export class FileManagerApp {
     return [
       {
         id: 'sort',
-        label: '排序 ▾',
+        label: '排序',
+        chevron: true,
         items: [
           { label: '名称', action: 'sort-name', hint: sortHint('name') },
           { label: '修改日期', action: 'sort-mtime', hint: sortHint('mtime') },
@@ -653,7 +654,8 @@ export class FileManagerApp {
       },
       {
         id: 'view',
-        label: '查看 ▾',
+        label: '查看',
+        chevron: true,
         items: [
           { label: '列表', action: 'view-list', icon: 'list', hint: viewHint('list') },
           { label: '网格', action: 'view-grid', icon: 'grid', hint: viewHint('grid') },

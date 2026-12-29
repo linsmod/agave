@@ -26,6 +26,7 @@ const STYLES = `
   min-width: 0;
 }
 .mb-item {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   margin: 0; padding: 0 10px; height: var(--wb-ctl-h);
   border: 1px solid transparent; border-radius: var(--wb-r-m);
   background: transparent; color: var(--wb-txt-2);
@@ -33,6 +34,7 @@ const STYLES = `
   white-space: nowrap; user-select: none;
   transition: background .12s, color .12s;
 }
+.mb-chev { display: inline-flex; align-items: center; color: var(--wb-txt-3); }
 .mb-item:hover { background: var(--wb-bg-3); color: var(--wb-txt); }
 .mb-item[aria-expanded="true"] {
   background: var(--wb-accent-dim); color: var(--wb-accent-hi);
@@ -154,7 +156,8 @@ export class MenuBar extends Control {
       const id = it && it.id != null ? it.id : '';
       const label = it && it.label != null ? it.label : '';
       const n = it && Array.isArray(it.items) ? it.items.length : 0;
-      return `${id}\u0001${label}\u0001${it && it.disabled ? 1 : 0}\u0001${n}`;
+      const chev = it && it.chevron ? 1 : 0;
+      return `${id}\u0001${label}\u0001${it && it.disabled ? 1 : 0}\u0001${n}\u0001${chev}`;
     }).join('\u0002');
   }
 
@@ -171,7 +174,17 @@ export class MenuBar extends Control {
       btn.setAttribute('aria-haspopup', 'true');
       btn.setAttribute('aria-expanded', 'false');
       btn.dataset.index = String(i);
-      btn.textContent = item.label == null ? String(item.id == null ? '' : item.id) : String(item.label);
+      const labelText = item.label == null ? String(item.id == null ? '' : item.id) : String(item.label);
+      if (item.chevron) {
+        const label = document.createElement('span');
+        label.textContent = labelText;
+        const chev = document.createElement('span');
+        chev.className = 'mb-chev';
+        chev.innerHTML = iconSvg('chevron', 11);
+        btn.append(label, chev);
+      } else {
+        btn.textContent = labelText;
+      }
       btn.disabled = !!item.disabled;
       this._bar.append(btn);
       this._btns.push(btn);
