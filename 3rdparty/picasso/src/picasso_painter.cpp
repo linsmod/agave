@@ -42,17 +42,34 @@ static inline void shadow_hash_path(unsigned long long& h, const graphic_path& p
     }
 }
 
+static bool shadow_reuse_enabled()
+{
+    static int env = -1;
+    if (env < 0) {
+        const char* e = getenv("AGB_SHADOW_REUSE");
+        env = (e && e[0] == '0') ? 0 : 1;
+    }
+    return env != 0;
+}
+
 static unsigned long long shadow_cache_key(const context_state* state, const graphic_path& p,
                                            const trans_affine& mtx, unsigned int method,
-                                           const rect_s& rect)
+                                           const rect_s& rect, bool include_clip)
 {
     unsigned long long h = 1469598103934665603ULL;
 
     shadow_hash_pod(h, method);
-    shadow_hash_pod(h, rect.x1);
-    shadow_hash_pod(h, rect.y1);
-    shadow_hash_pod(h, rect.x2);
-    shadow_hash_pod(h, rect.y2);
+    if (include_clip) {
+        shadow_hash_pod(h, rect.x1);
+        shadow_hash_pod(h, rect.y1);
+        shadow_hash_pod(h, rect.x2);
+        shadow_hash_pod(h, rect.y2);
+    } else {
+        //Reusable layer: absolute position is supplied at blend time; only
+        //the bitmap size matters together with the shape-relative matrix.
+        shadow_hash_pod(h, rect.x2 - rect.x1);
+        shadow_hash_pod(h, rect.y2 - rect.y1);
+    }
     shadow_hash_pod(h, mtx.sx());
     shadow_hash_pod(h, mtx.sy());
     shadow_hash_pod(h, mtx.shx());
@@ -85,15 +102,17 @@ static unsigned long long shadow_cache_key(const context_state* state, const gra
     shadow_hash_pod(h, state->shadow.color.a);
     shadow_hash_pod(h, state->shadow.blur);
 
-    shadow_hash_pod(h, state->clip.type);
-    if (state->clip.type == clip_content) {
-        shadow_hash_pod(h, state->clip.rule);
-        shadow_hash_path(h, state->clip.path);
-    } else if (state->clip.type == clip_device) {
-        shadow_hash_pod(h, state->clip.rect.x1);
-        shadow_hash_pod(h, state->clip.rect.y1);
-        shadow_hash_pod(h, state->clip.rect.x2);
-        shadow_hash_pod(h, state->clip.rect.y2);
+    if (include_clip) {
+        shadow_hash_pod(h, state->clip.type);
+        if (state->clip.type == clip_content) {
+            shadow_hash_pod(h, state->clip.rule);
+            shadow_hash_path(h, state->clip.path);
+        } else if (state->clip.type == clip_device) {
+            shadow_hash_pod(h, state->clip.rect.x1);
+            shadow_hash_pod(h, state->clip.rect.y1);
+            shadow_hash_pod(h, state->clip.rect.x2);
+            shadow_hash_pod(h, state->clip.rect.y2);
+        }
     }
     return h;
 }
@@ -331,7 +350,8 @@ void painter::render_shadow(context_state* state, const graphic_path& p, bool fi
         m_impl->set_alpha(state->alpha);
         m_impl->set_composite(state->composite);
 
-        unsigned long long cache_key = shadow_cache_key(state, p, mtx, method, rect);
+        bool reuse = shadow_reuse_enabled();
+        unsigned long long cache_key = shadow_cache_key(state, p, mtx, method, rect, !reuse);
         if (m_impl->try_apply_shadow_cache(rect, state->shadow.x_offset,
                                            state->shadow.y_offset, cache_key)) {
             return;
@@ -343,7 +363,7 @@ void painter::render_shadow(context_state* state, const graphic_path& p, bool fi
 
             init_raster_data(state, method, shadow_raster, p, mtx);
 
-            if (state->clip.type != clip_none) { // need clip
+            if (!reuse && state->clip.type != clip_none) { // legacy: clip layer before blur
                 m_impl->clear_clip(); // clear old clip.
 
                 if (state->clip.type == clip_content) {

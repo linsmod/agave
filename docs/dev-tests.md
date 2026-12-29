@@ -137,7 +137,7 @@ pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件
 | `run_media_real_tests.ps1` | 真解码回放：`currentTime` 走墙钟、暂停/续播、seek、`ended`、画面与 ffmpeg 同位置解码一致 | ffmpeg（缺失则跳过像素项）、网络（远程样片；`-SkipRemote` 可关） | `MEDIA-REAL=PASS (n skipped)` |
 | `run_site_smoke.ps1` | 真实站点冒烟：deepseek / baidu / vqq 的加载、JS 执行、DOM 规模（vqq 带 `AGB_GC_OFF=1`，见 R68） | **网络** | `ALL SITE SMOKE PASSED`；每站打印 `all=元素数` |
 | `run_c3.ps1` | css3test 本地镜像的**临时**跑法（硬编码了 harness 工作区与 8899 服务，不属于标准回归） | 外部工作区 + 本地服务 | 打印探针输出，无 PASS/FAIL |
-| `run_perf_regression_tests.ps1` | 绘制性能快路径的回归（`plan-performance.md`）：滚动合成 `AGB_SCROLL_BLIT=1/0` 截图逐字节一致、露出条使用窄 clip 且 `[dirty]` 含 `kind=scroll`；渐变背景 `AGB_GRADIENT_BAND=1/0` 截图一致；整页文字重绘 `AGB_GLYPH_CACHE=1/0` 容差一致；继承色重绘 `AGB_REPAINT_COALESCE=1/0` 截图一致且脏矩形合并为 1；带阴影卡片逐帧重绘 `AGB_SHADOW_CACHE=1/0` 截图一致（命中用 LRU 几何缓存直接合成，关闭则重算）；圆角路径裁剪 `AGB_CLIP_SPANS=1/0`（关阴影缓存）截图一致；缓存阴影层合成 `AGB_BLEND_FAST=1/0` 截图一致。`-BuildDir build-perf` 可在独立性能构建上跑 | 无（`tools/pages/perf/`） | `PERF REGRESSION PASS`；约 45 s（17 个探针） |
+| `run_perf_regression_tests.ps1` | 绘制性能快路径的回归（`plan-performance.md`）：滚动合成 `AGB_SCROLL_BLIT=1/0` 截图逐字节一致、露出条使用窄 clip 且 `[dirty]` 含 `kind=scroll`；渐变背景 `AGB_GRADIENT_BAND=1/0` 截图一致；整页文字重绘 `AGB_GLYPH_CACHE=1/0` 容差一致；继承色重绘 `AGB_REPAINT_COALESCE=1/0` 截图一致且脏矩形合并为 1；带阴影卡片逐帧重绘 `AGB_SHADOW_CACHE=1/0` 截图一致（命中用 LRU 几何缓存直接合成，关闭则重算）；圆角路径裁剪 `AGB_CLIP_SPANS=1/0`（关阴影缓存）截图一致；缓存阴影层合成 `AGB_BLEND_FAST=1/0` 截图一致；移动阴影卡片 `AGB_SHADOW_REUSE=1/0` 截图一致（平移无关缓存层 + 合成期裁剪）。`-BuildDir build-perf` 可在独立性能构建上跑 | 无（`tools/pages/perf/`） | `PERF REGRESSION PASS`；约 50 s（20 项断言 / 16 个探针） |
 
 **手动检查（不进默认套件）**：`pwsh -File tools/check_shell_frame.ps1` 用
 `AGB_SHELL_HIDDEN=1` 起真实 GUI（窗口不显示），验证自定义窗框：client origin=0、

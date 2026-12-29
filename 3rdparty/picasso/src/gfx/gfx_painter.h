@@ -32,10 +32,12 @@ namespace gfx {
 
 /* Bounded LRU cache of blurred box-shadow layers. The shadow layer format is
  * always pixfmt_rgba32, so one cache can be shared by every target format.
- * Entries are keyed by the caller-computed geometry/color/blur/clip hash, so a
- * hit can skip shadow allocation, shape rasterization, blurring and the
- * shape buffer copy entirely and blend the cached layer straight into the
- * target. AGB_SHADOW_CACHE=0 disables both lookup and insertion. */
+ * Entries are keyed by the caller-computed geometry/color/blur hash (the
+ * layer is rasterized unclipped and clipped while compositing, so a moving
+ * damage rect can reuse the same layer), so a hit can skip shadow allocation,
+ * shape rasterization, blurring and the shape buffer copy entirely and blend
+ * the cached layer straight into the target. AGB_SHADOW_CACHE=0 disables both
+ * lookup and insertion. */
 struct gfx_shadow_cache_entry {
     byte* buf;
     size_t cap;
@@ -163,6 +165,23 @@ inline bool gfx_shadow_cache_enabled(void)
     static int env = -1;
     if (env < 0) {
         const char* e = getenv("AGB_SHADOW_CACHE");
+        env = (e && e[0] == '0') ? 0 : 1;
+    }
+    return env != 0;
+}
+
+/* Default: cache the shadow layer as a translation-independent bitmap
+ * (rasterized/blurred without the current paint clip and keyed by the layer
+ * size plus shape-relative transform, not its absolute position) and apply
+ * the current paint clip while blending it into the target. Moving
+ * transform/shadow animations and partial scroll regions can then reuse one
+ * blurred layer and simply blit it at the new position. AGB_SHADOW_REUSE=0
+ * keeps the old per-clip, per-position clipped cache for A/B comparison. */
+inline bool gfx_shadow_reuse_enabled(void)
+{
+    static int env = -1;
+    if (env < 0) {
+        const char* e = getenv("AGB_SHADOW_REUSE");
         env = (e && e[0] == '0') ? 0 : 1;
     }
     return env != 0;
@@ -1140,9 +1159,15 @@ inline bool gfx_painter<Pixfmt>::try_apply_shadow_cache(const rect_s& r, scalar 
     pixfmt_rgba32 cached_fmt;
     cached_fmt.attach(cached_rb);
 
-    //Note: shadow need a no clip render base.
-    renderer_base_type rb(m_fmt);
-    rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    //Note: unclipped mode applies the current context clip from m_rb while
+    //blending; legacy clipped mode used a fresh unclipped renderer because
+    //the cached layer already contained the clip.
+    if (gfx_shadow_reuse_enabled())
+        m_rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    else {
+        renderer_base_type rb(m_fmt);
+        rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    }
     return true;
 }
 
@@ -1191,10 +1216,14 @@ inline void gfx_painter<Pixfmt>::apply_shadow(abstract_raster_adapter* rs,
         }
     }
 
-    //Note: shadow need a no clip render base.
-    renderer_base_type rb(m_fmt);
-    //blend shadow layer to base.
-    rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    //Apply the current paint clip while blending the cached/shadow layer.
+    if (gfx_shadow_reuse_enabled())
+        m_rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    else {
+        //Note: legacy shadow layer already contained the clip.
+        renderer_base_type rb(m_fmt);
+        rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    }
 
     if (m_shadow_buffer) {
         mem_free(m_shadow_buffer);

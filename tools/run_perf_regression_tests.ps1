@@ -25,6 +25,9 @@
 #   blend_fast     AGB_BLEND_FAST=1 and =0 must render identical pixels for the
 #                  cached shadow layer (inline src-over blend vs generic table
 #                  dispatch).
+#   shadow_reuse   AGB_SHADOW_REUSE=1 and =0 must render identical pixels for a
+#                  box-shadow card moving each frame (translation-independent
+#                  cached layer clipped at blend time vs old per-clip cache).
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -44,6 +47,7 @@ $gradUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_gradient_overla
 $textUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_text_move.html') -replace '\\', '/') + '#full'
 $inheritUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_inherit_color.html') -replace '\\', '/')
 $shadowUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_shadow_card.html') -replace '\\', '/') + '?steps=40'
+$moveUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_shadow_move.html') -replace '\\', '/') + '?steps=40'
 $runDir = Join-Path $root "$BuildDir\perf-runs"
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
@@ -193,6 +197,22 @@ if ((Test-Path $bf1.Shot) -and (Test-Path $bf0.Shot)) {
     $h0 = (Get-FileHash $bf0.Shot -Algorithm SHA256).Hash
     Check 'blend_fast: inline pixels == generic-loop pixels' ($h1 -eq $h0) "hashes differ"
 }
+
+# --- shadow_reuse -------------------------------------------------------------
+# Moving box-shadow card: the blurred layer is cached independently of its
+# absolute position/paint clip and clipped again while blending; reuse and
+# legacy per-clip cache must produce identical final pixels.
+$sr1 = RunProbe -Name 'shadow_reuse_on' -Url $moveUrl -Env @{ AGB_SHADOW_REUSE = '1'; AGB_SHADOW_CACHE = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+$sr0 = RunProbe -Name 'shadow_reuse_off' -Url $moveUrl -Env @{ AGB_SHADOW_REUSE = '0'; AGB_SHADOW_CACHE = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+Check 'shadow_reuse: probes exit 0 with screenshots' ($sr1.Code -eq 0 -and $sr0.Code -eq 0 -and (Test-Path $sr1.Shot) -and (Test-Path $sr0.Shot)) "codes $($sr1.Code)/$($sr0.Code)"
+if ((Test-Path $sr1.Shot) -and (Test-Path $sr0.Shot)) {
+    $h1 = (Get-FileHash $sr1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $sr0.Shot -Algorithm SHA256).Hash
+    Check 'shadow_reuse: reused pixels == legacy pixels' ($h1 -eq $h0) "hashes differ"
+}
+$srLines = @([regex]::Matches($sr1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value })
+$srFrames = @($srLines | Where-Object { $_ -match 'kinds=content' -and $_ -match 'clipsum=(\d+)' -and [int]$Matches[1] -gt 30000 -and [int]$Matches[1] -lt 60000 })
+Check 'shadow_reuse: moving card repaint frames observed' ($srFrames.Count -ge 5) "moving repaint frames: $($srFrames.Count)"
 
 if ($failures -gt 0) {
     Write-Host "PERF REGRESSION FAILED ($failures)"
