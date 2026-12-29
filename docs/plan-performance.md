@@ -83,6 +83,22 @@ hover 变色或固定层重绘时，阴影的几何、颜色与形状逐帧完�
 新增场景页 `tools/pages/perf/perf_shadow_card.html`（卡片背景与子块逐帧变色，持续触发
 带阴影区域重绘）。
 
+### 7. 路径裁剪按扫描线区间复用（picasso）
+
+`border-radius` 背景、圆角 `overflow` 等会建立路径裁剪；picasso 的
+`gfx_renderer::blend_hline / blend_solid_hspan / blend_color_hspan / clear` 原先对
+裁剪内的**每个像素**调用 `pixel_in_path()`，而 `pixel_in_path()` 内部的
+`hit_test(x, y)` 每次都要从行首重新扫描该行 cells，整行填充的复杂度是
+O(width²)，一张圆角卡片每帧纯背景重绘就要约 3.5ms。
+
+现在 `gfx_renderer` 在路径裁剪时按行缓存内部区间：每行第一次取像素时调用
+`navigate_scanline(y)` + `sweep_scanline()` 一次，用 `gfx_scanline_bin` 记录该行
+非零覆盖的 x 区间（与逐像素 `hit_test` 的判定一致），随后
+`blend_hline/blend_solid_hspan/blend_color_hspan/clear` 依次遍历区间并调用
+pixmap 提供的区间绘制接口（`covers`/`colors` 偏移同步平移），仍受
+`m_clip_rect` 裁剪。路径或裁剪重置时清空行缓存；`AGB_CLIP_SPANS=0` 可回退到
+原来的逐像素 `hit_test` 路径做对拍。
+
 ## 结果（同机、同页、1000x700、Release）
 
 | 场景 | 改前 | 改后 | 倍数 |
@@ -95,7 +111,9 @@ hover 变色或固定层重绘时，阴影的几何、颜色与形状逐帧完�
 | `perf_text_move.html#full` 整页文字重绘 paint | 7.8–7.9 ms | **1.3–1.4 ms** | ~5.8x |
 | `perf_text_move.html#full` 整页文字重绘 recalc/layout 阶段 | 7–13 ms（n=60，sum=3554762） | **0.3–0.6 ms**（n=1，sum=689500） | ~20x |
 | `perf_inherit_color.html` 继承颜色变化 recalc/layout 阶段 | 8.6 ms（n=68，sum=4407324） | **0.5 ms**（n=1，sum=868000） | ~17x |
-| `perf_shadow_card.html` 卡片逐帧变色（带 box-shadow 区域重绘）paint 中位数 | 9.8–12.4 ms | **5.4–7.1 ms** | ~1.7–1.8x |
+| `perf_shadow_card.html` 卡片逐帧变色（带 box-shadow 区域重绘）paint 中位数 | 9.8–12.4 ms | **2.7 ms**（叠加第 6/7 轮；第 7 轮单独 5.7→2.7 ms） | ~3.6–4.6x（第 7 轮单独 ~2.1x） |
+| `perf_shadow_card.html`（`AGB_SHADOW_CACHE=0`）路径裁剪 A/B | 10.1 ms | **6.9 ms**（`AGB_CLIP_SPANS=1`） | ~1.5x |
+| 圆角卡片纯背景重绘（无阴影，诊断页 `nosh_rad`） | 3.5 ms | **0.3 ms** | ~11.7x |
 
 像素一致性：
 - `perf_scroll.html?steps=40` 在 `AGB_SCROLL_BLIT=1` / `=0` 下截图逐字节一致；
@@ -106,7 +124,9 @@ hover 变色或固定层重绘时，阴影的几何、颜色与形状逐帧完�
 - `perf_inherit_color.html` 在 `AGB_REPAINT_COALESCE=1` / `=0` 下截图逐字节一致，
   且 `repaint_coalesce` 项断言合并路径的 `[dirty] n` 从 60+ 降到 1；
 - `perf_shadow_card.html?steps=40` 在 `AGB_SHADOW_CACHE=1` / `=0` 下截图逐字节一致，
-  `shadow_cache` 项同时断言观察到多帧 556x336 带阴影区域重绘。
+  `shadow_cache` 项同时断言观察到多帧 556x336 带阴影区域重绘；
+- `perf_shadow_card.html?steps=40` 在 `AGB_CLIP_SPANS=1` / `=0`（关闭阴影缓存隔离变量）
+  下截图逐字节一致，`clip_spans` 项断言两者像素完全相同。
 
 说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
 数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
@@ -119,7 +139,7 @@ hover 变色或固定层重绘时，阴影的几何、颜色与形状逐帧完�
 - 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
   （约 5 s，无时间敏感断言）。
 - 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`、
-  `AGB_REPAINT_COALESCE=0|1`、`AGB_SHADOW_CACHE=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
+  `AGB_REPAINT_COALESCE=0|1`、`AGB_SHADOW_CACHE=0|1`、`AGB_CLIP_SPANS=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
 - 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color / shadow_card）。
 
 ## 下一轮候选
@@ -131,7 +151,10 @@ hover 变色或固定层重绘时，阴影的几何、颜色与形状逐帧完�
    paint 7.8→1.3ms，recalc 7–13→0.3–0.6ms；剩余为逐字形 `render_glyph_gray` 调用开销，
    可考虑字形合并 span 或命中后直接 blit 的整行缓存）。
 4. 盒阴影缓存目前只保留最近一条，且命中时仍会重新光栅化形状；可扩展为多条 LRU
-   并按形状几何直接复用，进一步消除多阴影页面的重绘成本。
-5. fixed/sticky 页面的滚动 blit 曾试配（整视口 memmove + 重绘固定头矩形），但当前
+   并按形状几何直接复用，进一步消除多阴影页面的重绘成本。当前阴影卡片的剩余
+   成本主要来自阴影形状栅格化/合成（纯圆角卡片背景已降到 0.3ms）。
+5. ~~路径裁剪逐像素 hit_test 开销~~（已落地：圆角卡片纯背景 3.5→0.3ms，
+   带阴影卡片整体 5.7→2.7ms）。
+6. fixed/sticky 页面的滚动 blit 曾试配（整视口 memmove + 重绘固定头矩形），但当前
    单层软件表面 memmove 约 1.2ms/帧，与直接重绘简单页面的成本接近，且固定头阴影
    每次重绘仍主导耗时，未单独合入；后续应与静态层离屏缓存一起做。

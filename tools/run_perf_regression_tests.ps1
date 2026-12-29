@@ -19,6 +19,9 @@
 #   shadow_cache   AGB_SHADOW_CACHE=1 and =0 must render identical pixels for a
 #                  card whose background/child repaints every frame, reusing the
 #                  cached blurred box-shadow layer instead of blurring per frame.
+#   clip_spans     AGB_CLIP_SPANS=1 and =0 must render identical pixels for a
+#                  rounded-rect card clip (span-batched path clipping vs legacy
+#                  per-pixel hit testing).
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -162,6 +165,19 @@ if ((Test-Path $sh1.Shot) -and (Test-Path $sh0.Shot)) {
 $shLines = @([regex]::Matches($sh1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value })
 $shRepaints = @($shLines | Where-Object { $_ -match 'clipsum=186816' })
 Check 'shadow_cache: card shadow repaint frames observed' ($shRepaints.Count -ge 5) "card repaint frames: $($shRepaints.Count)"
+
+# --- clip_spans ---------------------------------------------------------------
+# Rounded rect background uses a path clip; rendering must be byte-identical
+# whether that clip is resolved row-by-row into spans or per-pixel hit-tested.
+# Disable the shadow cache so only the path-clip path differs.
+$cs1 = RunProbe -Name 'clip_spans_on' -Url $shadowUrl -Env @{ AGB_CLIP_SPANS = '1'; AGB_SHADOW_CACHE = '0' } -Shot 'shot.bmp'
+$cs0 = RunProbe -Name 'clip_spans_off' -Url $shadowUrl -Env @{ AGB_CLIP_SPANS = '0'; AGB_SHADOW_CACHE = '0' } -Shot 'shot.bmp'
+Check 'clip_spans: probes exit 0 with screenshots' ($cs1.Code -eq 0 -and $cs0.Code -eq 0 -and (Test-Path $cs1.Shot) -and (Test-Path $cs0.Shot)) "codes $($cs1.Code)/$($cs0.Code)"
+if ((Test-Path $cs1.Shot) -and (Test-Path $cs0.Shot)) {
+    $h1 = (Get-FileHash $cs1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $cs0.Shot -Algorithm SHA256).Hash
+    Check 'clip_spans: span-clipped pixels == per-pixel-clipped pixels' ($h1 -eq $h0) "hashes differ"
+}
 
 if ($failures -gt 0) {
     Write-Host "PERF REGRESSION FAILED ($failures)"
