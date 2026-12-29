@@ -28,6 +28,9 @@
 #   shadow_reuse   AGB_SHADOW_REUSE=1 and =0 must render identical pixels for a
 #                  box-shadow card moving each frame (translation-independent
 #                  cached layer clipped at blend time vs old per-clip cache).
+#   transform_rect AGB_TRANSFORM_RECT=1 and =0 must render identical pixels for
+#                  an animated transform, while =1 keeps the damage area bounded
+#                  to old+new transformed boxes instead of growing from origin.
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -213,6 +216,27 @@ if ((Test-Path $sr1.Shot) -and (Test-Path $sr0.Shot)) {
 $srLines = @([regex]::Matches($sr1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value })
 $srFrames = @($srLines | Where-Object { $_ -match 'kinds=content' -and $_ -match 'clipsum=(\d+)' -and [int]$Matches[1] -gt 30000 -and [int]$Matches[1] -lt 60000 })
 Check 'shadow_reuse: moving card repaint frames observed' ($srFrames.Count -ge 5) "moving repaint frames: $($srFrames.Count)"
+
+# --- transform_rect -----------------------------------------------------------
+# A translate animation must damage only old+new transformed boxes. The legacy
+# union with the untransformed layout box grows each frame from the origin.
+$tr1 = $sr1
+$tr0 = RunProbe -Name 'transform_rect_off' -Url $moveUrl -Env @{ AGB_TRANSFORM_RECT = '0'; AGB_SHADOW_REUSE = '1'; AGB_SHADOW_CACHE = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+Check 'transform_rect: probes exit 0 with screenshots' ($tr1.Code -eq 0 -and $tr0.Code -eq 0 -and (Test-Path $tr1.Shot) -and (Test-Path $tr0.Shot)) "codes $($tr1.Code)/$($tr0.Code)"
+if ((Test-Path $tr1.Shot) -and (Test-Path $tr0.Shot)) {
+    $h1 = (Get-FileHash $tr1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $tr0.Shot -Algorithm SHA256).Hash
+    Check 'transform_rect: bounded pixels == legacy pixels' ($h1 -eq $h0) "hashes differ"
+}
+$trAreas = @([regex]::Matches($tr1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value } | Where-Object { $_ -match 'kinds=content' } | ForEach-Object {
+    if ($_ -match 'clipsum=(\d+)') { [int]$Matches[1] }
+} | Where-Object { $_ -gt 10000 -and $_ -lt 100000 })
+$tr0Areas = @([regex]::Matches($tr0.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value } | Where-Object { $_ -match 'kinds=content' } | ForEach-Object {
+    if ($_ -match 'clipsum=(\d+)') { [int]$Matches[1] }
+} | Where-Object { $_ -gt 10000 -and $_ -lt 100000 })
+$trMax = if ($trAreas.Count -gt 0) { ($trAreas | Measure-Object -Maximum).Maximum } else { 999999 }
+$tr0Max = if ($tr0Areas.Count -gt 0) { ($tr0Areas | Measure-Object -Maximum).Maximum } else { 0 }
+Check 'transform_rect: animated damage stays bounded' ($trAreas.Count -ge 20 -and $trMax -le 33000 -and $tr0Max -gt 50000) "bounded max clipsum=$trMax, legacy max clipsum=$tr0Max"
 
 if ($failures -gt 0) {
     Write-Host "PERF REGRESSION FAILED ($failures)"

@@ -388,6 +388,8 @@ void RenderBox::paintBoxDecorations(PaintInfo& paintInfo, int tx, int ty)
 
     int w = width();
     int h = height() + borderTopExtra() + borderBottomExtra();
+    int paintTx = tx;
+    int paintTy = ty;
     ty -= borderTopExtra();
 
     // border-fit can adjust where we paint our border and background.  If set, we snugly fit our line box descendants.  (The iChat
@@ -409,14 +411,41 @@ void RenderBox::paintBoxDecorations(PaintInfo& paintInfo, int tx, int ty)
      * Paint it only when this pass covers the whole visible shadow; otherwise
      * ask for the full shadow rect in the next frame, where the background is
      * repainted underneath it exactly once. */
+    /* The page is painted clipped to the visible content rect (which excludes
+     * the scrollbar lanes). shadowRect is in document paint coordinates, so
+     * the viewport is contentsX/contentsY/visibleWidth/visibleHeight; for a
+     * transformed box the shadow paints through the same absolute transform
+     * matrix as the rest of the box, so intersect/compare its transformed
+     * bounds rather than the untransformed layout position. */
     if (ShadowData* shadow = style()->boxShadow()) {
         IntRect shadowRect(tx, ty, w, h);
         shadowRect.move(shadow->x, shadow->y);
         shadowRect.inflate(shadow->blur + max(0, shadow->spread));
+        IntRect shadowPaintRect = shadowRect;
+        if (style()->hasTransform()) {
+            XForm m = style()->absoluteTransformMatrix(paintTx, paintTy, width(), height());
+            double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+            double xs[4] = { (double)shadowRect.x(), (double)shadowRect.right(),
+                             (double)shadowRect.x(), (double)shadowRect.right() };
+            double ys[4] = { (double)shadowRect.y(), (double)shadowRect.y(),
+                             (double)shadowRect.bottom(), (double)shadowRect.bottom() };
+            for (int i = 0; i < 4; ++i) {
+                double px = m.a * xs[i] + m.c * ys[i] + m.e;
+                double py = m.b * xs[i] + m.d * ys[i] + m.f;
+                if (px < minX) minX = px;
+                if (py < minY) minY = py;
+                if (px > maxX) maxX = px;
+                if (py > maxY) maxY = py;
+            }
+            shadowPaintRect = IntRect((int)floor(minX), (int)floor(minY),
+                                      (int)ceil(maxX) - (int)floor(minX),
+                                      (int)ceil(maxY) - (int)floor(minY));
+        }
         if (FrameView* frameView = view() ? view()->frameView() : 0) {
-            IntRect visible = shadowRect;
-            visible.intersect(IntRect(0, 0, frameView->width(), frameView->height()));
-            if (!visible.isEmpty()) {
+            IntRect visible = shadowPaintRect;
+            visible.intersect(IntRect(frameView->contentsX(), frameView->contentsY(),
+                                      frameView->visibleWidth(), frameView->visibleHeight()));
+            if (!visible.isEmpty() && visible.intersects(paintInfo.rect)) {
                 if (paintInfo.rect.contains(visible))
                     paintBoxShadow(paintInfo.context, tx, ty, w, h, style());
                 else {
@@ -1156,14 +1185,21 @@ IntRect RenderBox::absoluteClippedOverflowRect()
 
 void RenderBox::computeAbsoluteRepaintRect(IntRect& rect, bool fixed)
 {
-    /* A transformed box paints away from its layout position. Its damage rect
-     * must cover the painted area, otherwise a partial repaint clips the
-     * transformed content at the layout box (v.qq.com hero image: the element
-     * is centre-shifted by translate(-50%), and any small damage rect cut the
-     * right half off). Union keeps the layout box invalidated too, which takes
-     * care of the old position when a transform changes. */
-    if (style() && style()->hasTransform())
-        rect = unionRect(rect, style()->transformedRect(rect, width(), height()));
+    /* A transformed box paints away from its layout position, so its damage
+     * rect must be the transformed box, not the layout box (v.qq.com hero
+     * image with translate(-50%) was clipped at its layout box). When a
+     * transform changes, setStyle/layer update repaints both the old-style
+     * rect and the new-style rect; unioning every transformed rect with the
+     * untransformed layout box made an animated translate repaint an ever
+     * growing band from its origin to its current position. */
+    if (style() && style()->hasTransform()) {
+        IntRect transformed = style()->transformedRect(rect, width(), height());
+        static const bool unionLayout = getenv("AGB_TRANSFORM_RECT") && !strcmp(getenv("AGB_TRANSFORM_RECT"), "0");
+        if (unionLayout)
+            rect = unionRect(rect, transformed);
+        else
+            rect = transformed;
+    }
 
     if (RenderView* v = view()) {
         if (LayoutState* layoutState = v->layoutState()) {

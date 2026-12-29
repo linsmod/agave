@@ -144,6 +144,25 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
   与预裁剪行为做 A/B 对拍。新增场景页 `tools/pages/perf/perf_shadow_move.html`
   （带阴影卡片每帧 `translateX(5px)` 平移 40 步）。
 
+### 11. 变换元素的脏矩形按变换后位置计算，阴影可见区同步修正（webcore）
+
+`RenderBox::computeAbsoluteRepaintRect()` 在计算变换元素的脏矩形时，原先把布局盒与
+变换后的盒求并集；于是 `translate` 动画每帧都会把从布局原位到当前位置的整段区域都
+标脏，脏面积随位移不断增长。另外 `RenderBox::paintBoxDecorations()` 判断阴影是否
+完整落在本次绘制区时，用的是未变换的布局阴影矩形和视口 `(0,0,w,h)`；对平移中的元素
+会周期性把原位阴影区域强行标脏，滚动后也会错判可见视口。
+
+- 变换元素的脏矩形现在直接使用变换后的盒；setStyle / layer update 会分别用旧样式与
+  新样式各标一次脏，旧、新位置都已覆盖，不再与布局原位求并集。`AGB_TRANSFORM_RECT=0`
+  恢复旧并集逻辑做 A/B；
+- 阴影可见矩形在元素有 transform 时按 `absoluteTransformMatrix` 变换到文档坐标，
+  再与 `contentsX/contentsY/visibleWidth/visibleHeight` 求交并和 `paintInfo.rect` 比较；
+  完整可见才走缓存合成，部分可见时按变换后的可见阴影区请求重绘。
+
+实测 `perf_shadow_move.html?steps=40`：`AGB_TRANSFORM_RECT=1` 时 40 帧脏面积恒为
+31524 px，`=0` 时从 31524 px 增长到 60384 px（平均 45954 px），平均帧 paint
+0.37 ms 对 0.41 ms；两侧最终截图完全一致（`5F1C0689…`）。
+
 ## 结果（同机、同页、1000x700、Release）
 
 | 场景 | 改前 | 改后 | 倍数 |
@@ -161,6 +180,7 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
 | `perf_shadow_card.html`（`AGB_SHADOW_CACHE=0`）路径裁剪 A/B | 10.1 ms | **6.9 ms**（`AGB_CLIP_SPANS=1`） | ~1.5x |
 | `perf_shadow_card.html?steps=40` 阴影缓存命中帧（第 9 轮内联 src-over 合成） | `AGB_BLEND_FAST=0` 1.4–1.5 ms | **1.2 ms**（两次 40 帧中位数均 1.2 ms） | ~1.2x；截图 SHA256 仍为 `94B2F0…` |
 | `perf_shadow_move.html?steps=40` 阴影卡片逐帧平移（第 10 轮形状相对缓存复用） | `AGB_SHADOW_REUSE=0` 1.4 ms（`AGB_SHADOW_CACHE=0` 1.3 ms） | **0.4 ms**（两次 40 帧中位数均 0.4 ms） | ~3.5x；截图 SHA256 均 `5F1C0689…` |
+| `perf_shadow_move.html?steps=40` 变换脏矩形（第 11 轮） | `AGB_TRANSFORM_RECT=0` 脏面积 31524→60384 px（均 45954），均帧 paint 0.41 ms | **恒定 31524 px，均帧 paint 0.37 ms** | 脏面积不随位移增长；截图一致 `5F1C0689…` |
 | 圆角卡片纯背景重绘（无阴影，诊断页 `nosh_rad`） | 3.5 ms | **0.3 ms** | ~11.7x |
 
 像素一致性：
@@ -178,7 +198,8 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
 - `perf_shadow_card.html?steps=40` 在 `AGB_BLEND_FAST=1` / `=0`（缓存命中合成）下截图
   逐字节一致，`blend_fast` 项断言内联与通用分派像素完全相同；
 - `perf_shadow_move.html?steps=40` 在 `AGB_SHADOW_REUSE=1` / `=0` 下截图逐字节一致，
-  `shadow_reuse` 项断言平移复用缓存与旧逐裁剪路径像素完全相同。
+  `shadow_reuse` 项断言平移复用缓存与旧逐裁剪路径像素完全相同；`AGB_TRANSFORM_RECT=1`
+  / `=0` 同样截图一致，且 `transform_rect` 项断言变换动画的脏面积保持有界。
 
 说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
 数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
@@ -189,10 +210,10 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
 - 复现基线/测量：`tools/pages/perf/perf_drive.js` + 三个 perf 页面，
   `AGB_DIRTY_LOG=1` 解析 `[dirty]` 行的 `paint=` / `clipsum=` / `kinds=`。
 - 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
-  （约 50 s，无时间敏感断言）。
+  （约 52 s，无时间敏感断言）。
 - 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`、
   `AGB_REPAINT_COALESCE=0|1`、`AGB_SHADOW_CACHE=0|1`、`AGB_SHADOW_REUSE=0|1`、
-  `AGB_CLIP_SPANS=0|1`、`AGB_BLEND_FAST=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
+  `AGB_CLIP_SPANS=0|1`、`AGB_BLEND_FAST=0|1`、`AGB_TRANSFORM_RECT=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
 - 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color / shadow_card / shadow_move）。
 
 ## 下一轮候选
