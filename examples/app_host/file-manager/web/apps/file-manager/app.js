@@ -102,13 +102,13 @@ const LIST_CSS = `
 .fm-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .fm-name-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .fm-kind-icon { flex: 0 0 auto; display: inline-flex; color: var(--wb-txt-3); }
-.fm-kind-icon[data-kind="folder"] { color: #e8b64c; }
-.fm-kind-icon[data-kind="image"] { color: #6cc7ff; }
-.fm-kind-icon[data-kind="archive"] { color: #c7a2ff; }
-.fm-kind-icon[data-kind="doc"] { color: #9dc8f2; }
-.fm-kind-icon[data-kind="audio"] { color: #f08fb0; }
-.fm-kind-icon[data-kind="video"] { color: #b39dff; }
-.fm-kind-icon[data-kind="app"] { color: #8ce39b; }
+.fm-kind-icon[data-kind="folder"] { color: #d99b1c; }
+.fm-kind-icon[data-kind="image"] { color: #0e7490; }
+.fm-kind-icon[data-kind="archive"] { color: #92400e; }
+.fm-kind-icon[data-kind="doc"] { color: #1d6fd0; }
+.fm-kind-icon[data-kind="audio"] { color: #be185d; }
+.fm-kind-icon[data-kind="video"] { color: #7c3aed; }
+.fm-kind-icon[data-kind="app"] { color: #15803d; }
 .fm-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fm-inline-input {
   flex: 1 1 auto;
@@ -167,13 +167,13 @@ const GRID_CSS = `
   justify-content: center;
 }
 .fm-gthumb .fm-kind-icon { display: inline-flex; }
-.fm-kind-icon[data-kind="folder"] { color: #e8b64c; }
-.fm-kind-icon[data-kind="image"] { color: #6cc7ff; }
-.fm-kind-icon[data-kind="archive"] { color: #c7a2ff; }
-.fm-kind-icon[data-kind="doc"] { color: #9dc8f2; }
-.fm-kind-icon[data-kind="audio"] { color: #f08fb0; }
-.fm-kind-icon[data-kind="video"] { color: #b39dff; }
-.fm-kind-icon[data-kind="app"] { color: #8ce39b; }
+.fm-kind-icon[data-kind="folder"] { color: #d99b1c; }
+.fm-kind-icon[data-kind="image"] { color: #0e7490; }
+.fm-kind-icon[data-kind="archive"] { color: #92400e; }
+.fm-kind-icon[data-kind="doc"] { color: #1d6fd0; }
+.fm-kind-icon[data-kind="audio"] { color: #be185d; }
+.fm-kind-icon[data-kind="video"] { color: #7c3aed; }
+.fm-kind-icon[data-kind="app"] { color: #15803d; }
 .fm-gbadge {
   position: absolute;
   right: 4px;

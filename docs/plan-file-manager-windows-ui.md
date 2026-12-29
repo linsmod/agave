@@ -5,6 +5,7 @@
 > 约束：只改应用层（`web/apps/file-manager/*`）与 wb 通用控件；闭包由 `scripts/dist-app.mjs` 固定。
 > 验收结果：virtual 自测 35/35 通过；`tools/run_file_manager_example_test.ps1` native 自测 20/20 通过。
 > 实现补充：列表与网格均走行内重命名/新建；网格能力由通用控件 AssetGrid 扩展提供（`renderCell` 自定义格内容、`styleText` shadow 样式注入、`scrollTo` 虚拟窗口定位，与 ListView 对齐），闭包已从 `E:\gitee-repos\wb` 刷新并校验一致。
+> 主题：file-manager 在 `file-manager.css` 内以应用级作用域覆写 `--wb-*` 令牌为 Windows 11 浅色配色（白底 `#ffffff`、浅灰面板 `#f3f3f3`、系统蓝 `#0067c0`、深色文字 `#1b1b1b`），不改 wb 默认主题；文件类型图标同步改为浅底可读色。
 > 宿主若提供 `host.clipboard.writeFiles/readFiles` 则复制/剪切同步系统剪贴板，未提供时静默退回内部剪贴板。
 
 ## 1. 为什么要改

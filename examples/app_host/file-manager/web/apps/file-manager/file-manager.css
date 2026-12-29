@@ -3,23 +3,67 @@
  * ------------------------------------------------------------------
  * 只负责"应用自己的 DOM"：顶部命令栏 + 地址栏、单导航窗格、列头、按需的
  * 详细信息窗格与操作记录抽屉、状态栏附加区、浮层容器与窄屏回退。
- * 控件外观仍在各自 Shadow DOM 里，这里不碰；颜色/尺寸走 --wb-*，仅在本应用
- * 作用域内把强调色换成 Windows 深色主题的蓝色。
+ * 控件外观仍在各自 Shadow DOM 里，这里不碰；颜色/尺寸走 --wb-*。
+ *
+ * 主题：文件管理器自带 Windows 11 浅色主题（覆盖 WB 默认深色令牌），
+ * 只在本应用页面的 :root / 外壳作用域生效，不改 wb 库的默认主题。
  */
 
 html, body { height: 100%; }
 [hidden] { display: none !important; }
+
+/* ── Windows 11 浅色配色（WB 令牌覆写，作用域仅本应用） ───────── */
+
+:root,
+:root[data-lum],
+[data-wb-shell],
+[data-wb-shell][data-lum],
+#wb-app {
+  color-scheme: light;
+
+  /* 强调色：Windows 11 浅色系统蓝 */
+  --wb-accent: #0067c0;
+  --wb-accent-hi: #005fb8;
+  --wb-accent-dim: rgba(0, 103, 192, 0.14);
+  --wb-accent-line: rgba(0, 103, 192, 0.42);
+  --wb-on-accent: #ffffff;
+
+  --wb-info: #0067c0;
+  --wb-info-dim: rgba(0, 103, 192, 0.10);
+  --wb-danger: #c42b1c;
+  --wb-danger-dim: rgba(196, 43, 28, 0.10);
+  --wb-ok: #0f7b0f;
+
+  --wb-focus: #0067c0;
+  --wb-focus-dim: rgba(0, 103, 192, 0.22);
+
+  /* 表面：内容纯白，命令栏/导航/面板浅灰；悬停与按压逐级加深 */
+  --wb-bg-0: #ffffff;
+  --wb-bg-1: #f3f3f3;
+  --wb-bg-2: #f2f2f2;
+  --wb-bg-3: #e8e8e8;
+  --wb-bg-4: #dcdcdc;
+  --wb-bg-5: #bfbfbf;
+
+  --wb-line: #e0e0e0;
+  --wb-line-2: #c8c8c8;
+
+  --wb-txt: #1b1b1b;
+  --wb-txt-2: #3b3b3b;
+  --wb-txt-3: #616161;
+  --wb-txt-4: #8a8a8a;
+
+  --wb-stage-1: #ffffff;
+  --wb-stage-2: #ffffff;
+  --wb-stage-3: #ffffff;
+  --wb-stage-fog: #ffffff;
+}
 
 /* ── 外壳栅格覆写：top/bottom 自适应高度，右列随详情面板收起 ── */
 
 #wb-app,
 [data-wb-shell] {
   --wb-lib-w: 224px;
-  --wb-accent: #4cc2ff;
-  --wb-accent-hi: #7fd4ff;
-  --wb-accent-dim: rgba(76, 194, 255, .18);
-  --wb-accent-line: rgba(76, 194, 255, .55);
-  --wb-on-accent: #0a1a24;
   grid-template-columns: var(--wb-lib-w) minmax(0, 1fr) auto;
   grid-template-rows: auto minmax(0, 1fr) auto var(--wb-status-h);
   grid-template-areas:
@@ -146,9 +190,9 @@ html, body { height: 100%; }
   align-items: center;
   height: 32px;
   padding: 0 4px;
-  border: 1px solid var(--wb-line);
+  border: 1px solid var(--wb-line-2);
   border-radius: 6px;
-  background: var(--wb-bg-2);
+  background: var(--wb-bg-0);
   overflow: hidden;
 }
 .fm-addr:focus-within { border-color: var(--wb-accent-line); }
@@ -464,13 +508,13 @@ html, body { height: 100%; }
   display: inline-flex;
   color: var(--wb-txt-3);
 }
-.fm-preview-icon[data-kind="folder"] { color: #e8b64c; }
-.fm-preview-icon[data-kind="image"] { color: #6cc7ff; }
-.fm-preview-icon[data-kind="archive"] { color: #c7a2ff; }
-.fm-preview-icon[data-kind="doc"] { color: #9dc8f2; }
-.fm-preview-icon[data-kind="audio"] { color: #f08fb0; }
-.fm-preview-icon[data-kind="video"] { color: #b39dff; }
-.fm-preview-icon[data-kind="app"] { color: #8ce39b; }
+.fm-preview-icon[data-kind="folder"] { color: #d99b1c; }
+.fm-preview-icon[data-kind="image"] { color: #0e7490; }
+.fm-preview-icon[data-kind="archive"] { color: #92400e; }
+.fm-preview-icon[data-kind="doc"] { color: #1d6fd0; }
+.fm-preview-icon[data-kind="audio"] { color: #be185d; }
+.fm-preview-icon[data-kind="video"] { color: #7c3aed; }
+.fm-preview-icon[data-kind="app"] { color: #15803d; }
 .fm-preview-name {
   max-width: 100%;
   color: var(--wb-txt);
