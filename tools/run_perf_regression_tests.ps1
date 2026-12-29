@@ -1,0 +1,99 @@
+# tools/run_perf_regression_tests.ps1
+#
+# Pixel/dirty invariants for the performance pipeline work (docs/plan-performance.md).
+# These are deterministic: they assert *what was repainted* and that the
+# fast paths produce exactly the same final pixels as the full-repaint path,
+# never wall-clock timings.
+#
+#   scroll_steps   AGB_SCROLL_BLIT=1 and =0 must give identical pixels after
+#                  40 progressive scroll steps, and the dirty log must show a
+#                  scroll-classified, narrow-band repaint (not the full viewport).
+#   gradient_band  AGB_GRADIENT_BAND=1 and =0 must give identical pixels after a
+#                  partial (scrolled) repaint of a long linear-gradient page.
+#
+# Usage:
+#   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
+
+param(
+    [string]$BuildDir = 'build-zig-native'
+)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $root "$BuildDir\agave_shell.exe"
+if (-not (Test-Path $exe)) { throw "agave_shell.exe not found: $exe" }
+
+$scrollUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_scroll.html') -replace '\\', '/')
+$gradUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_gradient_overlay.html') -replace '\\', '/')
+$runDir = Join-Path $root "$BuildDir\perf-runs"
+New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+
+$failures = 0
+function Check([string]$Name, [bool]$Ok, [string]$Detail) {
+    if ($Ok) { Write-Host "PASS  $Name" }
+    else { $script:failures++; Write-Host "FAIL  $Name"; if ($Detail) { Write-Host "      $Detail" } }
+}
+
+function RunProbe {
+    param([string]$Name, [string]$Url, [hashtable]$Env, [string]$Shot = '')
+    $dir = Join-Path $runDir $Name
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $log = Join-Path $dir 'probe.log'
+    $cliArgs = @('--probe', $Url, '--resize', '1000x700', '--wait', '1500', '--settle', '200',
+              '--timeout', '12000')
+    if ($Shot) { $cliArgs += @('--shot', $Shot) }
+    $old = @{}
+    foreach ($k in $Env.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $Env[$k]) }
+    $oldU = [Environment]::GetEnvironmentVariable('AGB_USERDATA')
+    [Environment]::SetEnvironmentVariable('AGB_USERDATA', $dir)
+    Push-Location $dir
+    try {
+        & $exe @cliArgs *> $log
+        $code = $LASTEXITCODE
+    } finally {
+        Pop-Location
+        [Environment]::SetEnvironmentVariable('AGB_USERDATA', $oldU)
+        foreach ($k in $old.Keys) { [Environment]::SetEnvironmentVariable($k, $old[$k]) }
+    }
+    $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    $shotPath = if ($Shot) { Join-Path $dir $Shot } else { '' }
+    return [pscustomobject]@{
+        Code = $code
+        Log = $text
+        Shot = $shotPath
+    }
+}
+
+# --- scroll_steps -------------------------------------------------------------
+$s1 = RunProbe -Name 'scroll_steps_blit' -Url "${scrollUrl}?steps=40" -Env @{ AGB_SCROLL_BLIT = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+$s0 = RunProbe -Name 'scroll_steps_full' -Url "${scrollUrl}?steps=40" -Env @{ AGB_SCROLL_BLIT = '0'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+Check 'scroll_steps: probes exit 0 with screenshots' ($s1.Code -eq 0 -and $s0.Code -eq 0 -and (Test-Path $s1.Shot) -and (Test-Path $s0.Shot)) "codes $($s1.Code)/$($s0.Code)"
+if ((Test-Path $s1.Shot) -and (Test-Path $s0.Shot)) {
+    $h1 = (Get-FileHash $s1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $s0.Shot -Algorithm SHA256).Hash
+    Check 'scroll_steps: blit pixels == full-repaint pixels' ($h1 -eq $h0) "hashes differ"
+}
+$scrollLines = @([regex]::Matches($s1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value })
+$scrollFast = @($scrollLines | Where-Object {
+    $_ -match 'kinds=[^\s]*\+scroll' -and $_ -match 'clips=2' -and
+    ($_ -match 'clipsum=(\d+)' -and [int]$Matches[1] -lt 40000)
+})
+Check 'scroll_steps: exposed strip uses narrow scroll clip' ($scrollFast.Count -gt 0) "dirty lines: $($scrollLines.Count), last: $($scrollLines | Select-Object -Last 1)"
+
+# --- gradient_band ------------------------------------------------------------
+$g1 = RunProbe -Name 'gradient_band_on' -Url "${gradUrl}?scroll=777" -Env @{ AGB_GRADIENT_BAND = '1' } -Shot 'shot.bmp'
+$g0 = RunProbe -Name 'gradient_band_off' -Url "${gradUrl}?scroll=777" -Env @{ AGB_GRADIENT_BAND = '0' } -Shot 'shot.bmp'
+Check 'gradient_band: probes exit 0 with screenshots' ($g1.Code -eq 0 -and $g0.Code -eq 0 -and (Test-Path $g1.Shot) -and (Test-Path $g0.Shot)) "codes $($g1.Code)/$($g0.Code)"
+if ((Test-Path $g1.Shot) -and (Test-Path $g0.Shot)) {
+    $h1 = (Get-FileHash $g1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $g0.Shot -Algorithm SHA256).Hash
+    Check 'gradient_band: banded pixels == full-shape pixels' ($h1 -eq $h0) "hashes differ"
+}
+
+if ($failures -gt 0) {
+    Write-Host "PERF REGRESSION FAILED ($failures)"
+    exit 1
+}
+Write-Host 'PERF REGRESSION PASS'
+exit 0

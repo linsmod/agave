@@ -10,6 +10,7 @@ build-zig-native/
 build-zig-release/
 build-zig-curl/
 build-zig-noant/
+build-perf/
 *.log
 bt.log
 

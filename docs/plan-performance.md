@@ -1,0 +1,84 @@
+# plan-performance: 渲染管线性能分支
+
+最后核对：2026-12-29（分支 `performance`，基线 `a0036735`）
+
+## 目标
+
+在不引入 `master` 上 `a0036735` 之后 5 个提交（rAF 原生化 / 页面背景 tile16）的前提下，
+从 **dirty 分类**、**滚动合成** 与 **绘制裁剪** 出发，把常见页面的每帧重绘成本从
+"整视口/整文档"降到与脏区成正比。
+
+验收口径：同一台机器、Release 构建、`agave_shell --probe` 无头、1000x700 视口；
+用 `AGB_DIRTY_LOG=1` 统计每帧 `paint=`、`clipsum=` 与 `kinds=`，并做禁用快路径的
+逐像素对拍。
+
+## 基线（commit a0036735，未改动时）
+
+| 场景 | 每帧 paint 中位数 | 脏区/裁剪 | rAF 帧率 |
+|---|---|---|---|
+| `perf_scroll.html` 每帧滚动 13px | 4.2–4.3 ms | clips=1 clipsum=700000（整视口） | 47–51 |
+| `perf_gradient_overlay.html` 小方块移动（长渐变背景） | 15.1 ms | 整视口 | 31.6 |
+| `perf_text_move.html` 小段落局部变色 | 0.2 ms | 窄条 | 51.8 |
+| `perf_text_move.html` 整页文字重绘（body 颜色变化） | 9.1 ms（layout 另 3.0ms） | clips=1 clipsum=689500 | 31.8 |
+
+## 已落地改动
+
+### 1. dirty 分类与裁剪合并改进（WebView）
+
+- `WebView` 增加 `DirtyKind`：`content / layout / scroll / host / overlay / full`，
+  `updateRectWithKind()` 在 `AGB_DIRTY_LOG` 的 `[dirty]` 行输出 `kinds=` 位图，
+  并在 `AGB_RECTS_LOG` 的 `[dr]` 行标出 `kind=`。滚动视口、host 显式脏区、
+  普通重绘分别归类。
+- `buildPaintClips` 的 x 合并增加**面积膨胀限制**：两个只在边界相邻的矩形
+  （滚动露出的 985x13 条 + 15x700 滚动条）不再被合成 1000x700 的包围盒。
+  透明内容也不会因矩形重叠被二次绘制（重叠矩形仍强制合并）。
+
+### 2. 滚动合成快路径（WebView::scrollRect）
+
+原来 `scrollRect` 只是把整个视口标脏。现在：
+
+- 在 host 表面内按 `(sx, sy)` 用行级 `memmove` 搬运已绘制像素（按方向选行序避免自覆盖）；
+- 只把新露出的上/下/左/右条带标为 `DirtyScroll`；
+- 有 fixed/sticky 内容（`ScrollView::isStaticBackground()`）、打开中的弹层、非 32 位表面或
+  `AGB_SCROLL_BLIT=0` 时自动回退到整帧重绘，保证语义不变。
+
+### 3. 渐变背景按可见带栅格化（RenderBox）
+
+picasso 的渐变画刷忽略 context clip，原来一个长文档的渐变背景每帧都会按整个
+box（含文档高度）重新栅格化。现在无 border-radius 的矩形渐变只填充与
+`paintInfo` 可见带相交后的 `drawShape`（渐变坐标本身是绝对的，像素结果不变）；
+`AGB_GRADIENT_BAND=0` 可关闭做对拍。
+
+## 结果（同机、同页、1000x700、Release）
+
+| 场景 | 改前 | 改后 | 倍数 |
+|---|---|---|---|
+| 滚动每帧 paint | 4.2–4.3 ms | **0.5 ms** | ~8.4x |
+| 滚动每帧裁剪面积 | 700000（整视口） | **23305**（985x13 + 15x700） | ~30x |
+| 滚动 200 轮引擎 update 累计耗时 | 706 ms | **158 ms** | ~4.5x |
+| 渐变+小方块移动 paint | 15.1 ms | **0.3 ms** | ~50x |
+| 渐变+小方块移动 rAF fps | 31.6 | **52.2** | +65% |
+
+像素一致性：
+- `perf_scroll.html?steps=40` 在 `AGB_SCROLL_BLIT=1` / `=0` 下截图逐字节一致；
+- `perf_gradient_overlay.html?scroll=777` 在 `AGB_GRADIENT_BAND=1` / `=0` 下截图逐字节一致。
+
+说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
+数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
+累计耗时为判据，像素一致性由 `run_perf_regression_tests.ps1` 单独断言。
+
+## 入口与回归
+
+- 复现基线/测量：`tools/pages/perf/perf_drive.js` + 三个 perf 页面，
+  `AGB_DIRTY_LOG=1` 解析 `[dirty]` 行的 `paint=` / `clipsum=` / `kinds=`。
+- 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
+  （约 5 s，无时间敏感断言）。
+- 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1` 配合 `--shot`；
+  滚动条/固定层/弹层路径回退整帧重绘。
+
+## 下一轮候选
+
+1. dirty kind 继续下沉到 `RenderObject/RenderLayer`（区分 layout/overlay/decode），
+   并给滚动暴露条以外的局部更新加 tile 级脏集。
+2. 静态层离屏缓存（页面背景/固定头/滚动容器），滚动与变换动画只改合成参数。
+3. 文字整页重绘的 glyph 位图缓存（当前整页文字 9.1ms paint + 3.0ms layout 仍是最大头）。
