@@ -328,4 +328,14 @@ void painter::render_glyphs_raster(context_state* state, raster_adapter& raster,
     }
 }
 
+void painter::render_glyph_gray(context_state* state, const font_adapter* font)
+{
+    m_impl->set_alpha(state->alpha);
+    m_impl->set_composite(state->composite);
+    m_impl->set_font_fill_color(state->font_fcolor);
+
+    gray_storage& gray = const_cast<font_adapter*>(font)->gray_adaptor();
+    m_impl->apply_gray_text_fill(gray.get_storage());
+}
+
 }

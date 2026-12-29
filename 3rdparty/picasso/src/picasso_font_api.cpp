@@ -4,6 +4,8 @@
  * Contact: onecoolx@gmail.com
  */
 
+#include <stdio.h>
+#include <stdlib.h>
 #include "common.h"
 #include "device.h"
 
@@ -64,6 +66,30 @@ static bool inline create_device_font(ps_context* ctx)
     } else {
         return false;
     }
+}
+
+/* The antialias glyph coverage cache replays a glyph's scanlines at an integer
+ * offset, so it is only valid for plain axis-aligned text at the default
+ * antialias settings; anything else keeps the outline path. */
+static bool inline can_use_gray_glyph_cache(ps_context* ctx)
+{
+    if (!ctx || !ctx->state || !ctx->fonts || !ctx->fonts->current_font() || !ctx->canvas) {
+        return false;
+    }
+    const picasso::trans_affine& tm = ctx->text_matrix;
+    if (tm.sx() != FLT_TO_SCALAR(1.0f) || tm.sy() != FLT_TO_SCALAR(1.0f)
+        || tm.shx() != 0 || tm.shy() != 0 || tm.tx() != 0 || tm.ty() != 0) {
+        return false;
+    }
+    const picasso::trans_affine& wm = ctx->state->world_matrix;
+    if (wm.sx() != FLT_TO_SCALAR(1.0f) || wm.sy() != FLT_TO_SCALAR(1.0f)
+        || wm.shx() != 0 || wm.shy() != 0) {
+        return false;
+    }
+    if (!ctx->state->antialias || ctx->state->gamma != FLT_TO_SCALAR(1.0f)) {
+        return false;
+    }
+    return true;
 }
 
 static inline void _add_glyph_to_path(ps_context* ctx, picasso::graphic_path& path)
@@ -299,6 +325,9 @@ void PICAPI ps_text_out_length(ps_context* ctx, float x, float y, const char* te
 
     if (create_device_font(ctx)) {
         gy += ctx->fonts->current_font()->ascent();
+        bool gray_ok = can_use_gray_glyph_cache(ctx);
+        scalar wtx = gray_ok ? ctx->state->world_matrix.tx() : 0;
+        scalar wty = gray_ok ? ctx->state->world_matrix.ty() : 0;
 
         const char* p = text;
         while (*p && len) {
@@ -308,8 +337,19 @@ void PICAPI ps_text_out_length(ps_context* ctx, float x, float y, const char* te
                 if (ctx->font_kerning) {
                     ctx->fonts->current_font()->add_kerning(&gx, &gy);
                 }
-                if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
-                    ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                if (gray_ok) {
+                    int gr = ctx->fonts->current_font()->prepare_gray_glyph(glyph, gx, gy, wtx, wty);
+                    if (gr > 0) {
+                        ctx->canvas->p->render_glyph_gray(ctx->state, ctx->fonts->current_font());
+                    } else if (gr < 0) {
+                        if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
+                            ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                        }
+                    }
+                } else {
+                    if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
+                        ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                    }
                 }
 
                 gx += glyph->advance_x;
@@ -340,6 +380,9 @@ void PICAPI ps_wide_text_out_length(ps_context* ctx, float x, float y, const ps_
 
     if (create_device_font(ctx)) {
         gy += ctx->fonts->current_font()->ascent();
+        bool gray_ok = can_use_gray_glyph_cache(ctx);
+        scalar wtx = gray_ok ? ctx->state->world_matrix.tx() : 0;
+        scalar wty = gray_ok ? ctx->state->world_matrix.ty() : 0;
 
         const ps_uchar16* p = text;
         while (*p && len) {
@@ -349,8 +392,19 @@ void PICAPI ps_wide_text_out_length(ps_context* ctx, float x, float y, const ps_
                 if (ctx->font_kerning) {
                     ctx->fonts->current_font()->add_kerning(&gx, &gy);
                 }
-                if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
-                    ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                if (gray_ok) {
+                    int gr = ctx->fonts->current_font()->prepare_gray_glyph(glyph, gx, gy, wtx, wty);
+                    if (gr > 0) {
+                        ctx->canvas->p->render_glyph_gray(ctx->state, ctx->fonts->current_font());
+                    } else if (gr < 0) {
+                        if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
+                            ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                        }
+                    }
+                } else {
+                    if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
+                        ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                    }
                 }
 
                 gx += glyph->advance_x;
@@ -565,14 +619,28 @@ void PICAPI ps_show_glyphs(ps_context* ctx, float x, float y, ps_glyph* g, unsig
 
     if (create_device_font(ctx)) {
         gy += ctx->fonts->current_font()->ascent();
+        bool gray_ok = can_use_gray_glyph_cache(ctx);
+        scalar wtx = gray_ok ? ctx->state->world_matrix.tx() : 0;
+        scalar wty = gray_ok ? ctx->state->world_matrix.ty() : 0;
         for (unsigned int i = 0; i < len; i++) {
             const picasso::glyph* glyph = (const picasso::glyph*)g[i].glyph;
             if (glyph) {
                 if (ctx->font_kerning) {
                     ctx->fonts->current_font()->add_kerning(&gx, &gy);
                 }
-                if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
-                    ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                if (gray_ok) {
+                    int gr = ctx->fonts->current_font()->prepare_gray_glyph(glyph, gx, gy, wtx, wty);
+                    if (gr > 0) {
+                        ctx->canvas->p->render_glyph_gray(ctx->state, ctx->fonts->current_font());
+                    } else if (gr < 0) {
+                        if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
+                            ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                        }
+                    }
+                } else {
+                    if (ctx->fonts->current_font()->generate_raster(glyph, gx, gy)) {
+                        ctx->canvas->p->render_glyph(ctx->state, ctx->raster, ctx->fonts->current_font(), glyph->type);
+                    }
                 }
 
                 gx += glyph->advance_x;

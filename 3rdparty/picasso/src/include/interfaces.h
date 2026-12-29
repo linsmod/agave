@@ -145,6 +145,8 @@ public:
 
     // FIXME: own mono storage implements needed!
     virtual void apply_mono_text_fill(void* storage) = 0;
+    // cached antialias (grayscale coverage) glyph scanlines
+    virtual void apply_gray_text_fill(void* storage) = 0;
 
     // clear
     virtual void apply_clear(const rgba& c) = 0;
@@ -207,6 +209,15 @@ public:
     virtual void* create_storage(byte* buf, unsigned int len, scalar x, scalar y) = 0;
     virtual void destroy_storage(void*) = 0;
     virtual void translate_storage(void*, scalar x, scalar y) = 0;
+
+    // antialias glyph coverage cache: serialized gray scanline storage view
+    virtual void* create_gray_storage(byte* buf, unsigned int len, scalar x, scalar y) = 0;
+    virtual void destroy_gray_storage(void*) = 0;
+    // Rasterize a serialized outline glyph (count + serialized graphic_path,
+    // i.e. glyph::data) once into serialized antialias scanlines relative to
+    // the glyph origin. Returns a mem_malloc'ed buffer in *out_data.
+    virtual bool rasterize_gray_glyph(const byte* path_data, unsigned int path_size,
+                                      byte** out_data, unsigned int* out_size) = 0;
 protected:
     abstract_font_adapter() {}
 private:

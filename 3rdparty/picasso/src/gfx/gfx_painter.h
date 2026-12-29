@@ -109,6 +109,7 @@ public:
     virtual void apply_fill(abstract_raster_adapter* raster);
     virtual void apply_text_fill(abstract_raster_adapter* rs, text_style style);
     virtual void apply_mono_text_fill(void* storage);
+    virtual void apply_gray_text_fill(void* storage);
     virtual void apply_clear(const rgba& c);
     virtual void apply_clip_path(const vertex_source& v, int rule, const trans_affine* mtx);
     virtual void apply_clip_device(const rect_s& rc, scalar xoffset, scalar yoffset);
@@ -437,6 +438,16 @@ inline void gfx_painter<Pixfmt>::apply_mono_text_fill(void* storage)
     ren_solid.color(m_font_fill_color);
     gfx_serialized_scanlines_adaptor_bin::embedded_scanline sl;
     gfx_render_scanlines(*storage_bin, sl, ren_solid);
+}
+
+template <typename Pixfmt>
+inline void gfx_painter<Pixfmt>::apply_gray_text_fill(void* storage)
+{
+    gfx_serialized_scanlines_adaptor_aa_u8* storage_aa = (gfx_serialized_scanlines_adaptor_aa_u8*)storage;
+    renderer_solid_type ren_solid(m_rb);
+    ren_solid.color(m_font_fill_color);
+    gfx_serialized_scanlines_adaptor_aa_u8::embedded_scanline sl;
+    gfx_render_scanlines(*storage_aa, sl, ren_solid);
 }
 
 template <typename Pixfmt>

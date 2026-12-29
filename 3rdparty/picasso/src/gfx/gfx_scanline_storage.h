@@ -623,6 +623,11 @@ public:
         return m_ptr < m_end;
     }
 
+    int x(void) const { return m_dx; }
+    int y(void) const { return m_dy; }
+    void setX(int x) { m_dx = x; }
+    void setY(int y) { m_dy = y; }
+
     int min_x(void) const { return m_min_x; }
     int min_y(void) const { return m_min_y; }
     int max_x(void) const { return m_max_x; }

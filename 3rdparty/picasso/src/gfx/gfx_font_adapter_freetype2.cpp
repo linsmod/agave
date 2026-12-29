@@ -82,6 +82,7 @@ public:
     picasso::graphic_path cur_font_path;
     gfx_scanline_storage_bin cur_font_scanlines_bin;
     gfx_serialized_scanlines_adaptor_bin cur_font_storage_bin;
+    gfx_serialized_scanlines_adaptor_aa_u8 cur_font_storage_gray;
 };
 
 gfx_font_adapter::gfx_font_adapter(const char* name, int charset, scalar size, scalar weight,
@@ -544,6 +545,26 @@ void gfx_font_adapter::translate_storage(void* storage, scalar x, scalar y)
     int oy = sd->y();
     sd->setX(ox + SCALAR_TO_INT(Ceil(x)));
     sd->setY(oy + SCALAR_TO_INT(Ceil(y)));
+}
+
+void* gfx_font_adapter::create_gray_storage(byte* buf, unsigned int len, scalar x, scalar y)
+{
+    m_impl->cur_font_storage_gray.init(buf, len, SCALAR_TO_FLT(x), SCALAR_TO_FLT(y));
+    return (void*)&m_impl->cur_font_storage_gray;
+}
+
+void gfx_font_adapter::destroy_gray_storage(void*)
+{
+    // do nothing: the view points into the cached serialized scanlines
+}
+
+bool gfx_font_adapter::rasterize_gray_glyph(const byte* path_data, unsigned int path_size,
+                                            byte** out_data, unsigned int* out_size)
+{
+    // The antialias coverage cache is implemented for the win32 adapter only;
+    // FreeType builds keep using the outline path.
+    (void)path_data; (void)path_size; (void)out_data; (void)out_size;
+    return false;
 }
 
 scalar gfx_font_adapter::height(void) const

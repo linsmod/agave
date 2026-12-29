@@ -1,6 +1,6 @@
 # plan-performance: 渲染管线性能分支
 
-最后核对：2026-12-29（分支 `performance`，基线 `a0036735`）
+最后核对：2026-12-30（分支 `performance`，基线 `a0036735`）
 
 ## 目标
 
@@ -49,6 +49,16 @@ box（含文档高度）重新栅格化。现在无 border-radius 的矩形渐�
 `paintInfo` 可见带相交后的 `drawShape`（渐变坐标本身是绝对的，像素结果不变）；
 `AGB_GRADIENT_BAND=0` 可关闭做对拍。
 
+### 4. 抗锯齿字形覆盖缓存（picasso）
+
+整页文字重绘时，outline 字形每帧都要重新做路径曲线展开 + AA 扫描线栅格化。
+现在为每个 `font_adapter` 增加有界的字形覆盖缓存（256 桶哈希，上限 4096 个字形）：
+首次遇到某个字形时用 `gfx_rasterizer_scanline_aa` 在字形原点栅格化一次并序列化
+AA 扫描线；之后每帧只把缓存视图平移到整数设备坐标（`apply_gray_text_fill`），
+免去曲线展开与栅格化。仅在无文字矩阵、无 world 平移/缩放（轴对齐纯平移）、
+开启抗锯齿且 gamma=1 时启用；字形位置非整数、非 outline 字形或缓存满时对该字形
+回退到原 outline/mono 路径，不影响原有渲染语义。`AGB_GLYPH_CACHE=0` 可整体关闭对拍。
+
 ## 结果（同机、同页、1000x700、Release）
 
 | 场景 | 改前 | 改后 | 倍数 |
@@ -58,10 +68,14 @@ box（含文档高度）重新栅格化。现在无 border-radius 的矩形渐�
 | 滚动 200 轮引擎 update 累计耗时 | 706 ms | **158 ms** | ~4.5x |
 | 渐变+小方块移动 paint | 15.1 ms | **0.3 ms** | ~50x |
 | 渐变+小方块移动 rAF fps | 31.6 | **52.2** | +65% |
+| `perf_text_move.html#full` 整页文字重绘 paint | 7.8–7.9 ms | **1.3–1.4 ms** | ~5.8x |
 
 像素一致性：
 - `perf_scroll.html?steps=40` 在 `AGB_SCROLL_BLIT=1` / `=0` 下截图逐字节一致；
-- `perf_gradient_overlay.html?scroll=777` 在 `AGB_GRADIENT_BAND=1` / `=0` 下截图逐字节一致。
+- `perf_gradient_overlay.html?scroll=777` 在 `AGB_GRADIENT_BAND=1` / `=0` 下截图逐字节一致；
+- `perf_text_move.html#full` 在 `AGB_GLYPH_CACHE=1` / `=0` 下截图仅抗锯齿覆盖有 ±1 舍入
+  差异（8159/700000 像素，99.9% 为 ±1，极少数字形重叠处 ≤21），由
+  `run_perf_regression_tests.ps1` 的 `glyph_cache` 项按容差断言。
 
 说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
 数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
@@ -73,12 +87,14 @@ box（含文档高度）重新栅格化。现在无 border-radius 的矩形渐�
   `AGB_DIRTY_LOG=1` 解析 `[dirty]` 行的 `paint=` / `clipsum=` / `kinds=`。
 - 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
   （约 5 s，无时间敏感断言）。
-- 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1` 配合 `--shot`；
-  滚动条/固定层/弹层路径回退整帧重绘。
+- 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`
+  配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
 
 ## 下一轮候选
 
 1. dirty kind 继续下沉到 `RenderObject/RenderLayer`（区分 layout/overlay/decode），
    并给滚动暴露条以外的局部更新加 tile 级脏集。
 2. 静态层离屏缓存（页面背景/固定头/滚动容器），滚动与变换动画只改合成参数。
-3. 文字整页重绘的 glyph 位图缓存（当前整页文字 9.1ms paint + 3.0ms layout 仍是最大头）。
+3. ~~文字整页重绘的 glyph 位图缓存~~（已落地：paint 7.8→1.3ms；剩余大头是
+   layout 侧的样式/排版 7ms 与逐字形 `render_glyph_gray` 调用开销，可考虑字形合并
+   span 或命中后直接 blit 的整行缓存）。

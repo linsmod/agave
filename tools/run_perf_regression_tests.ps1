@@ -10,6 +10,9 @@
 #                  scroll-classified, narrow-band repaint (not the full viewport).
 #   gradient_band  AGB_GRADIENT_BAND=1 and =0 must give identical pixels after a
 #                  partial (scrolled) repaint of a long linear-gradient page.
+#   glyph_cache    AGB_GLYPH_CACHE=1 and =0 must render the same text within
+#                  antialias rounding (per-channel delta <= 32 on < 2% of pixels)
+#                  after a full-page text repaint.
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -26,6 +29,7 @@ if (-not (Test-Path $exe)) { throw "agave_shell.exe not found: $exe" }
 
 $scrollUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_scroll.html') -replace '\\', '/')
 $gradUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_gradient_overlay.html') -replace '\\', '/')
+$textUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_text_move.html') -replace '\\', '/') + '#full'
 $runDir = Join-Path $root "$BuildDir\perf-runs"
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
@@ -89,6 +93,31 @@ if ((Test-Path $g1.Shot) -and (Test-Path $g0.Shot)) {
     $h1 = (Get-FileHash $g1.Shot -Algorithm SHA256).Hash
     $h0 = (Get-FileHash $g0.Shot -Algorithm SHA256).Hash
     Check 'gradient_band: banded pixels == full-shape pixels' ($h1 -eq $h0) "hashes differ"
+}
+
+# --- glyph_cache --------------------------------------------------------------
+# The cached AA scanline replay rasterizes at the glyph origin and translates by
+# an integer offset, so coverage can differ from the outline path by +-1 (and a
+# little more where glyphs overlap). Assert both stay visually identical.
+$g1 = RunProbe -Name 'glyph_cache_on' -Url $textUrl -Env @{ AGB_GLYPH_CACHE = '1' } -Shot 'shot.bmp'
+$g0 = RunProbe -Name 'glyph_cache_off' -Url $textUrl -Env @{ AGB_GLYPH_CACHE = '0' } -Shot 'shot.bmp'
+Check 'glyph_cache: probes exit 0 with screenshots' ($g1.Code -eq 0 -and $g0.Code -eq 0 -and (Test-Path $g1.Shot) -and (Test-Path $g0.Shot)) "codes $($g1.Code)/$($g0.Code)"
+if ((Test-Path $g1.Shot) -and (Test-Path $g0.Shot)) {
+    $b1 = [System.IO.File]::ReadAllBytes($g1.Shot)
+    $b0 = [System.IO.File]::ReadAllBytes($g0.Shot)
+    if ($b1.Length -ne $b0.Length -or $b1.Length -le 54) {
+        Check 'glyph_cache: pixels match outline path within AA rounding' $false "size $($b1.Length) vs $($b0.Length)"
+    } else {
+        $maxDelta = 0
+        $diffPx = 0
+        $totalPx = [int](($b1.Length - 54) / 4)
+        for ($i = 54; $i -lt $b1.Length; $i += 4) {
+            $d = [Math]::Max([Math]::Abs([int]$b1[$i] - [int]$b0[$i]), [Math]::Max([Math]::Abs([int]$b1[$i + 1] - [int]$b0[$i + 1]), [Math]::Abs([int]$b1[$i + 2] - [int]$b0[$i + 2])))
+            if ($d -gt 0) { $diffPx++; if ($d -gt $maxDelta) { $maxDelta = $d } }
+        }
+        $frac = $diffPx / $totalPx
+        Check 'glyph_cache: pixels match outline path within AA rounding' ($maxDelta -le 32 -and $frac -lt 0.02) "maxDelta $maxDelta diffPx $diffPx/$totalPx"
+    }
 }
 
 if ($failures -gt 0) {
