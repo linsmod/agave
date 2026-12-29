@@ -55,6 +55,7 @@
 | [plan-window-frame.md](plan-window-frame.md) | **app_host 窗口外框形态（window.frame）设计与实施记录**：`custom` 无边框自绘 vs `system` 原生标题栏/系统按钮、四个窗口约束、`window.open` 覆盖与只读 `frame`、dyTest 适配（M11 已完成） | 需要原生窗口外框 / 自绘标题栏 / 禁用关闭或最大化 |
 | [plan-app-host-sdk.md](plan-app-host-sdk.md) | **app_host 本机 npm SDK 计划**：仓库内 `npm run build/link/package/test`、仓库外 `agave-app` dev/pack、包结构与验收 | 仓库外应用集成 app_host / 用 npm 方式开发与打包 |
 | [plan-app-host-sdk-v02.md](plan-app-host-sdk-v02.md) | **app_host SDK v0.2 文件管理器产品化能力**：fs.openRoot/volumes/knownRoots/trash、rich stat/list、结构化错误码、shell.openPath、clipboard 文件读写；file-manager 对接 | 推进 SDK 增量 / file-manager 产品化 |
+| [plan-app-host-sdk-v03.md](plan-app-host-sdk-v03.md) | **app_host SDK v0.3 异步文件任务**：copy/move/remove 后台执行、进度事件、AbortSignal 取消与部分目标清理；file-manager 进度条/取消/冲突策略 | 推进 SDK 增量 / file-manager 产品化 |
 | [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md) | **Electron 应用渐进迁移计划**：逐应用盘点/补契约/新入口验收/切换默认入口/兼容层收敛，含 API 映射表与验收清单 | 存量 Electron 应用升级到新 API |
 | [arch-app-host-api.md](arch-app-host-api.md) | **app_host 原生 API 参考（契约 v1）**：D1–D15（含通用能力/agave 自有风格总纲）、manifest、全局 `host`、错误码/取消、broker 信封、服务清单、退出状态机、Electron 兼容映射表 | 写/评审新 app_host 应用、核对接口契约 |
 | [plan-media-live.md](plan-media-live.md) | **直播/RTSP 媒体支持计划**：通用 live 语义、测试夹具、验收与进度 | 做 PC 端 RTSP 预览/回放，或改 `<video>` 直播能力 |

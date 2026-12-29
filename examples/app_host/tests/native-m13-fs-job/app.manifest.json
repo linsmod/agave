@@ -1,0 +1,17 @@
+{
+  "id": "native-m13-fs-job",
+  "name": "Native M13 FS Job",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M13 FS Job",
+    "size": [640, 420]
+  },
+  "capabilities": {
+    "app": true,
+    "paths": ["data"],
+    "window": ["state", "close"],
+    "fs": ["root", "openRoot", "list", "stat", "mkdir", "remove", "copy", "move"]
+  }
+}

@@ -33,13 +33,17 @@
 #include <psapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <list>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -1183,6 +1187,92 @@ struct PendingFsOp {
     bool failed = false;
 };
 
+struct FsJobMsg {
+    bool appRealm = false;
+    int windowId = 0;
+    int id = 0;
+    std::string kind;         /* progress | done | error */
+    std::string op;           /* copy | move | remove */
+    std::string phase;        /* scan | copy | remove */
+    long long done = 0;
+    long long total = 0;
+    long long bytesDone = 0;
+    long long bytesTotal = 0;
+    std::string current;
+    std::string code;
+    std::string message;
+    std::string resultJson;
+};
+
+static std::mutex g_fsJobMsgMu;
+static std::vector<FsJobMsg> g_fsJobMsgs;
+
+static void pushFsJobMsg(const FsJobMsg& m)
+{
+    std::lock_guard<std::mutex> lock(g_fsJobMsgMu);
+    g_fsJobMsgs.push_back(m);
+}
+
+struct FsJobShared {
+    bool appRealm = false;
+    int windowId = 0;
+    int id = 0;
+    std::string op;
+    std::string rootDisplay;
+    std::atomic<bool> cancelFlag{false};
+    long long done = 0;
+    long long total = 0;
+    long long bytesDone = 0;
+    long long bytesTotal = 0;
+    ULONGLONG lastReport = 0;
+    std::string lastPhase;
+
+    bool canceled() const { return cancelFlag.load(); }
+
+    std::string relOf(const std::string& p) const
+    {
+        if (rootDisplay.empty())
+            return std::string();
+        if (p.size() == rootDisplay.size() && p.compare(0, rootDisplay.size(), rootDisplay) == 0)
+            return std::string();
+        if (p.size() > rootDisplay.size() && p.compare(0, rootDisplay.size(), rootDisplay) == 0) {
+            size_t off = rootDisplay.size();
+            if (p[off] == '\\' || p[off] == '/')
+                ++off;
+            return p.substr(off);
+        }
+        size_t pos = p.find_last_of("\\/");
+        return pos == std::string::npos ? p : p.substr(pos + 1);
+    }
+
+    void report(const std::string& phase, const std::string& current, bool force = false)
+    {
+        ULONGLONG now = GetTickCount64();
+        if (!force && lastReport != 0 && now - lastReport < 50 && phase == lastPhase)
+            return;
+        lastReport = now;
+        lastPhase = phase;
+        FsJobMsg m;
+        m.appRealm = appRealm;
+        m.windowId = windowId;
+        m.id = id;
+        m.kind = "progress";
+        m.op = op;
+        m.phase = phase;
+        m.done = done;
+        m.total = total;
+        m.bytesDone = bytesDone;
+        m.bytesTotal = bytesTotal;
+        m.current = relOf(current);
+        pushFsJobMsg(m);
+    }
+};
+
+struct TreeJobState {
+    int id = 0;
+    std::shared_ptr<FsJobShared> job;
+};
+
 struct PendingServiceCall {
     int callId = 0;
     bool appRealm = false;
@@ -1247,6 +1337,7 @@ struct AppState {
     std::vector<FsHandle> fsHandles;
     int nextFsHandleId = 1;
     std::vector<PendingFsOp> pendingFsOps;
+    std::vector<TreeJobState> treeJobs;
     bool dialogActive = false;
     std::vector<PendingServiceCall> pendingServiceCalls;
     int nextServiceCallId = 1;
@@ -1778,6 +1869,15 @@ static void invalidateWindowFsResources(int windowId)
             h.watching = false;
             h.watchPrimed = false;
             h.watchSnapshot.clear();
+        }
+    }
+    for (size_t i = 0; i < g.treeJobs.size();) {
+        TreeJobState& t = g.treeJobs[i];
+        if (!t.job->appRealm && t.job->windowId == windowId) {
+            t.job->cancelFlag.store(true);
+            g.treeJobs.erase(g.treeJobs.begin() + (long)i);
+        } else {
+            ++i;
         }
     }
     for (size_t i = 0; i < g.pendingFsOps.size();) {
@@ -7099,9 +7199,161 @@ static bool fsCheckTreeSafe(const std::string& display, const std::string& rootC
     return ok;
 }
 
-static bool fsRemoveTreeNoReparse(const std::string& display, int depth,
-                                  std::string* code, std::string* msg)
+static bool fsCountTreeNoReparse(const std::string& display, int depth, FsJobShared* job,
+                                 long long* items, long long* bytes,
+                                 std::string* code, std::string* msg)
 {
+    if (job && job->canceled()) {
+        *code = "E_CANCELLED";
+        *msg = "operation cancelled";
+        return false;
+    }
+    if (depth > 64) {
+        *code = "E_IO";
+        *msg = "directory tree is too deep";
+        return false;
+    }
+    DWORD attr = GetFileAttributesW(utf8ToWide(display).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        *code = "E_NOT_FOUND";
+        *msg = "path not found";
+        return false;
+    }
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+        *code = "E_CAPABILITY";
+        *msg = "reparse points are not allowed for this operation";
+        return false;
+    }
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (!GetFileAttributesExW(utf8ToWide(display).c_str(), GetFileExInfoStandard, &fad)) {
+            *code = fsWinErrorCode(GetLastError());
+            *msg = "cannot read file attributes";
+            return false;
+        }
+        *items += 1;
+        *bytes += ((long long)fad.nFileSizeHigh << 32) | (long long)fad.nFileSizeLow;
+        return true;
+    }
+    *items += 1;
+    std::string pattern = joinPath(display, "*");
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW(utf8ToWide(pattern).c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND)
+            return true;
+        *code = "E_IO";
+        *msg = "cannot enumerate directory";
+        return false;
+    }
+    bool ok = true;
+    do {
+        std::wstring wn(fd.cFileName);
+        if (wn == L"." || wn == L"..")
+            continue;
+        std::string child = joinPath(display, wideToUtf8(wn));
+        if (!fsCountTreeNoReparse(child, depth + 1, job, items, bytes, code, msg)) {
+            ok = false;
+            break;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return ok;
+}
+
+static bool fsCopyFileChunked(const std::string& src, const std::string& dst,
+                              FsJobShared* job, std::string* code, std::string* msg)
+{
+    HANDLE in = CreateFileW(utf8ToWide(src).c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (in == INVALID_HANDLE_VALUE) {
+        *code = fsWinErrorCode(GetLastError());
+        *msg = "cannot open source file";
+        return false;
+    }
+    HANDLE out = CreateFileW(utf8ToWide(dst).c_str(), GENERIC_WRITE, 0, NULL,
+                             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (out == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        CloseHandle(in);
+        *code = fsWinErrorCode(e);
+        *msg = "cannot create destination file";
+        return false;
+    }
+    FILETIME ftCreate, ftAccess, ftWrite;
+    bool haveTimes = GetFileTime(in, &ftCreate, &ftAccess, &ftWrite) != 0;
+    std::vector<char> buf(1024 * 1024);
+    bool ok = true;
+    bool canceled = false;
+    for (;;) {
+        if (job && job->canceled()) {
+            canceled = true;
+            ok = false;
+            break;
+        }
+        DWORD got = 0;
+        if (!ReadFile(in, buf.data(), (DWORD)buf.size(), &got, NULL)) {
+            *code = fsWinErrorCode(GetLastError());
+            *msg = "cannot read source file";
+            ok = false;
+            break;
+        }
+        if (got == 0)
+            break;
+        DWORD off = 0;
+        while (off < got) {
+            if (job && job->canceled()) {
+                canceled = true;
+                ok = false;
+                break;
+            }
+            DWORD wrote = 0;
+            if (!WriteFile(out, buf.data() + off, got - off, &wrote, NULL) || wrote == 0) {
+                *code = fsWinErrorCode(GetLastError());
+                *msg = "cannot write destination file";
+                ok = false;
+                break;
+            }
+            off += wrote;
+            if (job) {
+                job->bytesDone += (long long)wrote;
+                job->report("copy", src);
+            }
+        }
+        if (!ok)
+            break;
+    }
+    if (ok && haveTimes)
+        SetFileTime(out, &ftCreate, &ftAccess, &ftWrite);
+    CloseHandle(in);
+    CloseHandle(out);
+    if (canceled) {
+        *code = "E_CANCELLED";
+        *msg = "operation cancelled";
+    }
+    if (!ok) {
+        DeleteFileW(utf8ToWide(dst).c_str());
+        return false;
+    }
+    DWORD attr = GetFileAttributesW(utf8ToWide(src).c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        DWORD keep = attr & ~(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT);
+        if (keep)
+            SetFileAttributesW(utf8ToWide(dst).c_str(), keep);
+    }
+    return true;
+}
+
+static bool fsRemoveTreeNoReparse(const std::string& display, int depth,
+                                  std::string* code, std::string* msg,
+                                  FsJobShared* job = nullptr)
+{
+    if (job && job->canceled()) {
+        *code = "E_CANCELLED";
+        *msg = "operation cancelled";
+        return false;
+    }
     if (depth > 64) {
         *code = "E_IO";
         *msg = "directory tree is too deep";
@@ -7133,13 +7385,22 @@ static bool fsRemoveTreeNoReparse(const std::string& display, int depth,
             FindClose(find);
         }
         for (size_t i = 0; i < names.size(); ++i) {
-            if (!fsRemoveTreeNoReparse(joinPath(display, names[i]), depth + 1, code, msg))
+            if (!fsRemoveTreeNoReparse(joinPath(display, names[i]), depth + 1, code, msg, job))
                 return false;
+        }
+        if (job && job->canceled()) {
+            *code = "E_CANCELLED";
+            *msg = "operation cancelled";
+            return false;
         }
         if (!RemoveDirectoryW(utf8ToWide(display).c_str())) {
             *code = "E_IO";
             *msg = "cannot remove directory";
             return false;
+        }
+        if (job) {
+            job->done += 1;
+            job->report("remove", display);
         }
         return true;
     }
@@ -7149,12 +7410,22 @@ static bool fsRemoveTreeNoReparse(const std::string& display, int depth,
         *msg = "cannot remove file";
         return false;
     }
+    if (job) {
+        job->done += 1;
+        job->report("remove", display);
+    }
     return true;
 }
 
 static bool fsCopyTreeNoReparse(const std::string& src, const std::string& dst,
-                                int depth, std::string* code, std::string* msg)
+                                int depth, std::string* code, std::string* msg,
+                                FsJobShared* job = nullptr)
 {
+    if (job && job->canceled()) {
+        *code = "E_CANCELLED";
+        *msg = "operation cancelled";
+        return false;
+    }
     if (depth > 64) {
         *code = "E_IO";
         *msg = "directory tree is too deep";
@@ -7177,6 +7448,10 @@ static bool fsCopyTreeNoReparse(const std::string& src, const std::string& dst,
             *msg = "cannot create destination directory";
             return false;
         }
+        if (job) {
+            job->done += 1;
+            job->report("copy", src);
+        }
         std::vector<std::string> names;
         std::string pattern = joinPath(src, "*");
         WIN32_FIND_DATAW fd;
@@ -7192,9 +7467,16 @@ static bool fsCopyTreeNoReparse(const std::string& src, const std::string& dst,
         }
         for (size_t i = 0; i < names.size(); ++i) {
             if (!fsCopyTreeNoReparse(joinPath(src, names[i]), joinPath(dst, names[i]),
-                                     depth + 1, code, msg))
+                                     depth + 1, code, msg, job))
                 return false;
         }
+        return true;
+    }
+    if (job) {
+        if (!fsCopyFileChunked(src, dst, job, code, msg))
+            return false;
+        job->done += 1;
+        job->report("copy", src);
         return true;
     }
     if (!CopyFileW(utf8ToWide(src).c_str(), utf8ToWide(dst).c_str(), TRUE)) {
@@ -7269,6 +7551,107 @@ static bool fsKnownFolderItem(REFKNOWNFOLDERID id, const char* key,
     item.set("path", Json::makeString(path));
     *out = item;
     return true;
+}
+
+static void launchFsTreeJob(const BrokerInboxItem& src, int id, const std::string& op,
+                            const std::string& srcDisplay, const std::string& dstDisplay)
+{
+    using apphost::Json;
+    auto job = std::make_shared<FsJobShared>();
+    job->appRealm = src.appRealm;
+    job->windowId = src.windowId;
+    job->id = id;
+    job->op = op;
+    job->rootDisplay = srcDisplay;
+    TreeJobState tjs;
+    tjs.id = id;
+    tjs.job = job;
+    g.treeJobs.push_back(tjs);
+
+    std::thread([job, srcDisplay, dstDisplay, op]() {
+        std::string code, msg, resultJson;
+        bool ok = false;
+        bool isRemove = (op == "remove");
+
+        job->report("scan", srcDisplay, true);
+        long long items = 0, bytes = 0;
+        if (!fsCountTreeNoReparse(srcDisplay, 0, job.get(), &items, &bytes, &code, &msg)) {
+            if (job->canceled())
+                return;
+            FsJobMsg m;
+            m.appRealm = job->appRealm; m.windowId = job->windowId; m.id = job->id;
+            m.kind = "error"; m.code = code; m.message = msg;
+            pushFsJobMsg(m);
+            return;
+        }
+        if (job->canceled())
+            return;
+        job->total = items;
+        job->bytesTotal = bytes;
+        job->done = 0;
+        job->bytesDone = 0;
+        job->report("scan", std::string(), true);
+
+        if (isRemove) {
+            ok = fsRemoveTreeNoReparse(srcDisplay, 0, &code, &msg, job.get());
+        } else {
+            ok = fsCopyTreeNoReparse(srcDisplay, dstDisplay, 0, &code, &msg, job.get());
+            if (!ok) {
+                if (!job->canceled()) {
+                    std::string c2, m2;
+                    fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
+                } else {
+                    std::string c2, m2;
+                    fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
+                    return;
+                }
+            }
+            if (ok && job->canceled()) {
+                std::string c2, m2;
+                fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
+                return;
+            }
+            if (ok && op == "move") {
+                job->done = 0;
+                job->bytesDone = 0;
+                job->report("remove", srcDisplay, true);
+                ok = fsRemoveTreeNoReparse(srcDisplay, 0, &code, &msg, job.get());
+                if (job->canceled())
+                    return;
+            }
+            if (ok) {
+                Json st;
+                std::string sm;
+                if (fsStatJson(dstDisplay, &st, &sm))
+                    resultJson = st.dump();
+                else {
+                    ok = false;
+                    code = "E_IO";
+                    msg = sm;
+                }
+            }
+        }
+        if (job->canceled())
+            return;
+        if (ok) {
+            job->done = job->total;
+            if (!isRemove)
+                job->bytesDone = job->bytesTotal;
+            job->report(isRemove ? "remove" : "copy", std::string(), true);
+        }
+        FsJobMsg m;
+        m.appRealm = job->appRealm; m.windowId = job->windowId; m.id = job->id;
+        m.op = op;
+        if (ok) {
+            m.kind = "done";
+            m.resultJson = isRemove ? std::string("true") : resultJson;
+        } else {
+            m.kind = "error";
+            m.code = code;
+            m.message = msg;
+        }
+        pushFsJobMsg(m);
+    }).detach();
 }
 
 static void handleFsRequest(const BrokerInboxItem& src, int id, const std::string& method,
@@ -7559,13 +7942,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                                  "reparse points are not allowed for this operation");
                 return;
             }
-            std::string code, emsg;
-            if (!fsCheckTreeSafe(display, h->rootCanon, 0, &code, &emsg) ||
-                !fsRemoveTreeNoReparse(display, 0, &code, &emsg)) {
-                respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
-                return;
-            }
-            respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+            launchFsTreeJob(src, id, "remove", display, std::string());
             return;
         }
 
@@ -7620,23 +7997,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         }
 
         if (method == "copy") {
-            std::string code, emsg;
-            if (!fsCheckTreeSafe(srcDisplay, h->rootCanon, 0, &code, &emsg)) {
-                respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
-                return;
-            }
-            if (!fsCopyTreeNoReparse(srcDisplay, dstDisplay, 0, &code, &emsg)) {
-                std::string c2, m2;
-                fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
-                respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
-                return;
-            }
-            Json st;
-            if (!fsStatJson(dstDisplay, &st, &emsg)) {
-                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", emsg);
-                return;
-            }
-            respondBrokerOk(src.appRealm, src.windowId, id, st);
+            launchFsTreeJob(src, id, "copy", srcDisplay, dstDisplay);
             return;
         }
 
@@ -7645,27 +8006,14 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                          utf8ToWide(dstDisplay).c_str(), 0)) {
             DWORD e = GetLastError();
             if (e == ERROR_NOT_SAME_DEVICE) {
-                std::string code, emsg;
-                if (!fsCheckTreeSafe(srcDisplay, h->rootCanon, 0, &code, &emsg) ||
-                    !fsCopyTreeNoReparse(srcDisplay, dstDisplay, 0, &code, &emsg)) {
-                    std::string c2, m2;
-                    fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
-                    respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
-                    return;
-                }
-                if (!fsRemoveTreeNoReparse(srcDisplay, 0, &code, &emsg)) {
-                    std::string c2, m2;
-                    fsRemoveTreeNoReparse(dstDisplay, 0, &c2, &m2);
-                    respondBrokerErr(src.appRealm, src.windowId, id, code.c_str(), emsg);
-                    return;
-                }
-            } else {
-                respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e),
-                                 e == ERROR_ACCESS_DENIED
-                                     ? "access denied renaming or moving target"
-                                     : "cannot rename or move target");
+                launchFsTreeJob(src, id, "move", srcDisplay, dstDisplay);
                 return;
             }
+            respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e),
+                             e == ERROR_ACCESS_DENIED
+                                 ? "access denied renaming or moving target"
+                                 : "cannot rename or move target");
+            return;
         }
         Json st;
         if (!fsStatJson(dstDisplay, &st, &msg)) {
@@ -9010,9 +9358,62 @@ static void fsTruncateTo(HANDLE f, LONGLONG size)
     SetEndOfFile(f);
 }
 
+static void pumpTreeJobs(void)
+{
+    using apphost::Json;
+    std::vector<FsJobMsg> batch;
+    {
+        std::lock_guard<std::mutex> lock(g_fsJobMsgMu);
+        batch.swap(g_fsJobMsgs);
+    }
+    for (size_t b = 0; b < batch.size(); ++b) {
+        const FsJobMsg& m = batch[b];
+        size_t found = (size_t)-1;
+        for (size_t i = 0; i < g.treeJobs.size(); ++i) {
+            if (g.treeJobs[i].id == m.id &&
+                g.treeJobs[i].job->appRealm == m.appRealm &&
+                g.treeJobs[i].job->windowId == m.windowId) {
+                found = i;
+                break;
+            }
+        }
+        if (found == (size_t)-1)
+            continue;
+        if (m.kind == "progress") {
+            Json p = Json::makeObject();
+            p.set("id", Json::makeNumber((double)m.id));
+            p.set("op", Json::makeString(m.op));
+            p.set("phase", Json::makeString(m.phase));
+            p.set("done", Json::makeNumber((double)m.done));
+            p.set("total", Json::makeNumber((double)m.total));
+            p.set("bytesDone", Json::makeNumber((double)m.bytesDone));
+            p.set("bytesTotal", Json::makeNumber((double)m.bytesTotal));
+            p.set("current", Json::makeString(m.current));
+            deliverHostBroker(m.appRealm, m.windowId,
+                              brokerEventJson("fs.progress", p.dump()));
+        } else if (m.kind == "done") {
+            std::string resultJson = m.resultJson;
+            g.treeJobs.erase(g.treeJobs.begin() + (long)found);
+            Json res;
+            std::string perr;
+            if (apphost::parseJson(resultJson, &res, &perr))
+                respondBrokerOk(m.appRealm, m.windowId, m.id, res);
+            else
+                respondBrokerOk(m.appRealm, m.windowId, m.id, Json::makeBool(true));
+        } else {
+            g.treeJobs.erase(g.treeJobs.begin() + (long)found);
+            respondBrokerErr(m.appRealm, m.windowId, m.id,
+                             m.code.empty() ? "E_IO" : m.code.c_str(),
+                             m.message.empty() ? "file operation failed" : m.message.c_str());
+        }
+    }
+}
+
 static void pumpFsOps(void)
 {
     using apphost::Json;
+
+    pumpTreeJobs();
 
     for (size_t i = 0; i < g.pendingFsOps.size();) {
         PendingFsOp& op = g.pendingFsOps[i];
@@ -9227,6 +9628,19 @@ static void pumpHostBroker(void)
                     g.pendingBrokerTasks.erase(g.pendingBrokerTasks.begin() + (long)i);
                     found = true;
                     break;
+                }
+            }
+            if (!found) {
+                for (size_t i = 0; i < g.treeJobs.size(); ++i) {
+                    TreeJobState& t = g.treeJobs[i];
+                    if (t.job->appRealm == src.appRealm &&
+                        t.job->windowId == src.windowId &&
+                        t.id == id) {
+                        t.job->cancelFlag.store(true);
+                        g.treeJobs.erase(g.treeJobs.begin() + (long)i);
+                        found = true;
+                        break;
+                    }
                 }
             }
             if (!found) {

@@ -176,10 +176,11 @@
 
 `host.fs` 目录变更契约（仅目录句柄，每个方法须在 manifest `fs` 能力中显式声明，如 `"fs": ["root","list","mkdir","rename"]` 或 `fs: true`）：
 - `mkdir(rel)`：创建单个目录（父目录必须已存在且已授权），成功返回该目录 `stat`；已存在 `E_CONFLICT`，父目录缺失 `E_NOT_FOUND`。
-- `rename(rel, newRel)` / `move(rel, newRel)`：在同根内重命名或移动文件/目录，`newRel` 父目录必须存在，目标不得已存在；成功返回目标 `stat`；同路径 `E_IO`/目标已存在 `E_CONFLICT`/源不存在 `E_NOT_FOUND`，移入自身后代 `E_CAPABILITY`；跨卷时回退为复制后删除源。
-- `copy(srcRel, dstRel)`：递归复制文件/目录树，目标不得已存在；成功返回目标 `stat`；复制失败清理已创建的部分目标；不能复制到自身后代；目标已存在 `E_CONFLICT`。
-- `remove(rel)`：递归删除文件/目录树，成功返回 `true`；目标不存在 `E_NOT_FOUND`。
-- `trash(rel)`：把条目移入系统回收站（`SHFileOperationW` + `FOF_ALLOWUNDO`），成功返回 `true`；拒绝授权根本身、越界路径与重解析点；失败按 `fsWinErrorCode` 映射。
+- `rename(rel, newRel)` / `move(rel, newRel, opts?)`：在同根内重命名或移动文件/目录，`newRel` 父目录必须存在，目标不得已存在；成功返回目标 `stat`；同路径 `E_IO`/目标已存在 `E_CONFLICT`/源不存在 `E_NOT_FOUND`，移入自身后代 `E_CAPABILITY`；同卷走 `MoveFileExW` 同步改名，跨卷回退为后台复制后删除源（遵循下方异步任务契约）。
+- `copy(srcRel, dstRel, opts?)`：递归复制文件/目录树，目标不得已存在；成功返回目标 `stat`；在宿主工作线程执行（分块读写，不阻塞 UI/pump），复制失败或取消清理已创建的部分目标；不能复制到自身后代；目标已存在 `E_CONFLICT`。
+- `remove(rel, opts?)`：递归删除文件/目录树，成功返回 `true`；在宿主工作线程执行；目标不存在 `E_NOT_FOUND`；取消后已删除部分不恢复。
+- 异步选项与进度（`copy`/跨卷 `move`/`remove`）：`opts.signal` 为 `AbortSignal`，取消后请求以 `E_CANCELLED` 结束并清理复制中的部分目标；`opts.onProgress(ev)` 收到 `{op,phase,done,total,bytesDone,bytesTotal,current}`（`phase` 为 `scan`/`copy`/`remove`；`total` 为条目总数、`bytesTotal` 为总字节数；宿主按约 50ms 节流并在结束前补最终值），底层以 `fs.progress` 事件按请求 id 过滤后投递。
+- `trash(rel)`：把条目移入系统回收站（`SHFileOperationW` + `FOF_ALLOWUNDO`），成功返回 `true`；拒绝授权根本身、越界路径与重解析点；失败按 `fsWinErrorCode` 映射。仍为同步实现，不支持后台进度/取消（仅在进入前尊重已 abort 的 signal）。
 - 以上均拒绝授权根本身（`E_CAPABILITY`）、绝对路径/盘符/`..`/越界；源、目标父链或待删/待复制树内出现重解析点（junction/symlink）时返回 `E_CAPABILITY` 且不跟随、不删除链接之外的内容；句柄关闭后 `E_HANDLE_CLOSED`。
 - `root('app')` 句柄对应应用包根（`host.paths.app()` 返回的目录），为只读句柄：仅 `list/stat/readText/readBytes/watch/close/unwatch` 可用，其余变更方法一律 `E_CAPABILITY`；包根不随包修改，读取/复制随包资源由 App Realm 经 Node `fs` 完成。
 

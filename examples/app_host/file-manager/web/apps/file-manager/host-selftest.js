@@ -318,6 +318,41 @@ export async function runHostSelfTest(app, host) {
     assert(badCopy && !badCopy.ok && badCopy.code === 'FORBIDDEN', '把父目录复制进子孙应被拒绝');
     const noop = await model.move(model.idOf('notes.txt'), 'root');
     assert(noop && !noop.ok && noop.code === 'NOOP', '已在根目录的项目移动到根应返回 NOOP');
+
+    if (typeof host.checkConflicts === 'function') {
+      const cs = await model.createFile('root', 'conf-a.txt');
+      const cd = await model.createFile(docsId, 'conf-a.txt');
+      assert(cs && cs.ok && cd && cd.ok, '创建冲突夹具失败: ' + JSON.stringify({ cs, cd }));
+      const csId = model.idOf('conf-a.txt');
+      const cdId = model.idOf('docs/conf-a.txt');
+      const checked = await model.conflicts([csId], docsId, 'copy');
+      assert(checked && checked.ok && checked.conflicts.length === 1 &&
+        checked.conflicts[0].name === 'conf-a.txt', '冲突预检未发现同名目标: ' + JSON.stringify(checked));
+      const kept = await model.copy(csId, docsId, { conflict: 'rename' });
+      const docsAfterKeep = await host.list('docs');
+      assert(kept && kept.ok && docsAfterKeep.ok && hasName(docsAfterKeep.entries, 'conf-a (2).txt'),
+        `保留两者复制失败：${kept && kept.message}`);
+      const skipped = await model.copy(csId, docsId, { conflict: 'skip' });
+      assert(skipped && skipped.ok && /跳过 1 项/.test(skipped.label || ''),
+        `跳过冲突复制失败：${skipped && skipped.label}`);
+      const overwrite = await model.copy(csId, docsId, { conflict: 'overwrite' });
+      assert(overwrite && overwrite.ok, `覆盖复制失败：${overwrite && overwrite.message}`);
+      const after = await host.list('docs');
+      const confNames = after.ok ? after.entries.map((e) => e.name).filter((n) => n.indexOf('conf-') === 0) : [];
+      assert(confNames.includes('conf-a.txt') && confNames.includes('conf-a (2).txt') &&
+        confNames.filter((n) => n === 'conf-a.txt').length === 1,
+      `冲突策略后目录状态不正确：${confNames.join(', ')}`);
+      const cleaned = await model.remove([csId, model.idOf('docs/conf-a (2).txt'), cdId]);
+      assert(cleaned && cleaned.ok, `清理冲突夹具失败：${cleaned && cleaned.message}`);
+
+      const tr = await app._startTransfer(true, [model.idOf('docs/readme.md')], mediaId, { label: '复制探针' });
+      assert(tr && tr.ok, `app._startTransfer 复制失败：${tr && tr.message}`);
+      const probe = await host.list('media');
+      assert(probe.ok && hasName(probe.entries, 'readme.md'), 'app._startTransfer 未复制目标文件');
+      assert(app.progress.el.hidden && app.cancelOpBtn.el.hidden, '操作结束后应隐藏进度条与取消按钮');
+      const trClean = await model.remove([model.idOf('media/readme.md')]);
+      assert(trClean && trClean.ok, `清理传输探针失败：${trClean && trClean.message}`);
+    }
   });
 
   await run('delete current ancestor falls back to root; disk cleanup', async () => {

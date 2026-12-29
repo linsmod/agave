@@ -1,7 +1,7 @@
 {
   "id": "file-manager",
   "name": "文件管理器",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "apiVersion": 1,
   "window": {
     "entry": "native/index.html",

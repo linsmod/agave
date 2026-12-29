@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M13 FS Job</title></head>
+<body>
+<h1>native-m13-fs-job</h1>
+<script>
+(async function () {
+  var R = { errors: [] };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function codeResult(p) {
+    return Promise.resolve(p).then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function waitVisible() {
+    var st = null;
+    for (var i = 0; i < 80; ++i) {
+      st = await host.window.current.getState();
+      if (st.visible) return st;
+      await sleep(50);
+    }
+    return st;
+  }
+  function findArg(prefix) {
+    for (var i = 0; i < host.app.args.length; ++i) {
+      var a = host.app.args[i];
+      if (a.indexOf(prefix) === 0) return a.substring(prefix.length);
+    }
+    return '';
+  }
+  function collect(events) {
+    return function (p) {
+      events.push({
+        op: p.op, phase: p.phase, done: p.done, total: p.total,
+        bytesDone: p.bytesDone, bytesTotal: p.bytesTotal, current: p.current
+      });
+    };
+  }
+
+  try {
+    var rootPath = findArg('--root=');
+    var root = await host.fs.openRoot(rootPath);
+
+    /* 1. copy a single large-ish file and collect progress */
+    var fEv = [];
+    var fSt = await root.copy('big.bin', 'big-copy.bin', { onProgress: collect(fEv) });
+    R.file = {
+      kind: fSt.kind,
+      size: fSt.size,
+      progressCount: fEv.length,
+      sawScan: fEv.some(function (p) { return p.phase === 'scan'; }),
+      sawCopy: fEv.some(function (p) { return p.phase === 'copy'; }),
+      lastCopy: fEv.filter(function (p) { return p.phase === 'copy'; }).slice(-1)[0] || null,
+      allBytesMatch: fEv.every(function (p) { return p.bytesTotal > 0 ? p.bytesDone <= p.bytesTotal : true; })
+    };
+
+    /* 2. copy a nested directory tree */
+    var dEv = [];
+    var dSt = await root.copy('tree', 'tree-copy', { onProgress: collect(dEv) });
+    var dCopy = dEv.filter(function (p) { return p.phase === 'copy'; });
+    var dLast = dCopy.slice(-1)[0] || null;
+    var dSub = await root.stat('tree-copy/sub/nested.txt');
+    var dTop = await root.stat('tree-copy/top.txt');
+    R.tree = {
+      kind: dSt.kind,
+      nestedSize: dSub.size,
+      topSize: dTop.size,
+      lastDone: dLast ? dLast.done : -1,
+      lastTotal: dLast ? dLast.total : -1,
+      sawCopy: dCopy.length > 0
+    };
+
+    /* 3. cancel a multi-file directory copy: E_CANCELLED and partial target cleaned */
+    var ctrl = new AbortController();
+    var cEv = [];
+    var cAborted = false;
+    var cCode = 'resolved';
+    try {
+      await root.copy('cancel-src', 'cancel-dst', {
+        signal: ctrl.signal,
+        onProgress: function (p) {
+          cEv.push(p.phase);
+          if (!cAborted && p.phase === 'copy') {
+            cAborted = true;
+            try { ctrl.abort(); } catch (e) {}
+          }
+        }
+      });
+    } catch (e) {
+      cCode = codeOf(e);
+    }
+    var cleaned = false;
+    for (var ci = 0; ci < 40; ++ci) {
+      var stC = await codeResult(root.stat('cancel-dst'));
+      if (stC === 'E_NOT_FOUND') { cleaned = true; break; }
+      await sleep(50);
+    }
+    R.cancel = {
+      code: cCode,
+      aborted: cAborted,
+      cleaned: cleaned,
+      sawCopy: cEv.indexOf('copy') !== -1,
+      eventCount: cEv.length
+    };
+
+    /* 4. remove a nested tree and collect progress */
+    var rEv = [];
+    R.removeResult = await root.remove('removable', { onProgress: collect(rEv) });
+    var rPhases = rEv.map(function (p) { return p.phase; });
+    var rLast = rEv.filter(function (p) { return p.phase === 'remove'; }).slice(-1)[0] || null;
+    R.remove = {
+      ok: R.removeResult === true,
+      gone: (await codeResult(root.stat('removable'))) === 'E_NOT_FOUND',
+      sawRemove: rPhases.indexOf('remove') !== -1,
+      lastDone: rLast ? rLast.done : -1,
+      lastTotal: rLast ? rLast.total : -1
+    };
+
+    /* 5. conflict still reported as E_CONFLICT */
+    R.conflictCopy = await codeResult(root.copy('big.bin', 'big-copy.bin'));
+
+    await root.close();
+    var vis = await waitVisible();
+    R.visible = !!vis.visible;
+  } catch (e) {
+    R.fatal = codeOf(e);
+    R.fatalStack = String(e && e.stack || e);
+  }
+
+  try { await host.__test.report('m13-fs-job', R); } catch (e2) {}
+  try { await host.window.current.close(); } catch (e3) {}
+})();
+</script>
+</body>
+</html>

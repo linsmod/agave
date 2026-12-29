@@ -520,7 +520,7 @@ export class HostFileModel {
     return { ok: true, label: `重命名「${oldName}」→「${newName}」` };
   }
 
-  async remove(ids) {
+  async remove(ids, opts) {
     if (this._disposed) return fail('DISPOSED', '模型已释放');
     const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
     if (!list.length) return fail('NOT_FOUND', '没有选中要删除的项目');
@@ -534,7 +534,7 @@ export class HostFileModel {
       rels.push(rel);
       labels.push(baseName(rel));
     }
-    const res = await this._call('remove', [rels]);
+    const res = await this._call('remove', [rels, opts || null]);
     if (!res || !res.ok) return res;
     await this._afterChange();
     const label = labels.length === 1 ? `删除「${labels[0]}」` : `删除 ${labels.length} 项`;
@@ -559,7 +559,7 @@ export class HostFileModel {
     return { ok: true, label: rel ? `已在资源管理器中显示「${baseName(rel)}」` : '已在资源管理器中显示根目录' };
   }
 
-  async copy(ids, targetId) {
+  async copy(ids, targetId, opts) {
     if (this._disposed) return fail('DISPOSED', '模型已释放');
     const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
     if (!list.length) return fail('NOT_FOUND', '没有选中要复制的项目');
@@ -574,17 +574,19 @@ export class HostFileModel {
       if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹复制进自己的子孙');
       rels.push(rel);
     }
-    const res = await this._call('copy', [rels, targetRel]);
+    const res = await this._call('copy', [rels, targetRel, opts || null]);
     if (!res || !res.ok) return res;
     await this._afterChange();
     const targetName = targetRel ? baseName(targetRel) : this._rootName;
+    const skipped = Number(res.skipped) || 0;
+    const suffix = skipped > 0 ? `（跳过 ${skipped} 项冲突）` : '';
     const label = rels.length === 1
-      ? `复制「${baseName(rels[0])}」到「${targetName}」`
-      : `复制 ${rels.length} 项到「${targetName}」`;
+      ? `复制「${baseName(rels[0])}」到「${targetName}」${suffix}`
+      : `复制 ${rels.length} 项到「${targetName}」${suffix}`;
     return { ok: true, label };
   }
 
-  async move(ids, targetId) {
+  async move(ids, targetId, opts) {
     if (this._disposed) return fail('DISPOSED', '模型已释放');
     const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
     if (!list.length) return fail('NOT_FOUND', '没有选中要移动的项目');
@@ -605,13 +607,37 @@ export class HostFileModel {
       if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹移动到自己的子孙');
       rels.push(rel);
     }
-    const res = await this._call('move', [rels, targetRel]);
+    const res = await this._call('move', [rels, targetRel, opts || null]);
     if (!res || !res.ok) return res;
     await this._afterChange();
     const targetName = targetRel ? baseName(targetRel) : this._rootName;
+    const skipped = Number(res.skipped) || 0;
+    const suffix = skipped > 0 ? `（跳过 ${skipped} 项冲突）` : '';
     const label = rels.length === 1
-      ? `移动「${baseName(rels[0])}」到「${targetName}」`
-      : `移动 ${rels.length} 项到「${targetName}」`;
+      ? `移动「${baseName(rels[0])}」到「${targetName}」${suffix}`
+      : `移动 ${rels.length} 项到「${targetName}」${suffix}`;
     return { ok: true, label };
+  }
+
+  async conflicts(ids, targetId, mode) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
+    if (!list.length) return { ok: true, conflicts: [] };
+    const targetRel = relOfId(targetId);
+    if (targetRel == null) return fail('BAD_PATH', '非法目标路径');
+    const rels = [];
+    for (const id of list) {
+      if (id === ROOT_ID) return fail('FORBIDDEN', '根目录不能操作');
+      const rel = relOfId(id);
+      if (rel == null) return fail('BAD_PATH', '非法路径');
+      if (!rel) return fail('FORBIDDEN', '根目录不能操作');
+      if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹复制或移动到自己的子孙');
+      if (mode === 'move' && parentRelOf(rel) === targetRel) continue;
+      rels.push(rel);
+    }
+    if (!rels.length) return { ok: true, conflicts: [] };
+    if (!this._host || typeof this._host.checkConflicts !== 'function')
+      return { ok: true, conflicts: [] };
+    return this._call('checkConflicts', [rels, targetRel]);
   }
 }

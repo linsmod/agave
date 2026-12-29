@@ -219,6 +219,9 @@ html, body { height: 100%; }
 }
 
 .fm-progress { width: 120px; }
+.fm-progress[hidden],
+.fm-op-cancel[hidden] { display: none !important; }
+.fm-op-cancel { flex: 0 0 auto; }
 
 .fm-log-btns {
   display: flex;

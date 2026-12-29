@@ -70,6 +70,7 @@ function mapError(err) {
   if (code === 'E_NO_SPACE') return fail('NO_SPACE', '磁盘空间不足');
   if (code === 'E_INVALID_NAME') return fail('BAD_NAME', '文件或文件夹名称不合法');
   if (code === 'E_PATH_TOO_LONG') return fail('BAD_PATH', '路径过长');
+  if (code === 'E_CANCELLED') return fail('CANCELLED', '操作已取消');
   if (code === 'E_IO') {
     if (/already exists/i.test(msg)) return fail('CONFLICT', '同名的文件或文件夹已存在');
     if (/not found/i.test(msg)) return fail('NOT_FOUND', '目标不存在');
@@ -178,6 +179,42 @@ export async function createNativeHost() {
     };
   }
 
+  async function relExists(rel) {
+    try {
+      await root.stat(rel);
+      return true;
+    } catch (err) {
+      if (err && err.code === 'E_NOT_FOUND') return false;
+      if (err && err.code === 'E_IO' && /not found/i.test(String(err.message || ''))) return false;
+      throw err;
+    }
+  }
+
+  async function uniqueDestRel(rel) {
+    var parent = parentRelOf(rel);
+    var name = baseName(rel);
+    var dot = name.lastIndexOf('.');
+    var stem = dot > 0 ? name.slice(0, dot) : name;
+    var ext = dot > 0 ? name.slice(dot) : '';
+    for (var n = 2; n < 1000; ++n) {
+      var cand = joinRel(parent, stem + ' (' + n + ')' + ext);
+      if (!(await relExists(cand))) return cand;
+    }
+    return joinRel(parent, stem + ' (' + Date.now() + ')' + ext);
+  }
+
+  async function resolveConflictDest(dest, strategy) {
+    var exists = await relExists(dest);
+    if (!exists) return { dest: dest, skip: false };
+    if (strategy === 'skip') return { dest: dest, skip: true };
+    if (strategy === 'rename') return { dest: await uniqueDestRel(dest), skip: false };
+    if (strategy === 'overwrite') {
+      await root.remove(dest);
+      return { dest: dest, skip: false };
+    }
+    return { dest: dest, skip: false };
+  }
+
   var hostFs = {
     init: function () {
       return guard(async function () {
@@ -239,7 +276,8 @@ export async function createNativeHost() {
         return { ok: true, entry: entryFromStat(target, st) };
       });
     },
-    remove: function (rels) {
+    remove: function (rels, opts) {
+      opts = opts || {};
       var list = Array.isArray(rels) ? rels : [rels];
       if (!list.length) return Promise.resolve(fail('NOT_FOUND', '没有要删除的项目'));
       var resolved = [];
@@ -263,8 +301,12 @@ export async function createNativeHost() {
       var useTrash = !(typeof host.__test !== 'undefined' && host.__test);
       return guard(async function () {
         for (var m = 0; m < chosen.length; ++m) {
-          if (useTrash && typeof root.trash === 'function') await root.trash(chosen[m]);
-          else await root.remove(chosen[m]);
+          var io = {
+            signal: opts.signal || null,
+            onProgress: opts.onProgress || null
+          };
+          if (useTrash && typeof root.trash === 'function') await root.trash(chosen[m], io);
+          else await root.remove(chosen[m], io);
         }
         return { ok: true, removed: chosen, trashed: useTrash };
       });
@@ -291,7 +333,8 @@ export async function createNativeHost() {
         return { ok: true, label: '已在资源管理器中显示' };
       });
     },
-    copy: function (rels, targetRel) {
+    copy: function (rels, targetRel, opts) {
+      opts = opts || {};
       var target = normRel(targetRel);
       if (target == null) return Promise.resolve(fail('BAD_PATH', '非法目标路径'));
       var list = Array.isArray(rels) ? rels : [rels];
@@ -307,11 +350,18 @@ export async function createNativeHost() {
       }
       return guard(async function () {
         var done = [];
+        var skipped = 0;
         try {
           for (var j = 0; j < sources.length; ++j) {
             var s = sources[j];
-            await root.copy(s.src, s.dest);
-            done.push(s.dest);
+            var plan = await resolveConflictDest(s.dest, opts.conflict || '');
+            if (plan.skip) { skipped += 1; continue; }
+            if (plan.dest === s.src) { skipped += 1; continue; }
+            await root.copy(s.src, plan.dest, {
+              signal: opts.signal || null,
+              onProgress: opts.onProgress || null
+            });
+            done.push(plan.dest);
           }
         } catch (err) {
           for (var k = 0; k < done.length; ++k) {
@@ -320,10 +370,11 @@ export async function createNativeHost() {
           throw err;
         }
         var entries = await root.list(target);
-        return { ok: true, entries: toEntries(entries) };
+        return { ok: true, entries: toEntries(entries), skipped: skipped };
       });
     },
-    move: function (rels, targetRel) {
+    move: function (rels, targetRel, opts) {
+      opts = opts || {};
       var target = normRel(targetRel);
       if (target == null) return Promise.resolve(fail('BAD_PATH', '非法目标路径'));
       var list = Array.isArray(rels) ? rels : [rels];
@@ -342,11 +393,36 @@ export async function createNativeHost() {
       if (!sources.length)
         return Promise.resolve(fail('NOOP', skipped ? '项目已在该文件夹中' : '没有要移动的项目'));
       return guard(async function () {
+        var skippedConflict = 0;
         for (var j = 0; j < sources.length; ++j) {
-          await root.move(sources[j].src, sources[j].dest);
+          var s = sources[j];
+          var plan = await resolveConflictDest(s.dest, opts.conflict || '');
+          if (plan.skip) { skippedConflict += 1; continue; }
+          await root.move(s.src, plan.dest, {
+            signal: opts.signal || null,
+            onProgress: opts.onProgress || null
+          });
         }
         var entries = await root.list(target);
-        return { ok: true, entries: toEntries(entries) };
+        return { ok: true, entries: toEntries(entries), skipped: skippedConflict };
+      });
+    },
+    checkConflicts: function (rels, targetRel) {
+      var target = normRel(targetRel);
+      if (target == null) return Promise.resolve(fail('BAD_PATH', '非法目标路径'));
+      var list = Array.isArray(rels) ? rels : [rels];
+      return guard(async function () {
+        var conflicts = [];
+        for (var i = 0; i < list.length; ++i) {
+          var src = normRel(list[i]);
+          if (src == null) return fail('BAD_PATH', '非法路径');
+          if (!src) return fail('FORBIDDEN', '根目录不能操作');
+          var dest = joinRel(target, baseName(src));
+          if (await relExists(dest)) {
+            conflicts.push({ source: src, dest: dest, name: baseName(src) });
+          }
+        }
+        return { ok: true, conflicts: conflicts, target: target };
       });
     },
     report: function (data) {

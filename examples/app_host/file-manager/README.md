@@ -110,6 +110,7 @@ icacls build-zig-native\agave_app.exe
 - 刷新：`app._refreshNow()` 直接重读当前目录 + 根 + 已展开分支；外部在磁盘上新增/删除的文件会立刻出现或消失。
 - 树展开/折叠：`_onTreeHost()` 直接调用 `loadTree` / `dropTree`，不再走“已加载就跳过”的缓存判断。
 - 写操作（新建、改名、复制、移动、删除）：`HostFileModel` 直接调用宿主，成功后重新 `openDir(currentId)` 并 `reloadTree(已展开分支, currentId)`；当前目录被外部删除或属于被删目录时自动回退到根目录。之后通知 app 刷新。生产模式删除调用 `root.trash()` 移入系统回收站；`host.__test` 测试模式调用 `root.remove()`，避免自检把临时夹具塞进用户回收站。
+- 复制/跨卷移动/永久删除走 SDK v0.3 后台任务：底栏进度条按 `opts.onProgress` 显示扫描/复制/删除进度，旁边出现“取消”按钮（`AbortSignal` 中止，复制取消会清理部分目标；删除/移动取消可能已部分删除）；复制/移动前通过宿主 `checkConflicts` 预检同名项，冲突弹窗可选“跳过 / 保留两者 / 覆盖 / 取消”。
 - 条目字段除 `{name, rel, kind, size, mtime}` 外还带 `createdMs/readonly/hidden/system/reparse`，属性面板展示“创建时间”；错误码映射到 `NOT_FOUND/CONFLICT/PERMISSION/IN_USE/READ_ONLY/NO_SPACE/BAD_NAME` 等中文提示。
 - 搜索只覆盖当前目录（`_recursive` 在 host 模式下禁用为“仅当前目录”）；文件夹不递归统计大小，列表/详情里文件夹大小显示 `—`，状态栏只统计当前目录的直接文件。
 - 没有撤销/重做（`canUndo/canRedo === false`），删除确认框文案说明项目会移到系统回收站；host 模式下隐藏“重置演示数据/运行自检/展开全部”。
@@ -143,9 +144,9 @@ build-zig-native\agave_shell.exe --probe "file:///E:/mybrowsers/agave/examples/a
 - 单窗口当前仍是一个根目录视图：SDK 已提供 `host.fs.volumes()` / `knownRoots()` / `openRoot()`，但左侧“位置/多盘符切换”UI 入口尚未接线；启动会记住并恢复上次根目录。
 - 符号链接/重解析点不显示、不复制、不跟随，避免逃出沙箱。
 - 目录列表读路径已异步化，且 `readdir` 后最多 32 路并发 `lstat`，避免大目录一次压满线程池；首屏 UI 不再等待根目录枚举完成。
-- 写操作（`mkdir/createFile/rename/remove/copy/move` 的磁盘部分）仍是同步 `fs` 调用，超大目录复制/删除会阻塞 App Realm；`copyPath` 递归复制目录时也仍是同步枚举子树，后续可继续异步化或分片。
+- `mkdir/createFile/rename` 仍是同步 `fs` 调用；`copy`/跨卷 `move`/`remove` 已后台化并带进度/取消，但同卷 `move` 仍同步原子改名；`trash()` 仍是系统 `SHFileOperationW` 同步操作，不支持取消/进度（大目录移入回收站期间窗口会等待）。
 - 大目录仍是一次性读完目录项再刷新，等待期间显示“正在读取目录…”；列表/网格在超过 150 项时启用 WBKit 虚拟滚动窗口（只构建视口附近的行/格，用上下 spacer 撑开滚动高度），避免上千行同步建 DOM 卡住首屏。虚拟窗口目前不跨窗口扩展键盘方向键导航，窗口尺寸变化后也按初始测得的行高/列数继续使用，后续需要再补 resize 重算。
 - 树视图只保留当前展开分支；改名/移动后节点 id 随相对路径变化，选中项按新列表存活情况裁剪。
 - “移动到…”对话框的文件夹树只展示根目录和当前已读到的分支，不预扫整棵树；目标在未展开分支时，可先在主树展开或直接剪切后导航到目标再粘贴。
 - 搜索不做整树递归；host 模式双击文件调用系统默认程序打开，右键“在资源管理器中显示”定位当前项；复制/剪切目前只在应用内部剪贴板，尚未接系统文件剪贴板（SDK 已提供 `host.clipboard.writeFiles/readFiles`）。
-- `copy/remove/move` 目前仍是同步磁盘部分、无进度/取消；失败策略为本次已复制项回滚、目标冲突报 `CONFLICT`，冲突合并/跳过 UI 尚未做。`move` 跨卷时回退为复制后删除。
+- 冲突策略仅支持单次选择（取消/跳过/保留两者/覆盖），未做“应用到全部”；覆盖为永久删除目标后复制/移动；失败策略为本次已复制项回滚。跨卷 `move` 取消若发生在删除源阶段，源可能已部分删除而目标保留完整副本。

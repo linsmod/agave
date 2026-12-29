@@ -2788,6 +2788,84 @@ function Invoke-NativeM12FsProductTest {
     }
 }
 
+function Invoke-NativeM13FsJobTest {
+    $saved = @{}
+    $proc = $null
+    try {
+        $dir = Join-Path $root 'examples\app_host\tests\native-m13-fs-job'
+        $runDir = New-RunDir 'native-m13-fs-job'
+        $workRoot = Join-Path $runDir 'work-root'
+        New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
+        $bigBytes = New-Object byte[] (2 * 1024 * 1024)
+        [IO.File]::WriteAllBytes((Join-Path $workRoot 'big.bin'), $bigBytes)
+        $tree = Join-Path $workRoot 'tree'
+        $sub = Join-Path $tree 'sub'
+        New-Item -ItemType Directory -Force -Path $sub | Out-Null
+        [IO.File]::WriteAllText((Join-Path $tree 'top.txt'), 'top')
+        [IO.File]::WriteAllText((Join-Path $sub 'nested.txt'), 'nested-content')
+        $cancelSrc = Join-Path $workRoot 'cancel-src'
+        New-Item -ItemType Directory -Force -Path $cancelSrc | Out-Null
+        $small = New-Object byte[] 512
+        for ($i = 0; $i -lt 1000; ++$i) {
+            [IO.File]::WriteAllBytes((Join-Path $cancelSrc ("f{0:D4}.bin" -f $i)), $small)
+        }
+        $removable = Join-Path $workRoot 'removable'
+        $remSub = Join-Path $removable 'sub'
+        New-Item -ItemType Directory -Force -Path $remSub | Out-Null
+        [IO.File]::WriteAllText((Join-Path $removable 'b.txt'), 'b')
+        [IO.File]::WriteAllText((Join-Path $remSub 'a.txt'), 'a')
+        [IO.File]::WriteAllText((Join-Path $remSub 'c.txt'), 'c')
+
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt') @("--root=$workRoot")
+        $exited = Wait-ProcessExit $proc 15
+        $lines = @(Read-JsonLines $report)
+        $res = $lines | Where-Object { $_.tag -eq 'm13-fs-job' } | Select-Object -First 1
+        if (-not $res) {
+            Write-Fail 'native-m13-fs-job report' "missing report (exited=$($proc.HasExited) code=$($proc.ExitCode))"
+        } else {
+            $d = $res.data
+            $fileOk = $d.file.kind -eq 'file' -and $d.file.size -eq (2 * 1024 * 1024) -and
+                $d.file.sawScan -and $d.file.sawCopy -and $d.file.progressCount -ge 2 -and
+                $d.file.allBytesMatch -and $d.file.lastCopy -and
+                $d.file.lastCopy.bytesDone -eq (2 * 1024 * 1024) -and
+                $d.file.lastCopy.bytesTotal -eq (2 * 1024 * 1024) -and $d.file.lastCopy.done -eq 1
+            $treeOk = $d.tree.kind -eq 'directory' -and $d.tree.topSize -eq 3 -and
+                $d.tree.nestedSize -eq 14 -and $d.tree.sawCopy -and
+                $d.tree.lastDone -eq $d.tree.lastTotal -and $d.tree.lastTotal -eq 4
+            $cancelOk = $d.cancel.code -eq 'E_CANCELLED' -and $d.cancel.aborted -and
+                $d.cancel.cleaned -and $d.cancel.sawCopy
+            $removeOk = $d.remove.ok -and $d.remove.gone -and $d.remove.sawRemove -and
+                $d.remove.lastDone -eq $d.remove.lastTotal -and $d.remove.lastTotal -eq 5
+            if ($fileOk) { Write-Pass 'native-m13 file copy reports scan/copy progress with final byte counts' }
+            else { Write-Fail 'native-m13 file copy progress' (($d | Select-Object file,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($treeOk) { Write-Pass 'native-m13 directory copy recursive result and item totals' }
+            else { Write-Fail 'native-m13 directory copy' (($d | Select-Object tree,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($cancelOk) { Write-Pass 'native-m13 AbortSignal cancels copy with E_CANCELLED and cleans partial target' }
+            else { Write-Fail 'native-m13 cancel copy' (($d | Select-Object cancel,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($removeOk) { Write-Pass 'native-m13 directory remove reports progress and deletes tree' }
+            else { Write-Fail 'native-m13 remove progress' (($d | Select-Object remove,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($d.conflictCopy -eq 'E_CONFLICT') { Write-Pass 'native-m13 copy conflict still returns E_CONFLICT' }
+            else { Write-Fail 'native-m13 copy conflict' (($d | Select-Object conflictCopy,fatal | ConvertTo-Json -Compress)) }
+            if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m13 fs-job fixture exits cleanly' }
+            else { Write-Fail 'native-m13 fs-job exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+        }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
 Write-Host "app_host API tests (exe=$exe, M0 legacy + engine gate + M1-M6b native API)"
 Invoke-HostBinaryContractTest
 if ($EngineGateOnly) {
@@ -2814,6 +2892,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM10WebOriginTest
         Invoke-NativeM11WindowFrameTest
         Invoke-NativeM12FsProductTest
+        Invoke-NativeM13FsJobTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression; Invoke-FileManagerNativeTest }

@@ -119,6 +119,10 @@
     if (entry.signal && entry.onAbort) {
       try { entry.signal.removeEventListener('abort', entry.onAbort); } catch (e) {}
     }
+    if (entry.offProgress) {
+      try { entry.offProgress(); } catch (e2) {}
+      entry.offProgress = null;
+    }
     return entry;
   }
 
@@ -148,8 +152,26 @@
       return Promise.reject(new HostError('E_CANCELLED', 'request already aborted'));
 
     return new Promise(function (resolve, reject) {
-      var entry = { resolve: resolve, reject: reject, signal: signal, onAbort: null };
+      var entry = { resolve: resolve, reject: reject, signal: signal, onAbort: null,
+                    offProgress: null };
       pending[id] = entry;
+
+      if (typeof opts.onProgress === 'function') {
+        entry.offProgress = addListener('fs.progress', function (payload) {
+          if (!payload || payload.id !== id)
+            return;
+          var ev = {
+            op: payload.op,
+            phase: payload.phase,
+            done: payload.done,
+            total: payload.total,
+            bytesDone: payload.bytesDone,
+            bytesTotal: payload.bytesTotal,
+            current: payload.current
+          };
+          try { opts.onProgress(ev); } catch (e) {}
+        });
+      }
 
       if (signal) {
         entry.onAbort = function () {
@@ -804,7 +826,10 @@
       if (closed)
         return Promise.reject(new HostError('E_HANDLE_CLOSED', 'handle is closed'));
       opts = opts || {};
-      return req('fs', method, args, { signal: opts.signal || null });
+      return req('fs', method, args, {
+        signal: opts.signal || null,
+        onProgress: opts.onProgress || null
+      });
     }
     function mutateBlocked() {
       if (readOnly)

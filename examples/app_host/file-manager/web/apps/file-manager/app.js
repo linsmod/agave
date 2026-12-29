@@ -29,6 +29,7 @@ import { ContextMenu } from '../../wb/controls/context-menu.js';
 import { Notice } from '../../wb/controls/notice.js';
 import { EmptyState } from '../../wb/controls/empty-state.js';
 import { ProgressBar } from '../../wb/controls/progress-bar.js';
+import { Button } from '../../wb/controls/button.js';
 import { TreeView } from '../../wb/composite/tree-view.js';
 import { ListView } from '../../wb/composite/list-view.js';
 import { AssetGrid } from '../../wb/composite/asset-grid.js';
@@ -175,6 +176,8 @@ export class FileManagerApp {
     this._logSeq = 0;
     this._busy = 0;
     this._tail = Promise.resolve();
+    this._activeCtl = null;
+    this._jobProgress = null;
     this._message = '就绪';
     this._clipboard = { mode: null, ids: [] };
 
@@ -712,6 +715,17 @@ export class FileManagerApp {
     this.progress.el.dataset.fm = 'progress';
     this.progress.el.hidden = true;
 
+    this.cancelOpBtn = this._add(new Button({
+      parent: side,
+      text: '取消',
+      size: 's',
+      variant: 'ghost',
+    }));
+    this.cancelOpBtn.el.classList.add('fm-op-cancel');
+    this.cancelOpBtn.el.dataset.fm = 'op-cancel';
+    this.cancelOpBtn.el.hidden = true;
+    this.cancelOpBtn.on('action', () => this._cancelActiveOp());
+
     const btns = document.createElement('div');
     btns.className = 'fm-log-btns';
     side.append(btns);
@@ -766,8 +780,8 @@ export class FileManagerApp {
       ev.preventDefault();
       const ids = this._dragIds(ev.dataTransfer).filter((id) => this._model.node(id));
       if (!ids.length) return;
-      this._op('移动到面包屑', () => this._model.move(ids, target)).then((r) => {
-        if (r.ok) this._setStatusMessage(r.label);
+      this._startTransfer(false, ids, target, { label: '移动到面包屑' }).then((r) => {
+        if (r && r.ok) this._setStatusMessage(r.label);
       });
     }, { signal: this._ac.signal });
   }
@@ -846,8 +860,8 @@ export class FileManagerApp {
       const ids = (detail.ids || []).filter((id) => this._model.node(id));
       const target = detail.targetId;
       if (!ids.length || !target || target === 'root') return;
-      this._op('移动到文件夹', () => this._model.move(ids, target)).then((r) => {
-        if (r.ok) this._setStatusMessage(r.label);
+      this._startTransfer(false, ids, target, { label: '移动到文件夹' }).then((r) => {
+        if (r && r.ok) this._setStatusMessage(r.label);
       });
       return;
     }
@@ -856,8 +870,8 @@ export class FileManagerApp {
         ? detail.targetId
         : (this._model.parentOf(detail.targetId) || {}).id;
       if (!target || target === 'root') { this.refresh(); return; }
-      this._op('移动文件夹', () => this._model.move(detail.id, target)).then((r) => {
-        if (r.ok) this._setStatusMessage(r.label);
+      this._startTransfer(false, [detail.id], target, { label: '移动文件夹' }).then((r) => {
+        if (r && r.ok) this._setStatusMessage(r.label);
       });
     }
   }
@@ -905,8 +919,8 @@ export class FileManagerApp {
       const ids = (detail.ids || []).filter((id) => this._model.node(id));
       const target = detail.targetId;
       if (!ids.length || !target || target === 'root') return;
-      return this._op('移动到文件夹', () => this._model.move(ids, target)).then((r) => {
-        if (r.ok) this._setStatusMessage(r.label);
+      return this._startTransfer(false, ids, target, { label: '移动到文件夹' }).then((r) => {
+        if (r && r.ok) this._setStatusMessage(r.label);
       });
     }
     if (action === 'move') {
@@ -914,8 +928,8 @@ export class FileManagerApp {
         ? detail.targetId
         : (this._model.parentOf(detail.targetId) || {}).id;
       if (!target || target === 'root') { this.refresh(); return; }
-      return this._op('移动文件夹', () => this._model.move(detail.id, target)).then((r) => {
-        if (r.ok) this._setStatusMessage(r.label);
+      return this._startTransfer(false, [detail.id], target, { label: '移动文件夹' }).then((r) => {
+        if (r && r.ok) this._setStatusMessage(r.label);
       });
     }
   }
@@ -1244,8 +1258,51 @@ export class FileManagerApp {
 
   _syncProgress() {
     if (!this.progress) return;
-    this.progress.el.hidden = this._busy <= 0;
-    if (this._busy > 0) this.progress.set({ indeterminate: true });
+    const busy = this._busy > 0;
+    this.progress.el.hidden = !busy;
+    if (busy) {
+      const p = this._jobProgress;
+      if (p && p.total > 0) {
+        let done = p.done;
+        let total = p.total;
+        if (p.phase === 'copy' && p.bytesTotal > 0) {
+          done = p.bytesDone;
+          total = p.bytesTotal;
+        }
+        const pct = total > 0 ? Math.max(0, Math.min(100, (done / total) * 100)) : 0;
+        const verb = this._phaseVerb(p);
+        const label = p.current ? `${verb} · ${p.current}` : verb;
+        this.progress.set({
+          indeterminate: false,
+          value: pct,
+          label,
+          showValue: true,
+        });
+      } else {
+        const label = p ? this._phaseVerb(p) : '处理中';
+        this.progress.set({ indeterminate: true, label: label + (p ? '…' : '') });
+      }
+    }
+    if (this.cancelOpBtn) {
+      const canCancel = !!(this._activeCtl && !this._activeCtl.signal.aborted);
+      this.cancelOpBtn.el.hidden = !canCancel;
+      this.cancelOpBtn.set({ disabled: !canCancel });
+    }
+  }
+
+  _phaseVerb(p) {
+    if (!p) return '处理中';
+    if (p.phase === 'scan') return '统计中';
+    if (p.phase === 'copy') return p.op === 'move' ? '移动中 · 复制' : '复制中';
+    return p.op === 'move' ? '移动中 · 清理源' : '删除中';
+  }
+
+  _cancelActiveOp() {
+    const ctl = this._activeCtl;
+    if (!ctl || ctl.signal.aborted) return;
+    try { ctl.abort(); } catch { /* 已中止 */ }
+    this._setStatusMessage('正在取消…');
+    this._syncProgress();
   }
 
   _saveUi() {
@@ -1477,7 +1534,7 @@ export class FileManagerApp {
     this._setStatusMessage('已清空日志');
   }
 
-  _op(label, fn, { silent = false } = {}) {
+  _op(label, fn, { silent = false, progress = false } = {}) {
     if (this._disposed) {
       return Promise.resolve({ ok: false, code: 'DISPOSED', message: '应用已释放' });
     }
@@ -1487,31 +1544,62 @@ export class FileManagerApp {
     this._syncChrome();
     this._setStatusMessage(`${label}…`);
 
-    const task = () => Promise.resolve().then(fn).then(
-      (result) => {
-        const ok = !!(result && result.ok);
-        if (entry) {
-          this._finishLog(entry, ok ? (result.label || '成功') : ((result && result.message) || '失败'), ok);
+    const task = async () => {
+      let ctl = null;
+      let ctx = null;
+      if (progress) {
+        ctl = new AbortController();
+        this._activeCtl = ctl;
+        this._jobProgress = null;
+        ctx = {
+          signal: ctl.signal,
+          onProgress: (p) => {
+            if (this._disposed || this._activeCtl !== ctl || !p) return;
+            this._jobProgress = p;
+            const verb = this._phaseVerb(p);
+            const frac = p.total > 0 ? ` ${p.done}/${p.total}` : '';
+            this._setStatusMessage(`${verb}${frac}…`);
+            this._syncProgress();
+          },
+        };
+        this._syncProgress();
+      }
+      try {
+        try {
+          const result = await Promise.resolve().then(() => fn(ctx));
+          const ok = !!(result && result.ok);
+          const canceled = !!(result && !result.ok && result.code === 'CANCELLED');
+          if (entry) {
+            this._finishLog(
+              entry,
+              ok ? (result.label || '成功') : (canceled ? '已取消' : ((result && result.message) || '失败')),
+              ok,
+            );
+          }
+          if (result && !result.ok && !silent && !canceled) {
+            this._notice(`操作失败：${result.message || '未知错误'}`, 'danger');
+          }
+          this._setStatusMessage(ok
+            ? (result.label || label)
+            : (canceled ? '操作已取消' : `操作失败：${(result && result.message) || ''}`));
+          return result;
+        } catch (err) {
+          const msg = (err && err.message) || String(err);
+          if (entry) this._finishLog(entry, `出错：${msg}`, false);
+          if (!silent) this._notice(`操作失败：${msg}`, 'danger');
+          this._setStatusMessage(`操作失败：${msg}`);
+          return { ok: false, code: 'ERROR', message: msg };
         }
-        if (result && !result.ok && !silent) {
-          this._notice(`操作失败：${result.message || '未知错误'}`, 'danger');
+      } finally {
+        if (progress && this._activeCtl === ctl) {
+          this._activeCtl = null;
+          this._jobProgress = null;
         }
-        this._setStatusMessage(ok ? (result.label || label) : `操作失败：${(result && result.message) || ''}`);
-        return result;
-      },
-      (err) => {
-        const msg = (err && err.message) || String(err);
-        if (entry) this._finishLog(entry, `出错：${msg}`, false);
-        if (!silent) this._notice(`操作失败：${msg}`, 'danger');
-        this._setStatusMessage(`操作失败：${msg}`);
-        return { ok: false, code: 'ERROR', message: msg };
-      },
-    ).then((result) => {
-      this._busy = Math.max(0, this._busy - 1);
-      this._syncProgress();
-      this._syncChrome();
-      return result;
-    });
+        this._busy = Math.max(0, this._busy - 1);
+        this._syncProgress();
+        this._syncChrome();
+      }
+    };
 
     const run = this._tail.then(task, task);
     this._tail = run.then(() => undefined, () => undefined);
@@ -1633,7 +1721,8 @@ export class FileManagerApp {
           variant: 'danger',
           onClick: ({ modal }) => this._op(
             nodes.length === 1 ? `删除「${nodes[0].name}」` : `删除 ${nodes.length} 项`,
-            () => this._model.remove(ids),
+            (ctx) => this._model.remove(ids, ctx),
+            { progress: true },
           ).then((r) => {
             if (!r.ok) {
               modal.showError(r.message || '删除失败');
@@ -1698,15 +1787,70 @@ export class FileManagerApp {
     }
     const target = this._currentId;
     const copy = mode === 'copy';
-    this._op(copy ? '粘贴（复制）' : '粘贴（移动）', () => (
-      copy ? this._model.copy(live, target) : this._model.move(live, target)
-    )).then((r) => {
-      if (r.ok) {
+    this._startTransfer(copy, live, target, {
+      label: copy ? '粘贴（复制）' : '粘贴（移动）',
+    }).then((r) => {
+      if (r && r.ok) {
         if (!copy) this._clipboard = { mode: null, ids: [] };
         this._setStatusMessage(r.label);
         this._syncChrome();
       }
     });
+  }
+
+  _promptConflict(conflicts, copy) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (choice) => {
+        if (settled) return;
+        settled = true;
+        try { modal.close('choice'); } catch { /* 已关闭 */ }
+        resolve(choice);
+      };
+      const shown = conflicts.slice(0, 4).map((c) => `「${c.name}」`).join('、');
+      const more = conflicts.length > 4 ? ` 等 ${conflicts.length} 项` : '';
+      const modal = this._modal({
+        kind: 'conflict',
+        title: '目标位置已存在同名项目',
+        width: 460,
+        text: `${copy ? '复制' : '移动'}目标中已存在 ${shown}${more}。\n请选择处理方式：`,
+        buttons: [
+          { text: '取消', action: 'cancel', onClick: () => { finish(null); return true; } },
+          { text: '跳过', action: 'skip', onClick: () => { finish('skip'); return true; } },
+          { text: '保留两者', action: 'keep-both', onClick: () => { finish('rename'); return true; } },
+          { text: '覆盖', action: 'overwrite', variant: 'danger', onClick: () => { finish('overwrite'); return true; } },
+        ],
+      });
+      modal.on('action', (ev) => {
+        const action = ev && ev.detail && ev.detail.action;
+        if (action === 'close') finish(null);
+      });
+    });
+  }
+
+  async _startTransfer(copy, ids, targetId, { label = null } = {}) {
+    const baseLabel = label || (copy ? '粘贴（复制）' : '粘贴（移动）');
+    let conflict = '';
+    if (this._isHost() && typeof this._model.conflicts === 'function') {
+      const checked = await this._model.conflicts(ids, targetId, copy ? 'copy' : 'move');
+      if (checked && checked.ok && checked.conflicts && checked.conflicts.length) {
+        const choice = await this._promptConflict(checked.conflicts, copy);
+        if (!choice) return { ok: false, code: 'CANCELLED', message: '已取消' };
+        conflict = choice;
+      } else if (checked && !checked.ok && checked.code && checked.code !== 'NOOP') {
+        return this._op(baseLabel, () => checked);
+      }
+    }
+    return this._op(baseLabel, (ctx) => {
+      const opts = {
+        signal: ctx ? ctx.signal : null,
+        onProgress: ctx ? ctx.onProgress : null,
+        conflict: conflict,
+      };
+      return copy
+        ? this._model.copy(ids, targetId, opts)
+        : this._model.move(ids, targetId, opts);
+    }, { progress: true });
   }
 
   _selectAll() {
@@ -2087,8 +2231,11 @@ export class FileManagerApp {
               m.showError('请先选择目标文件夹');
               return false;
             }
-            return this._op(label, () => this._model.move(ids, target)).then((r) => {
-              if (!r || !r.ok) throw new Error((r && r.message) || '移动失败');
+            return this._startTransfer(false, ids, target, { label }).then((r) => {
+              if (!r || !r.ok) {
+                if (r && r.code === 'CANCELLED') return false;
+                throw new Error((r && r.message) || '移动失败');
+              }
               this._setStatusMessage(r.label || label);
               return true;
             });
