@@ -140,8 +140,22 @@ export async function runHostSelfTest(app, host) {
     assert(crumbs.length === 1 && crumbs[0].id === 'root', '根目录面包屑应显示 root');
 
     // Windows 风格骨架断言（host 模式）
-    assert(document.querySelector('[data-fm="command-bar"]'), '缺少命令栏');
-    assert(document.querySelector('[data-fm="address-bar"]'), '缺少地址栏');
+    const titlebar = document.querySelector('[data-fm="titlebar"]');
+    const cmdbar = document.querySelector('[data-fm="command-bar"]');
+    const addrbar = document.querySelector('[data-fm="address-bar"]');
+    assert(titlebar, '缺少标题栏');
+    assert(cmdbar, '缺少命令栏');
+    assert(addrbar, '缺少地址栏');
+    assert(titlebar.contains(controls), '窗口控制按钮应位于标题栏内');
+    assert(!cmdbar.contains(controls), '窗口控制按钮不应再放在命令栏内');
+    assert(titlebar.nextElementSibling === cmdbar, '标题栏应在命令栏之前');
+    assert(cmdbar.nextElementSibling === addrbar, '命令栏应在地址栏之前');
+    const tbr = titlebar.getBoundingClientRect();
+    const winBtns = [...controls.querySelectorAll('.fm-win-btn')];
+    assert(winBtns.every((b) => {
+      const r = b.getBoundingClientRect();
+      return Math.abs(r.height - tbr.height) <= 1 && r.width >= 44;
+    }), '窗口按钮应满标题栏高度且宽度不小于 44px');
     assert(document.querySelector('[data-fm="location-list"]'), '左栏缺少位置列表');
     assert(document.querySelector('[data-fm="tree-toggle"]'), '左栏缺少文件夹树折叠开关');
     assert(document.querySelector('[data-fm="open-folder"]'), '位置栏缺少“打开文件夹…”入口');

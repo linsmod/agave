@@ -183,7 +183,7 @@ DIB 重建 + 页面在 1x1 上重排各一次）。
 | Worker / wasm | `run_worker_tests` |
 | 改 ant 内核或桥 | 先 `pwsh -File tools/build_antjsb.ps1`，再上面相关组 + **在 ant 仓库 `H:\ant-v16` 补测试并提交**（铁律 2） |
 | 宿主壳 / 启动流程 / 单实例 / 多窗口 / `--userdata` 语义 | `run_singleton_tests`、`run_window_tests`、`run_process_backend_tests`（launcher 用例） |
-| app_host 窗口 / 自定义标题栏拖动区 / `-webkit-app-region` 命中 | `tools/check_app_host_window.ps1`（真实 HWND + 鼠标拖动，手动检查） |
+| app_host 窗口 / 自定义标题栏拖动区 / `-webkit-app-region` 命中 / 最大化拖拽 | `tools/check_app_host_window.ps1`（真实 HWND + 鼠标拖动，手动检查；含右上角贴边 no-drag 控件与最大化 `HTCAPTION` 断言；`-BuildDir` 可传绝对路径） |
 | shell chrome / 工具栏 / 标签条 / 主题 / DPI / 自绘菜单 / `--ui-shot` | `run_shell_ui_tests`（无头离屏；菜单宿主与真实窗口的 EDIT 输入另见 `check_shell_menu.ps1` / 手工 GUI） |
 | 页面 DPI / `devicePixelRatio` / 页面缩放 / `@media` 断点 / `--shot-rect` 换算 | `run_hidpi_tests`、`run_layout_tests`（geometry + zoom 组） |
 

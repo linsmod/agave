@@ -87,7 +87,7 @@
 - `window.minSize`：可选 `[width, height]`，整数且各 >=100；初始 `window.size` 小于最小值时抬到最小值。
 - `window.icon`：可选，应用资源根内相对路径，`.png` 或 `.ico`；用于窗口/任务栏/Alt-Tab 图标，非 PNG/ICO 或越界路径启动报错。
 - `window.backgroundColor`：可选 `#RRGGBB`，用于窗口背景与首帧前的空窗填充。
-- `window.frame`（M11）：可选 `"custom"`（默认，无边框自绘路径：宿主 `WM_NCCALCSIZE` 去非客户区、自定义缩放/`-webkit-app-region` 拖拽，页面自绘标题栏）或 `"system"`（Windows 原生标题栏/边框/系统按钮与系统菜单）。仅创建时确定，v1 无运行期 `setFrame()`；非法值启动报错。`window.resizable` / `minimizable` / `maximizable` / `closable` 均可选布尔（默认 `true`）：`system` 模式按约束裁剪 `WS_THICKFRAME`/`WS_MINIMIZEBOX`/`WS_MAXIMIZEBOX`/`WS_SYSMENU`，两种模式都拦截对应系统命令，并让 `host.window` 的 `minimize/maximize/close` 拒绝（`E_CAPABILITY`）；`restore`/`focus`/`setTitle`/`setFullscreen` 不受这四个约束影响；应用退出流程不受 `closable:false` 阻挡。
+- `window.frame`（M11）：可选 `"custom"`（默认，无边框自绘路径：宿主 `WM_NCCALCSIZE` 去非客户区、自定义缩放/`-webkit-app-region` 拖拽，页面自绘标题栏）或 `"system"`（Windows 原生标题栏/边框/系统按钮与系统菜单）。custom 模式下 legacy `view_bridge.js` 与新式 `host/host.js` 都会把页面 CSS 的 drag/no-drag 矩形上报宿主：no-drag 控件优先于边框缩放热区，最大化后 drag 区仍返回 `HTCAPTION` 且按 `ScreenToClient` 换算客户区坐标。仅创建时确定，v1 无运行期 `setFrame()`；非法值启动报错。`window.resizable` / `minimizable` / `maximizable` / `closable` 均可选布尔（默认 `true`）：`system` 模式按约束裁剪 `WS_THICKFRAME`/`WS_MINIMIZEBOX`/`WS_MAXIMIZEBOX`/`WS_SYSMENU`，两种模式都拦截对应系统命令，并让 `host.window` 的 `minimize/maximize/close` 拒绝（`E_CAPABILITY`）；`restore`/`focus`/`setTitle`/`setFullscreen` 不受这四个约束影响；应用退出流程不受 `closable:false` 阻挡。
 - 新式窗口由宿主隐藏创建，在导航完成且首帧就绪后显示（1.5s 超时写 warn 后兜底显示）；manifest 不提供 Electron 的 `show:false` / `ready-to-show` 布尔或事件。
 - 新式应用启动时宿主按 manifest `id` 调用 `SetCurrentProcessExplicitAppUserModelID`（Windows 任务栏分组身份），不向应用暴露 API。
 - `singleInstance`：可选布尔，`true` 时通过 named mutex + 消息窗 `WM_COPYDATA` 唤醒首实例，第二次启动转发 `{args, cwd}` 后退出 0。

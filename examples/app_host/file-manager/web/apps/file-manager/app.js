@@ -469,7 +469,42 @@ export class FileManagerApp {
     area.append(wrap);
     this._topbar = wrap;
 
-    /* 第一行：命令栏（新建 / 剪切复制粘贴重命名删除 / 排序 查看 ⋯ / 搜索 / 窗口按钮） */
+    /* 第一行：标题栏（整行可拖窗，右侧窗口按钮 no-drag） */
+    const titlebar = document.createElement('div');
+    titlebar.className = 'fm-titlebar';
+    titlebar.dataset.fm = 'titlebar';
+    wrap.append(titlebar);
+
+    const appIcon = document.createElement('span');
+    appIcon.className = 'fm-app-icon';
+    appIcon.innerHTML = fmIconSvg('folder', 16);
+    const appTitle = document.createElement('span');
+    appTitle.className = 'fm-app-title';
+    appTitle.textContent = this.opts.title || '文件管理器';
+    titlebar.append(appIcon, appTitle);
+
+    if (this._hostWindow) {
+      const controls = document.createElement('div');
+      controls.className = 'fm-win-controls';
+      controls.dataset.fm = 'window-controls';
+      const addBtn = (name, icon, title, run) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fm-win-btn';
+        btn.dataset.fm = name;
+        btn.title = title;
+        btn.setAttribute('aria-label', title);
+        btn.innerHTML = iconSvg(icon, 12);
+        btn.addEventListener('click', run, { signal: this._ac.signal });
+        controls.append(btn);
+      };
+      addBtn('win-min', 'minus', '最小化', () => this._hostWindow.minimize());
+      addBtn('win-max', 'fit', '最大化 / 还原', () => this._hostWindow.toggleMaximize());
+      addBtn('win-close', 'close', '关闭', () => this._hostWindow.close());
+      titlebar.append(controls);
+    }
+
+    /* 第二行：命令栏（新建 / 剪切复制粘贴重命名删除 / 排序 查看 / 搜索） */
     const cmd = document.createElement('div');
     cmd.className = 'fm-cmdbar';
     cmd.dataset.fm = 'command-bar';
@@ -536,28 +571,7 @@ export class FileManagerApp {
       this.refresh();
     });
 
-    if (this._hostWindow) {
-      const controls = document.createElement('div');
-      controls.className = 'fm-win-controls';
-      controls.dataset.fm = 'window-controls';
-      const addBtn = (name, icon, title, run) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'fm-win-btn';
-        btn.dataset.fm = name;
-        btn.title = title;
-        btn.setAttribute('aria-label', title);
-        btn.innerHTML = iconSvg(icon, 12);
-        btn.addEventListener('click', run, { signal: this._ac.signal });
-        controls.append(btn);
-      };
-      addBtn('win-min', 'minus', '最小化', () => this._hostWindow.minimize());
-      addBtn('win-max', 'fit', '最大化 / 还原', () => this._hostWindow.toggleMaximize());
-      addBtn('win-close', 'close', '关闭', () => this._hostWindow.close());
-      cmd.append(controls);
-    }
-
-    /* 第二行：地址栏（导航按钮 + 面包屑/路径输入 + 视图切换 + 详细信息开关） */
+    /* 第三行：地址栏（导航按钮 + 面包屑/路径输入 + 视图切换 + 详细信息开关） */
     const addrbar = document.createElement('div');
     addrbar.className = 'fm-addrbar';
     addrbar.dataset.fm = 'address-bar';

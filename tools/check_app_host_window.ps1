@@ -20,10 +20,11 @@ param([string]$BuildDir = 'build-zig-native')
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root "$BuildDir\agave_app.exe"
+$buildDirPath = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
+$exe = Join-Path $buildDirPath 'agave_app.exe'
 $appDir = Join-Path $root 'tools\pages\app_host_drag'
-$runDir = Join-Path $root "$BuildDir\test-runs\app-host-window"
-$exeLog = Join-Path $root "$BuildDir\agave_app.log"
+$runDir = if ([IO.Path]::IsPathRooted($BuildDir)) { Join-Path $buildDirPath 'test-runs\app-host-window' } else { Join-Path $root "$BuildDir\test-runs\app-host-window" }
+$exeLog = Join-Path $buildDirPath 'agave_app.log'
 $tempLog = Join-Path $env:TEMP 'agave_app.log'
 
 if (-not (Test-Path $exe)) { throw "agave_app.exe not found: $exe" }
@@ -46,6 +47,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr wp, IntPtr lp);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr wp, IntPtr lp);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
@@ -143,13 +145,13 @@ try {
     $rectsReady = $false
     for ($i = 0; $i -lt 60; $i++) {
         $log = Read-NewLog
-        if ($log -match '\[drag\] regions drag=1 nodrag=1') { $rectsReady = $true; break }
+        if ($log -match '\[drag\] regions drag=1 nodrag=2') { $rectsReady = $true; break }
         Start-Sleep -Milliseconds 100
     }
     $log = Read-NewLog
     $regionLines = ($log -split "`n" | Where-Object { $_ -match '\[drag\] (regions|D\d=|N\d=)' } | ForEach-Object { $_.Trim() })
     foreach ($line in $regionLines) { Write-Host ("      " + $line) }
-    if (-not $rectsReady) { throw "drag regions not reported (expected drag=1 nodrag=1)`n$($regionLines -join "`n")" }
+    if (-not $rectsReady) { throw "drag regions not reported (expected drag=1 nodrag=2)`n$($regionLines -join "`n")" }
 
     $view = [W]::FindChild($top)
     if ($view -eq [IntPtr]::Zero) { throw 'WebView child HWND not found' }
@@ -185,7 +187,18 @@ try {
     # Fixture layout (CSS px): #bar = drag 0..width x 0..40, #btn = no-drag 20..80 x 8..32.
     Check-Hit 'drag-bar' 300 20 -1 2
     Check-Hit 'no-drag-button' 50 20 1 1
+    Check-Hit 'no-drag-top-right-corner' 495 3 1 1
     Check-Hit 'content-body' 200 160 1 1
+
+    # Maximized: client origin is rcWork while the resize borders are skipped;
+    # the drag region must still hit HTCAPTION so a maximized window can be
+    # dragged back to restored state.
+    [void][W]::ShowWindow($top, 3)  # SW_MAXIMIZE
+    Start-Sleep -Milliseconds 500
+    Check-Hit 'maximized-drag-bar' 300 20 -1 2
+    Check-Hit 'maximized-no-drag-button' 50 20 1 1
+    [void][W]::ShowWindow($top, 9)  # SW_RESTORE
+    Start-Sleep -Milliseconds 500
 
     $hitLines = (Read-NewLog) -split "`n" | Where-Object { $_ -match '\[drag\] hit ' }
     if ($hitLines | Where-Object { $_ -match 'in=1/0' }) {

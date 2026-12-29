@@ -7,11 +7,13 @@
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #ffffff; }
   #bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px; background: #e8e8e8; -webkit-app-region: drag; }
   #btn { position: absolute; left: 20px; top: 8px; width: 60px; height: 24px; background: #cccccc; -webkit-app-region: no-drag; }
+  #corner { position: absolute; right: 0; top: 0; width: 46px; height: 40px; background: #cccccc; -webkit-app-region: no-drag; }
   #content { position: absolute; left: 0; top: 40px; width: 100%; height: 280px; background: #ffffff; }
 </style>
 </head>
 <body>
   <div id="bar"><div id="btn"></div></div>
+  <div id="corner"></div>
   <div id="content"></div>
 </body>
 </html>

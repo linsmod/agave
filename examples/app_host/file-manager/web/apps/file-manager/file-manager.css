@@ -75,14 +75,13 @@ html, body { height: 100%; }
 
 [data-wb-area="top"] .st-title { display: none !important; }
 
-/* ── 顶部：命令栏 + 地址栏 ─────────────────────────────────── */
+/* ── 顶部：标题栏 + 命令栏 + 地址栏 ────────────────────────── */
 
 [data-wb-area="top"] {
   display: block;
   padding: 0;
   background: var(--wb-bg-1);
   border-bottom: 1px solid var(--wb-line);
-  -webkit-app-region: drag;
 }
 
 .fm-top {
@@ -91,18 +90,50 @@ html, body { height: 100%; }
   min-width: 0;
 }
 
+/* 标题栏是自定义窗框唯一的拖窗口热区；只有右侧窗口按钮组是 no-drag。 */
+.fm-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 0 0 10px;
+  min-width: 0;
+  background: var(--wb-bg-1);
+  border-bottom: 1px solid var(--wb-line);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.fm-app-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--wb-accent);
+}
+.fm-app-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-txt-2);
+  font-size: var(--wb-fs-s);
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+
 .fm-cmdbar {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 44px;
-  padding: 0 0 0 8px;
+  height: 40px;
+  padding: 0 10px 0 8px;
   min-width: 0;
   --wb-ctl-h: 32px;
   --wb-ctl-h-s: 28px;
-  -webkit-app-region: drag;
 }
-.fm-cmdbar > * { -webkit-app-region: no-drag; }
 
 .fm-cmd {
   display: inline-flex;
@@ -144,12 +175,12 @@ html, body { height: 100%; }
   display: flex;
   align-items: center;
   height: 100%;
-  margin-left: 4px;
+  margin-left: auto;
   -webkit-app-region: no-drag;
 }
 .fm-win-btn {
   width: 46px;
-  height: 32px;
+  height: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -172,9 +203,7 @@ html, body { height: 100%; }
   min-width: 0;
   --wb-ctl-h: 28px;
   --wb-ctl-h-s: 28px;
-  -webkit-app-region: drag;
 }
-.fm-addrbar > * { -webkit-app-region: no-drag; }
 
 .fm-nav {
   flex: 0 0 auto;

@@ -20,6 +20,184 @@
   }
   if (!CFG || typeof CFG !== 'object')
     CFG = {};
+  /* Collect -webkit-app-region drag/no-drag rectangles for new-style View
+   * documents and report them to the host window so custom-frame
+   * WM_NCHITTEST follows the page's actual CSS regions. Legacy apps get the
+   * same scan from view_bridge.js; new-style Apps only inject host.js. */
+  var dragScanTimer = 0;
+  var lastDragPayload = '';
+
+  function addDragRuleSelectors(rules, out, depth) {
+    if (!rules || depth > 6)
+      return;
+
+    for (var i = 0; i < rules.length; ++i) {
+      var rule = rules[i];
+
+      if (!rule)
+        continue;
+
+      if (rule.selectorText && rule.style) {
+        var value = '';
+
+        try {
+          value = String(rule.style.getPropertyValue('-webkit-app-region') ||
+                          rule.style.webkitAppRegion || rule.style.appRegion || '');
+        } catch (err) {}
+
+        if (value !== '')
+          out.push(rule.selectorText);
+      }
+
+      if (rule.cssRules)
+        addDragRuleSelectors(rule.cssRules, out, depth + 1);
+    }
+  }
+
+  function collectDragCandidates(doc) {
+    var selectors = ['[style*="app-region"]'];
+    var sheets = doc.styleSheets || [];
+
+    for (var i = 0; i < sheets.length; ++i) {
+      try {
+        addDragRuleSelectors(sheets[i].cssRules, selectors, 0);
+      } catch (err) {
+        return doc.getElementsByTagName('*');
+      }
+    }
+
+    if (selectors.length === 1)
+      return [];
+
+    var seen = [];
+    var out = [];
+
+    for (var s = 0; s < selectors.length; ++s) {
+      var found;
+
+      try {
+        found = doc.querySelectorAll(selectors[s]);
+      } catch (err2) {
+        continue;
+      }
+
+      for (var j = 0; j < found.length; ++j) {
+        var node = found[j];
+
+        if (seen.indexOf(node) === -1) {
+          seen.push(node);
+          out.push(node);
+        }
+      }
+    }
+
+    return out;
+  }
+
+  function postDragRegions(payload) {
+    var message = '__agb_drag_rects:' + payload;
+
+    if (typeof G.agavePostMessage === 'function') {
+      try {
+        G.agavePostMessage(message);
+        return;
+      } catch (err) {}
+    }
+
+    var native = G.__agaveAppNative;
+    if (native && typeof native.call === 'function') {
+      try { native.call('host.broker', message); } catch (err2) {}
+    }
+  }
+
+  function scanDragRegions() {
+    var doc = G.document;
+
+    if (!doc || typeof doc.getElementsByTagName !== 'function' ||
+        typeof G.getComputedStyle !== 'function')
+      return;
+
+    var els = collectDragCandidates(doc);
+    var drag = [];
+    var noDrag = [];
+
+    for (var i = 0; i < els.length; ++i) {
+      var el = els[i];
+
+      if (!el || typeof el.getBoundingClientRect !== 'function')
+        continue;
+
+      var region = '';
+
+      try {
+        var cs = G.getComputedStyle(el);
+        region = cs ? String(cs.webkitAppRegion || '') : '';
+        if (!region && cs && typeof cs.getPropertyValue === 'function')
+          region = String(cs.getPropertyValue('-webkit-app-region') || '');
+      } catch (err) {
+        continue;
+      }
+
+      if (region !== 'drag' && region !== 'no-drag')
+        continue;
+
+      var r;
+
+      try {
+        r = el.getBoundingClientRect();
+      } catch (err2) {
+        continue;
+      }
+
+      if (!r || !(r.width > 0) || !(r.height > 0))
+        continue;
+
+      var rect = Math.round(r.left) + ',' + Math.round(r.top) + ',' +
+                 Math.round(r.right) + ',' + Math.round(r.bottom);
+
+      if (region === 'drag')
+        drag.push(rect);
+      else
+        noDrag.push(rect);
+    }
+
+    var payload = 'drag=' + drag.join(';') + '|nodrag=' + noDrag.join(';');
+
+    if (payload === lastDragPayload)
+      return;
+
+    lastDragPayload = payload;
+    postDragRegions(payload);
+  }
+
+  function scheduleDragScan(delay) {
+    if (dragScanTimer)
+      return;
+
+    dragScanTimer = setTimeout(function () {
+      dragScanTimer = 0;
+      scanDragRegions();
+    }, delay || 0);
+  }
+
+  if (G.document) {
+    var scheduleInitialDragScans = function () {
+      scheduleDragScan(0);
+      setTimeout(scanDragRegions, 350);
+    };
+
+    if (G.document.readyState === 'loading') {
+      G.document.addEventListener('DOMContentLoaded', scheduleInitialDragScans);
+    } else {
+      scheduleInitialDragScans();
+    }
+  }
+
+  if (typeof G.addEventListener === 'function') {
+    G.addEventListener('load', function () { scheduleDragScan(0); });
+    G.addEventListener('resize', function () { scheduleDragScan(120); });
+  }
+
   var capabilities = (CFG.capabilities && typeof CFG.capabilities === 'object')
     ? CFG.capabilities : {};
   var nextId = 0;

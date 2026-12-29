@@ -56,11 +56,12 @@ $env:AGAVE_FM_ROOT = 'D:\some\folder'
 build-zig-native\agave_app.exe D:\tmp\file-manager-legacy-copy
 ```
 
-无边框窗口由页面顶栏拖动区提供拖动与窗口按钮：
+无边框窗口由页面顶部的独立标题栏提供拖拽与窗口按钮：
 
-- `-webkit-app-region: drag`：顶栏背景、标题区域；
-- `-webkit-app-region: no-drag`：菜单/导航/搜索/视图切换/窗口按钮；
-- 页面右侧按钮分别调用 `hostWindow.minimize / toggleMaximize / close`。
+- 标题栏 `.fm-titlebar`：整行 `-webkit-app-region: drag`（含应用图标和标题）；
+- 窗口按钮组 `.fm-win-controls`：位于标题栏右侧，`-webkit-app-region: no-drag`，三个按钮满高 40px；
+- 命令栏与地址栏不参与拖窗；
+- 页面右侧按钮分别调用 `hostWindow` / `window.hostWindow` 的 `minimize / toggleMaximize / close`。
 
 ### Windows 权限注意
 

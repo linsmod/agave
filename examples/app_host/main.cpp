@@ -2706,64 +2706,82 @@ static LRESULT appWindowHitTest(AppWindow* w, HWND hwnd, int screenX, int screen
     if (!w || w->shape.systemFrame)
         return HTCLIENT;
 
-    if (!IsZoomed(hwnd)) {
-        if (w->shape.resizable) {
-            left = x < border;
-            right = x >= width - border;
-            top = y < border;
-            bottom = y >= height - border;
+    /* 页面 drag/no-drag 矩形用 ScreenToClient 换算：最大化后客户区原点是
+     * rcWork，和窗口矩形不同，不能拿 screen - window.left/top 当客户区坐标。
+     * no-drag 是显式声明的交互控件（含贴边/贴顶的窗口按钮），优先于边框
+     * 缩放热区返回 HTCLIENT，否则自定义窗框右上角的关闭按钮顶部和右侧
+     * 几像素会被边框吞掉。 */
+    bool haveRegions = w->shown && !w->dragRects.empty();
+    bool inDrag = false;
+    bool inNoDrag = false;
+    int cx = 0;
+    int cy = 0;
+    RECT clientRect;
 
-            if (left && top) return HTTOPLEFT;
-            if (right && top) return HTTOPRIGHT;
-            if (left && bottom) return HTBOTTOMLEFT;
-            if (right && bottom) return HTBOTTOMRIGHT;
-            if (left) return HTLEFT;
-            if (right) return HTRIGHT;
-            if (top) return HTTOP;
-            if (bottom) return HTBOTTOM;
-        }
+    memset(&clientRect, 0, sizeof(clientRect));
+    if (w->shown) {
+        POINT clientPoint = { screen.x, screen.y };
+        ScreenToClient(hwnd, &clientPoint);
+        GetClientRect(hwnd, &clientRect);
+        cx = MulDiv(clientPoint.x, 96, dpi);
+        cy = MulDiv(clientPoint.y, 96, dpi);
 
-        /* Frameless drag regions come from the page's CSS
-         * (-webkit-app-region). When the preload scan has not reported
-         * any rects yet, fall back to the fixed titlebar strip. */
-        if (w->shown) {
-            if (!w->dragRects.empty()) {
-                int cx = MulDiv(x, 96, dpi);
-                int cy = MulDiv(y, 96, dpi);
-                bool inDrag = false;
-                bool inNoDrag = false;
-
-                for (size_t i = 0; i < w->dragRects.size(); ++i) {
-                    const DragRect& rc = w->dragRects[i];
+        if (haveRegions) {
+            for (size_t i = 0; i < w->dragRects.size(); ++i) {
+                const DragRect& rc = w->dragRects[i];
+                if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
+                    inDrag = true;
+                    break;
+                }
+            }
+            if (inDrag) {
+                for (size_t i = 0; i < w->noDragRects.size(); ++i) {
+                    const DragRect& rc = w->noDragRects[i];
                     if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
-                        inDrag = true;
+                        inNoDrag = true;
                         break;
                     }
                 }
-                if (inDrag) {
-                    for (size_t i = 0; i < w->noDragRects.size(); ++i) {
-                        const DragRect& rc = w->noDragRects[i];
-                        if (cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b) {
-                            inNoDrag = true;
-                            break;
-                        }
-                    }
-                }
-                if (getenv("AGB_DRAG_DEBUG"))
-                    appLog("[drag] hit x=%d y=%d cx=%d cy=%d dpi=%d drag=%u nodrag=%u in=%d/%d",
-                           x, y, cx, cy, dpi,
-                           (unsigned)w->dragRects.size(), (unsigned)w->noDragRects.size(),
-                           inDrag, inNoDrag);
-                if (inDrag && !inNoDrag)
-                    return HTCAPTION;
-            } else if (y < MulDiv(40, dpi, 96)) {
-                int inSearch = x >= MulDiv(width, 1, 2) - MulDiv(235, dpi, 96) &&
-                               x <= MulDiv(width, 1, 2) + MulDiv(235, dpi, 96);
-                int inButtons = x >= width - MulDiv(190, dpi, 96);
-
-                if (!inSearch && !inButtons)
-                    return HTCAPTION;
             }
+            if (getenv("AGB_DRAG_DEBUG"))
+                appLog("[drag] hit x=%d y=%d cx=%d cy=%d dpi=%d drag=%u nodrag=%u in=%d/%d",
+                       x, y, cx, cy, dpi,
+                       (unsigned)w->dragRects.size(), (unsigned)w->noDragRects.size(),
+                       inDrag, inNoDrag);
+            if (inNoDrag)
+                return HTCLIENT;
+        }
+    }
+
+    if (!IsZoomed(hwnd) && w->shape.resizable) {
+        left = x < border;
+        right = x >= width - border;
+        top = y < border;
+        bottom = y >= height - border;
+
+        if (left && top) return HTTOPLEFT;
+        if (right && top) return HTTOPRIGHT;
+        if (left && bottom) return HTBOTTOMLEFT;
+        if (right && bottom) return HTBOTTOMRIGHT;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+        if (top) return HTTOP;
+        if (bottom) return HTBOTTOM;
+    }
+
+    /* 最大化后仍要允许从标题栏拖拽还原。没有页面矩形报告时退回固定
+     * 顶部 40px 条（避开搜索框和窗口按钮区）。 */
+    if (w->shown) {
+        if (haveRegions) {
+            if (inDrag && !inNoDrag)
+                return HTCAPTION;
+        } else if (cy < 40) {
+            int cw = MulDiv(clientRect.right - clientRect.left, 96, dpi);
+            int inSearch = cx >= cw / 2 - 235 && cx <= cw / 2 + 235;
+            int inButtons = cx >= cw - 190;
+
+            if (!inSearch && !inButtons)
+                return HTCAPTION;
         }
     }
 

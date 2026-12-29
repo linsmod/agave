@@ -502,9 +502,17 @@ async function uiChecks(app) {
     const missing = [...document.querySelectorAll('[data-wb]')].filter((el) => !shadowOf(el));
     assert(missing.length === 0, `${missing.length} 个宿主缺 shadow`);
 
-    // 顶部：命令栏 + 地址栏两层，没有旧菜单栏、没有“仅当前目录”复选框、没有大标题/统计行
-    assert(document.querySelector('[data-fm="command-bar"]'), '缺少命令栏');
-    assert(document.querySelector('[data-fm="address-bar"]'), '缺少地址栏');
+    // 顶部：标题栏 + 命令栏 + 地址栏三层，没有旧菜单栏、没有“仅当前目录”复选框、没有大标题/统计行
+    const titlebar = document.querySelector('[data-fm="titlebar"]');
+    const commandBar = document.querySelector('[data-fm="command-bar"]');
+    const addressBar = document.querySelector('[data-fm="address-bar"]');
+    assert(titlebar, '缺少标题栏');
+    assert(titlebar.querySelector('.fm-app-title').textContent === '文件管理器', '标题栏应用标题应为 文件管理器');
+    assert(titlebar.nextElementSibling === commandBar, '标题栏应紧邻并位于命令栏之前');
+    assert(commandBar.nextElementSibling === addressBar, '命令栏应紧邻并位于地址栏之前');
+    assert(!titlebar.querySelector('[data-fm="window-controls"]'), '虚拟模式不应显示窗口控制按钮');
+    assert(commandBar, '缺少命令栏');
+    assert(addressBar, '缺少地址栏');
     assert(document.querySelector('[data-fm="cmd-new"]'), '命令栏缺少“新建”');
     assert(['cmd-cut', 'cmd-copy', 'cmd-paste', 'cmd-rename', 'cmd-delete'].every((k) => document.querySelector(`[data-fm="${k}"]`)), '命令栏缺操作按钮');
     assert(document.querySelector('[data-fm="view-menu"]'), '缺少 排序/查看/⋯ 菜单组');
