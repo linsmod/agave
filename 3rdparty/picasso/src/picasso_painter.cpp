@@ -19,6 +19,85 @@
 
 namespace picasso {
 
+template <typename T>
+static inline void shadow_hash_pod(unsigned long long& h, const T& v)
+{
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(&v);
+    for (size_t i = 0; i < sizeof(T); ++i) {
+        h ^= (unsigned long long)p[i];
+        h *= 1099511628211ULL;
+    }
+}
+
+static inline void shadow_hash_path(unsigned long long& h, const graphic_path& path)
+{
+    unsigned int n = path.total_vertices();
+    shadow_hash_pod(h, n);
+    for (unsigned int i = 0; i < n; ++i) {
+        scalar x = 0, y = 0;
+        unsigned int cmd = path.vertex(i, &x, &y);
+        shadow_hash_pod(h, cmd);
+        shadow_hash_pod(h, x);
+        shadow_hash_pod(h, y);
+    }
+}
+
+static unsigned long long shadow_cache_key(const context_state* state, const graphic_path& p,
+                                           const trans_affine& mtx, unsigned int method,
+                                           const rect_s& rect)
+{
+    unsigned long long h = 1469598103934665603ULL;
+
+    shadow_hash_pod(h, method);
+    shadow_hash_pod(h, rect.x1);
+    shadow_hash_pod(h, rect.y1);
+    shadow_hash_pod(h, rect.x2);
+    shadow_hash_pod(h, rect.y2);
+    shadow_hash_pod(h, mtx.sx());
+    shadow_hash_pod(h, mtx.sy());
+    shadow_hash_pod(h, mtx.shx());
+    shadow_hash_pod(h, mtx.shy());
+    shadow_hash_pod(h, mtx.tx());
+    shadow_hash_pod(h, mtx.ty());
+    shadow_hash_path(h, p);
+
+    if (method & raster_fill) {
+        shadow_hash_pod(h, state->brush.rule);
+    }
+    if (method & raster_stroke) {
+        shadow_hash_pod(h, state->pen.width);
+        shadow_hash_pod(h, state->pen.miter_limit);
+        shadow_hash_pod(h, state->pen.cap);
+        shadow_hash_pod(h, state->pen.join);
+        shadow_hash_pod(h, state->pen.inner);
+        shadow_hash_pod(h, state->pen.is_dash);
+        shadow_hash_pod(h, state->pen.ndashes);
+        shadow_hash_pod(h, state->pen.dstart);
+        if (state->pen.is_dash && state->pen.dashes) {
+            for (unsigned int i = 0; i < state->pen.ndashes; ++i)
+                shadow_hash_pod(h, state->pen.dashes[i]);
+        }
+    }
+
+    shadow_hash_pod(h, state->shadow.color.r);
+    shadow_hash_pod(h, state->shadow.color.g);
+    shadow_hash_pod(h, state->shadow.color.b);
+    shadow_hash_pod(h, state->shadow.color.a);
+    shadow_hash_pod(h, state->shadow.blur);
+
+    shadow_hash_pod(h, state->clip.type);
+    if (state->clip.type == clip_content) {
+        shadow_hash_pod(h, state->clip.rule);
+        shadow_hash_path(h, state->clip.path);
+    } else if (state->clip.type == clip_device) {
+        shadow_hash_pod(h, state->clip.rect.x1);
+        shadow_hash_pod(h, state->clip.rect.y1);
+        shadow_hash_pod(h, state->clip.rect.x2);
+        shadow_hash_pod(h, state->clip.rect.y2);
+    }
+    return h;
+}
+
 painter::painter(pix_fmt fmt)
 {
     m_impl = get_system_device()->create_painter(fmt);
@@ -249,14 +328,20 @@ void painter::render_shadow(context_state* state, const graphic_path& p, bool fi
         trans_affine mtx = state->world_matrix;
         mtx.translate(-x1, -y1); // translate to (0,0) of shadow layer.
 
+        m_impl->set_alpha(state->alpha);
+        m_impl->set_composite(state->composite);
+
+        unsigned long long cache_key = shadow_cache_key(state, p, mtx, method, rect);
+        if (m_impl->try_apply_shadow_cache(rect, state->shadow.x_offset,
+                                           state->shadow.y_offset, cache_key)) {
+            return;
+        }
+
         if (m_impl->begin_shadow(rect)) { //switch to shadow layer.
 
             raster_adapter shadow_raster;
 
             init_raster_data(state, method, shadow_raster, p, mtx);
-
-            m_impl->set_alpha(state->alpha);
-            m_impl->set_composite(state->composite);
 
             if (state->clip.type != clip_none) { // need clip
                 m_impl->clear_clip(); // clear old clip.
@@ -270,7 +355,8 @@ void painter::render_shadow(context_state* state, const graphic_path& p, bool fi
 
             shadow_raster.commit();
             m_impl->apply_shadow(shadow_raster.impl(), rect,
-                                 state->shadow.color, state->shadow.x_offset, state->shadow.y_offset, state->shadow.blur);
+                                 state->shadow.color, state->shadow.x_offset,
+                                 state->shadow.y_offset, state->shadow.blur, cache_key);
 
             shadow_raster.reset();
         }

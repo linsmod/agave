@@ -165,8 +165,11 @@ public:
 
     // shadow
     virtual bool begin_shadow(const rect_s& rc) = 0;
+    virtual bool try_apply_shadow_cache(const rect_s& r, scalar x, scalar y,
+                                        unsigned long long cache_key) = 0;
     virtual void apply_shadow(abstract_raster_adapter* rs, const rect_s& r,
-                              const rgba& c, scalar x, scalar y, scalar b) = 0;
+                              const rgba& c, scalar x, scalar y, scalar b,
+                              unsigned long long cache_key) = 0;
 
     //data copy
     virtual void copy_rect_from(abstract_rendering_buffer* src, const rect& rc, int x, int y) = 0;
