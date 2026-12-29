@@ -1,7 +1,7 @@
 # requestAnimationFrame（当前实现）
 
-> 状态：**当前态，最后核对 2026-12-29**。rAF 不是 `setTimeout(16)` 垫片，而是宿主渲染帧的钩子：
-> 可见 view 的每帧在布局/绘制之前执行回调，隐藏 view 冻结，并按刷新节拍合并帧。
+> 状态：**当前态，最后核对 2026-12-29**。rAF 是宿主渲染帧的原生钩子（接口和队列都在 C++，
+> 不是 `prelude.js` 垫片）：可见 view 的每帧在布局/绘制之前执行回调，隐藏 view 冻结，并按刷新节拍合并帧。
 > 帧泵与多 tab 调度见 [arch-overview.md](arch-overview.md)；渲染管线见 [arch-rendering.md](arch-rendering.md)。
 
 ## 1. 调用链
@@ -14,8 +14,8 @@
        │    ├─ 跳过：隐藏 view / 未到 interval / 无文档
        │    ├─ 收集当前 view 的 live 文档 realm（按 realm 去重）
        │    ├─ antb_realm_enter + activateDocument
-       │    └─ __agbRunAnimationFrames()
-       │         └─ 交换该 realm 的 rAF 队列，逐个 cb.call(window, ts)
+       │    └─ 交换 DocumentRuntime::rafQueue → batch
+       │         └─ antb_call(cb, window, ts) 逐个执行（同一帧共用 ts）
        ├─ view->view->paintView()               ← 当帧布局 + 绘制
        └─ pumpAsyncRequests() / 帧统计
 ```
@@ -37,25 +37,33 @@
 - 一帧内所有文档 realm 共用同一个 `lastRafMs`，即一个 view 一帧；不是每个回调一帧，也不是
   每个引擎循环迭代一帧。
 
-## 3. 页面侧队列（`prelude.js`）
+## 3. 原生接口与队列（C++）
 
-只在有 `g.document` 的 realm 安装：
+`installGlobalApi()` 在每个 realm 的 window/global 上注册原生方法，`prelude.js` 不再安装 rAF：
 
-- `requestAnimationFrame(cb)`：非函数抛 `TypeError`；返回递增 id；回调进入当前 realm 的待执行队列。
-- `cancelAnimationFrame(id)`：可取消待执行队列里的回调，也可在回调批执行期间取消尚未跑到的同批回调。
-- `__agbRunAnimationFrames()`：宿主帧入口。重入保护；把待执行队列整体交换出来作为当前批
-  （回调内注册的 rAF 落到下一帧）；整批共用一个数值时间戳（`performance.now()`，缺失时
-  `Date.now()`）；每个回调 `cb.call(window, ts)`，用 `try/catch` 隔离异常并
-  `console.error('uncaught (requestAnimationFrame): ...')`；`finally` 清空当前批。
-- 已知边界：`prelude.js` 当前的 `performance.now()` 仍是回退实现（epoch 毫秒），因此 rAF 时间戳
-  是单调数值但不是相对 time origin 的 `DOMHighResTimeStamp`；`this` 是页面全局对象而不是
-  WindowProxy 包装（本引擎现有全局对象的同一约定）。
+- `requestAnimationFrame(cb)`（`globalRequestAnimationFrame`）：非函数用 `antb_throw_type_error` 抛
+  `TypeError("Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'Function'.")`；
+  成功后返回该 realm 递增的数值 id，回调 retain 后压入当前 `DocumentRuntime::rafQueue`。
+- `cancelAnimationFrame(id)`（`globalCancelAnimationFrame`）：先在 `rafQueue` 中移除并释放待执行回调，
+  若回调批正在执行则再查 `DocumentRuntime::rafRunning`，把尚未跑到的同批条目标记取消并释放。
+- 分发（`runAnimationFrames()`）：把 `rafQueue` 整体换成空（回调内新注册的 rAF 落到下一帧），
+  `rafRunning` 指向当前批；整帧（跨所有 realm 的所有回调）共用一个数值时间戳 `now`（QPC 毫秒，
+  `rafNowMs()`）；每个回调 `antb_call(engine, fn, windowGlobal, [ts])`，失败时记录
+  `[raf] ...`（`AGB_RAF_LOG=1`）并调 `console.error('uncaught (requestAnimationFrame): ...')`，
+  然后继续执行同批剩余回调。单回调前后都校验文档 runtime/generation/realm 仍存活，导航或
+  隐藏打断时丢弃剩余批。
+- `releaseDocumentRuntime()` 释放该文档 `rafQueue` 中 retain 的回调；导航/iframe teardown 因此
+  不会把旧页面回调带进新页面。`this` 是页面全局对象（现有全局对象的同一约定）。
 
 ## 4. 代码锚点
 
-- `src/javascript/ant_backend/prelude.js`：`_agbRafQueue` / `__agbRunAnimationFrames`（约 1338 行起）。
-- `src/javascript/ant_backend/AntRuntime.cpp`：`lastRafMs`、`rafNowMs()`、`rafFrameIntervalMs()`、
-  `runAnimationFrames()`、`setViewVisible()`（约 20960–21120 行）。
+- `src/javascript/ant_backend/AntRuntime.cpp`：
+  - `RafCallback` / `DocumentRuntime::{rafQueue, rafRunning, rafNextId}`；
+  - `globalRequestAnimationFrame()` / `globalCancelAnimationFrame()` / `rafReportError()` / `discardRafBatch()`；
+  - `installGlobalApi()` 注册 `requestAnimationFrame` / `cancelAnimationFrame`；
+  - `lastRafMs`、`rafNowMs()`、`rafFrameIntervalMs()`、`runAnimationFrames()`、`setViewVisible()`；
+  - `releaseDocumentRuntime()` 清理 `rafQueue`。
+- `src/javascript/ant_backend/prelude.js`：rAF 仅保留一行说明注释，不再有 JS 队列或 `__agbRunAnimationFrames`。
 - `src/javascript/ant_backend/AntRuntime.h`：`AntRuntime::runAnimationFrames()` 声明。
 - `src/webview/WebEngine.cpp`：`macross_view_update()` 在 `activateContext()` 之后、`paintView()` 之前调用。
 - `src/webview_control/AgaveWebView.c`：`timeBeginPeriod(1)` / `timeEndPeriod(1)` 与引擎循环唤醒。

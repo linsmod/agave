@@ -402,6 +402,15 @@ struct AgbShadowRoot {
     std::vector<WebCore::Node*>* light;    /* host's light children */
 };
 
+/* One pending requestAnimationFrame callback. Owned by the document runtime's
+ * queue until the frame dispatcher swaps the queue out; `fn` is a retained VM
+ * handle and is released after the callback runs or is cancelled. */
+struct RafCallback {
+    double     id;
+    AntbValue* fn;
+    bool       cancelled;
+};
+
 /* Everything that used to live on RuntimeState but belongs to the document:
  * the DOM document, its JS object, its listeners, its CSSOM refs and its
  * realm. The realm handle is the identity used by the (engine, realm) ->
@@ -465,6 +474,13 @@ struct DocumentRuntime {
      * released with the document. The filter handle it captured is retained on
      * the AgbTreeWalker, so the JS callback survives GC like a listener. */
     std::vector<AgbTreeWalker*>* treeWalkers;
+    /* requestAnimationFrame state for this realm/document. Pending callbacks
+     * are owned here (C++ native API, not the prelude JS shim). `rafRunning`
+     * points at the snapshot batch while its callbacks execute so
+     * cancelAnimationFrame() can cancel a later callback in the same frame. */
+    std::vector<RafCallback*>* rafQueue;
+    std::vector<RafCallback*>* rafRunning;
+    double                    rafNextId;
 };
 
 /* Every realm (one document) gets a fresh id. Resources that can outlive
@@ -492,7 +508,7 @@ static RuntimeState* g_currentState = &g_emptyState;
  * instead of dereferencing a null pointer. */
 static DocumentRuntime  g_emptyDocument = {
     &g_emptyState, NULL, NULL, NULL, NULL, false, false, -1, 0, NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
 };
 static DocumentRuntime* g_currentDocument = &g_emptyDocument;
 
@@ -1089,6 +1105,24 @@ static void releaseDocumentRuntime(DocumentRuntime* document, bool releaseValues
      * node and the filter); drop them with the document. The retained JS filter
      * handle itself leaks by design (antb_retain has no counterpart). */
     destroyTreeWalkers(document);
+
+    /* Pending requestAnimationFrame callbacks belong to this realm: drop them
+     * with the document so a navigation/iframe teardown cannot run them in the
+     * next page. On the engine-gone path the VM handles cannot be released. */
+    if (document->rafQueue) {
+        for (size_t i = 0; i < document->rafQueue->size(); ++i) {
+            RafCallback* entry = (*document->rafQueue)[i];
+
+            if (!entry)
+                continue;
+            if (releaseValues && entry->fn)
+                antb_value_release(entry->fn);
+            delete entry;
+        }
+        delete document->rafQueue;
+        document->rafQueue = NULL;
+    }
+    document->rafRunning = NULL;
 
     if (document->templateContents) {
         for (std::map<WebCore::Node*, WebCore::DocumentFragment*>::iterator it =
@@ -7157,6 +7191,163 @@ static void ensureRealmDocumentContext()
     AntRuntime::RealmDocument::setPopstateDispatcher(dispatchWindowEventState);
 }
 
+/* requestAnimationFrame / cancelAnimationFrame are native host functions on
+ * each realm's global object (not a prelude.js shim). The queue lives on the
+ * DocumentRuntime, so navigation/iframe teardown drops pending callbacks with
+ * the document; the frame dispatcher below invokes them before layout/paint. */
+static int globalRequestAnimationFrame(AntbEngine* engine, AntbValue*, AntbValue** args,
+                                       int argc, AntbValue* out, void*)
+{
+    AntbValue* cb = (argc > 0) ? args[0] : NULL;
+    DocumentRuntime* runtime = g_currentDocument;
+    RafCallback* entry;
+    AntbValue* value;
+
+    if (!cb || !antb_is_function(cb)) {
+        antb_throw_type_error(engine,
+            "Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'Function'.");
+        return 0;
+    }
+
+    if (!runtime || runtime == &g_emptyDocument)
+        return 1;
+
+    if (!runtime->rafQueue)
+        runtime->rafQueue = new std::vector<RafCallback*>();
+
+    entry = new RafCallback();
+    entry->id = ++runtime->rafNextId;
+    if (!(entry->id > 0.0))
+        entry->id = runtime->rafNextId = 1.0;
+    entry->fn = antb_retain(cb);
+    entry->cancelled = false;
+    if (!entry->fn) {
+        delete entry;
+        return 1;
+    }
+    runtime->rafQueue->push_back(entry);
+
+    value = antb_make_number(engine, entry->id);
+    if (value) {
+        antb_value_assign(out, value);
+        antb_value_release(value);
+    }
+    return 1;
+}
+
+static void cancelRafInQueue(std::vector<RafCallback*>* queue, double id)
+{
+    if (!queue)
+        return;
+
+    for (size_t i = 0; i < queue->size(); ++i) {
+        RafCallback* entry = (*queue)[i];
+
+        if (!entry || entry->id != id)
+            continue;
+        if (entry->fn) {
+            antb_value_release(entry->fn);
+            entry->fn = NULL;
+        }
+        entry->cancelled = true;
+        queue->erase(queue->begin() + (ptrdiff_t)i);
+        delete entry;
+        return;
+    }
+}
+
+static int globalCancelAnimationFrame(AntbEngine*, AntbValue*, AntbValue** args,
+                                      int argc, AntbValue*, void*)
+{
+    DocumentRuntime* runtime = g_currentDocument;
+    double id;
+
+    if (argc < 1 || !args[0] || !runtime || runtime == &g_emptyDocument)
+        return 1;
+
+    id = antb_to_number(args[0]);
+    if (id != id || id < 1.0)
+        return 1;
+
+    if (runtime->rafQueue) {
+        size_t before = runtime->rafQueue->size();
+
+        cancelRafInQueue(runtime->rafQueue, id);
+        if (runtime->rafQueue->size() != before)
+            return 1;
+    }
+
+    /* A callback may cancel a later callback in the same running batch. */
+    if (runtime->rafRunning) {
+        std::vector<RafCallback*>* batch = runtime->rafRunning;
+
+        for (size_t i = 0; i < batch->size(); ++i) {
+            RafCallback* entry = (*batch)[i];
+
+            if (!entry || entry->id != id)
+                continue;
+            if (entry->fn) {
+                antb_value_release(entry->fn);
+                entry->fn = NULL;
+            }
+            entry->cancelled = true;
+            return 1;
+        }
+    }
+
+    return 1;
+}
+
+static void rafReportError(AntbEngine* engine, AntbValue* global, const char* message)
+{
+    std::string text;
+    AntbValue* console;
+    AntbValue* errorFn;
+    AntbValue* arg;
+
+    if (!engine || !global || !message || !message[0])
+        return;
+
+    if (getenv("AGB_RAF_LOG"))
+        fprintf(stderr, "[raf] %s\n", message);
+
+    console = antb_get_prop(engine, global, "console");
+    if (!console)
+        return;
+    errorFn = antb_get_prop(engine, console, "error");
+    if (errorFn && antb_is_function(errorFn)) {
+        text = "uncaught (requestAnimationFrame): ";
+        text += message;
+        arg = antb_make_string(engine, text.c_str());
+        if (arg) {
+            AntbValue* result = antb_call(engine, errorFn, console, &arg, 1, NULL);
+            if (result)
+                antb_value_release(result);
+            antb_value_release(arg);
+        }
+    }
+    if (errorFn)
+        antb_value_release(errorFn);
+    antb_value_release(console);
+}
+
+static void discardRafBatch(std::vector<RafCallback*>* batch, size_t start, bool releaseValues)
+{
+    if (!batch)
+        return;
+
+    for (size_t i = start; i < batch->size(); ++i) {
+        RafCallback* entry = (*batch)[i];
+
+        if (!entry)
+            continue;
+        if (releaseValues && entry->fn)
+            antb_value_release(entry->fn);
+        delete entry;
+        (*batch)[i] = NULL;
+    }
+}
+
 /* Installs the JS-side global API on the *current realm's* global object:
  * canvas class, window methods, the __agb* host functions and the history /
  * location / navigator / screen objects. Called once per realm (the main
@@ -7183,6 +7374,9 @@ static void installGlobalApi(AntbEngine* engine, AntbValue* global)
         /* window.getSelection() and document.getSelection() are the same live
          * view over the frame's selection (the wrapper is cached per object). */
         antb_define_method(g_engine, window, "getSelection", docGetSelection, NULL);
+        /* Frame-driven animation hooks: native functions, queue in C++. */
+        antb_define_method(g_engine, window, "requestAnimationFrame", globalRequestAnimationFrame, NULL);
+        antb_define_method(g_engine, window, "cancelAnimationFrame", globalCancelAnimationFrame, NULL);
 
         antb_define_method(g_engine, global, "__agbHttpGet", globalHttpGet, NULL);
         antb_define_method(g_engine, global, "__agbHttpRequest", globalHttpRequest, NULL);
@@ -21083,8 +21277,10 @@ void runAnimationFrames()
 
     for (size_t i = 0; i < targets.size(); ++i) {
         DocumentRuntime* runtime;
+        std::vector<RafCallback*>* batch;
         AntbValue* global;
-        AntbValue* runner;
+        AntbValue* tsValue;
+        bool engineAlive;
 
         if (g_currentState != state || state->engine != engine || state->viewHidden)
             break;
@@ -21092,6 +21288,8 @@ void runAnimationFrames()
         runtime = documentRuntimeOf(state, targets[i].document);
         if (!runtime || runtime->generation != targets[i].generation
                 || runtime->realm != targets[i].realm)
+            continue;
+        if (!runtime->rafQueue || runtime->rafQueue->empty())
             continue;
 
         antb_realm_enter(engine, runtime->realm);
@@ -21101,23 +21299,83 @@ void runAnimationFrames()
         if (!global)
             continue;
 
-        runner = antb_get_prop(engine, global, "__agbRunAnimationFrames");
-        if (runner && antb_is_function(runner)) {
-            char* callErr = NULL;
-            AntbValue* result = antb_call(engine, runner, global, NULL, 0, &callErr);
+        /* Swap the pending queue out: callbacks registered while this batch
+         * runs land in the new queue and execute next frame. */
+        batch = runtime->rafQueue;
+        runtime->rafQueue = NULL;
+        runtime->rafRunning = batch;
+        tsValue = antb_make_number(engine, now);
 
+        for (size_t j = 0; j < batch->size(); ++j) {
+            RafCallback* entry = (*batch)[j];
+            DocumentRuntime* live;
+            AntbValue* fn;
+            AntbValue* result;
+            char* callErr = NULL;
+
+            if (!entry)
+                continue;
+            (*batch)[j] = NULL;
+
+            if (entry->cancelled || !entry->fn) {
+                if (entry->fn)
+                    antb_value_release(entry->fn);
+                delete entry;
+                (*batch)[j] = NULL;
+                continue;
+            }
+
+            engineAlive = (g_currentState == state && state->engine == engine);
+            live = engineAlive ? documentRuntimeOf(state, targets[i].document) : NULL;
+            if (!engineAlive || state->viewHidden || !live || live != runtime
+                    || live->generation != targets[i].generation
+                    || live->realm != targets[i].realm) {
+                if (engineAlive && entry->fn)
+                    antb_value_release(entry->fn);
+                delete entry;
+                (*batch)[j] = NULL;
+                discardRafBatch(batch, j + 1, engineAlive);
+                break;
+            }
+
+            if (antb_realm_current(engine) != runtime->realm)
+                antb_realm_enter(engine, runtime->realm);
+            activateDocument(runtime);
+
+            fn = entry->fn;
+            entry->fn = NULL;
+            entry->cancelled = true;
+            {
+                AntbValue* argv[1];
+                argv[0] = tsValue;
+                result = antb_call(engine, fn, global, argv, 1, &callErr);
+            }
             if (result)
                 antb_value_release(result);
             if (callErr) {
                 if (getenv("AGB_RAF_LOG"))
                     fprintf(stderr, "[raf] view=%d doc=%p: %s\n",
-                            state->hostViewId, (void*)runtime->document, callErr);
+                            state->hostViewId, (void*)targets[i].document, callErr);
+                rafReportError(engine, global, callErr);
                 free(callErr);
             }
+            antb_value_release(fn);
+            delete entry;
         }
 
-        if (runner)
-            antb_value_release(runner);
+        engineAlive = (g_currentState == state && state->engine == engine);
+        if (batch) {
+            if (engineAlive) {
+                DocumentRuntime* live = documentRuntimeOf(state, targets[i].document);
+                if (live == runtime)
+                    runtime->rafRunning = NULL;
+            }
+            discardRafBatch(batch, 0, engineAlive);
+            delete batch;
+        }
+
+        if (tsValue)
+            antb_value_release(tsValue);
         antb_value_release(global);
     }
 

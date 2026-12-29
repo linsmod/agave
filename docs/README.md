@@ -23,7 +23,7 @@
 | [arch-memory-baseline.md](arch-memory-baseline.md) | **内存基线调查**：`agave_app`/Argus 的 PRIV/WS/memmap/heap/cage/JIT 分桶、诊断结论与未归因项 | 查内存占用、优化前定基线、解释 97.6MB/63.8MB 口径 |
 | [arch-rendering.md](arch-rendering.md) | **内核渲染管线**：DOM → 样式 → 渲染树 → 布局 → 绘制；布局内部、几何读取、症状→文件 | 布局/间距/0×0/命中不对，或第一次改 WebCore 渲染 |
 | [arch-module-loading.md](arch-module-loading.md) | 模块加载与求值：三条泳道时序图 + 代码锚点 | 改模块加载/解析时序 |
-| [arch-raf.md](arch-raf.md) | **requestAnimationFrame**：宿主帧钩子调用链、刷新节拍节流、隐藏 view 冻结、realm 队列语义、锚点与回归 | 改帧泵/JS 帧调度/页面 rAF 行为 |
+| [arch-raf.md](arch-raf.md) | **requestAnimationFrame**：宿主帧钩子调用链、刷新节拍节流、隐藏 view 冻结、C++ 原生接口与 per-DocumentRuntime 队列、锚点与回归 | 改帧泵/JS 帧调度/页面 rAF 行为 |
 | [arch-downloads.md](arch-downloads.md) | 下载子系统：决策点、所有权、状态机、三层 API、线程模型、面板 | 改下载 / 加下载 UI |
 | [arch-embedding.md](arch-embedding.md) | 宿主接入契约：控件 API、线程模型、多控件 | 集成 agave / 写宿主 |
 | [arch-capability-gaps.md](arch-capability-gaps.md) | JS/DOM/CSS 不支持/半实现清单：实测值、影响、复测命令 | 页面用了某 API 行为不对 / 评估工作量 |
