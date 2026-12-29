@@ -3,12 +3,12 @@
 
 Both engines run tools/pages/layout/lib_measure.js, which reports the viewport
 rect (and requested computed styles) of every element carrying data-case="...".
-The viewport is pinned to 1084x800 on both sides:
+The viewport is pinned to 1085x800 on both sides:
 
-  * agave: agave_shell probe window is 1100x800 and the classic scrollbar takes
-    16px, so document.documentElement.clientWidth is 1084. Test pages keep
+  * agave: agave_shell probe window is 1100x800 and the Chrome-aligned scrollbar
+    takes 15px, so document.documentElement.clientWidth is 1085. Test pages keep
     content taller than the viewport so the scrollbar exists.
-  * Chrome: --hide-scrollbars plus Emulation.setDeviceMetricsOverride(1084x800)
+  * Chrome: --hide-scrollbars plus Emulation.setDeviceMetricsOverride(1085x800)
     gives the same client box without a scrollbar stealing space.
 
 Parallel by design: the agave probes run in a bounded thread pool (each with its
@@ -48,7 +48,7 @@ CHROME_CANDIDATES = [
     os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
 ]
 
-VIEW_W, VIEW_H = 1084, 800
+VIEW_W, VIEW_H = 1085, 800
 PROBE_WORKERS = int(os.environ.get("AGB_LAYOUT_PROBES", "6"))
 EXIT_RE = re.compile(r"^(?:\[[^]]*\]\s*)?\[exit\]\s?(.*)$")
 STAMP_RE = re.compile(r"^\[[ 0-9.]+ms\]")

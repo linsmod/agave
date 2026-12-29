@@ -1460,7 +1460,7 @@ void RenderLayer::paintOverflowControls(GraphicsContext* p, int tx, int ty, cons
                           paddingBox.width() - m_hBar->width(),
                           m_hBar->height());
         if (hCorner.intersects(damageRect))
-            p->fillRect(hCorner, Color::white);
+            p->fillRect(hCorner, Color(241, 241, 241));
     }
     if (m_vBar && paddingBox.height() - m_vBar->height() > 0) {
         IntRect vCorner(paddingBox.x() + paddingBox.width() - m_vBar->width(),
@@ -1468,7 +1468,7 @@ void RenderLayer::paintOverflowControls(GraphicsContext* p, int tx, int ty, cons
                         m_vBar->width(),
                         paddingBox.height() - m_vBar->height());
         if (vCorner != hCorner && vCorner.intersects(damageRect))
-            p->fillRect(vCorner, Color::white);
+            p->fillRect(vCorner, Color(241, 241, 241));
     }
 
     if (m_object->style()->resize() != RESIZE_NONE)  {

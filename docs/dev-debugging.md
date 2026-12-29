@@ -643,7 +643,7 @@ ant 自身 CLI / 基础设施的开关（`ANT_MANIFEST_URL`、`ANT_SANDBOX_*`、
   `bench_hot` 的 ns 上限。翻 `AGB_PAGE_EVAL` 默认或动 GC 根集合后必须过。
 - **一条命令跑布局回归**：`pwsh -File tools/run_layout_tests.ps1`  —— 对 `tools/pages/layout/*.html` 逐个跑 `layout_diff.py`（几何对拍 Chrome），再对
   `transform_repaint.html` 做像素断言、对 `scrollbar_hidden.html` 断言 `::-webkit-scrollbar`
-  隐藏后的视口宽度，输出 `LAYOUT=PASS`。加几何页不用改脚本（滚动条页没有 `data-case`，
+  隐藏后的视口宽度、对 `scrollbar_style.html` 断言默认滚动条的轨道/滑块/拐角像素，输出 `LAYOUT=PASS`。加几何页不用改脚本（滚动条页没有 `data-case`，
   由专用断言覆盖）。
 - **像素断言**：`python tools/pixel_check.py <png|bmp> 250,150,ff0000 450,150,ffffff [--tol 8]`
   —— 读探针 `--shot` 的图（PNG 8 位 RGB/RGBA 或 BMP 32/24 位，两种都直接读），`x,y,RRGGBB`
@@ -671,8 +671,8 @@ ant 自身 CLI / 基础设施的开关（`ANT_MANIFEST_URL`、`ANT_SANDBOX_*`、
   （不碰用户会话）、`Page/DOM/CSS/Runtime.enable`、`Emulation.setDeviceMetricsOverride`
   （默认 1084×800，与 `layout_diff.py` 一致）。agave 侧复用 `--probe --eval-file` 并只解析
   `[con-log]` 行，所以同一个 JS 文件两边都能跑。
-  ⚠ 视口对齐：agave 探针默认 1100×800（16px 经典滚动条），要对 Chrome 的 1084 就用
-  `--agave-resize 1084x800`；本地页面用 `file:///E:/...`（正斜杠）。
+  ⚠ 视口对齐：agave 探针默认 1100×800（15px Chrome 风格滚动条，clientWidth=1085），要对 Chrome 的 1085 就用
+  `--agave-resize 1100x800`；本地页面用 `file:///E:/...`（正斜杠）。
   ⚠ 字体：Chrome 本机（zh-CN）默认字体是 **Noto Sans SC**，agave 现在也是（R168：`fonts/`
   随构建拷到 exe 旁并在启动时进程内注册；替换目标同样是 Noto，缺失时退回 Microsoft YaHei），
   但**默认字号仍是 14px**（Chrome 16px）。字体相关的差异先看这一条再怀疑布局。
@@ -689,7 +689,7 @@ ant 自身 CLI / 基础设施的开关（`ANT_MANIFEST_URL`、`ANT_SANDBOX_*`、
   （**别**在 `--eval` 里 `probeExit`，探针会先退出、截图不落盘）。
 - **布局对拍 Chrome**：`python tools/layout_diff.py tools/pages/layout/<page>.html [--tol 1]`
   —— 同一份 `tools/pages/layout/lib_measure.js` 在 agave 探针和 headless Chrome 里各跑一遍，
-  两边视口都固定成 1084×800（agave = 1100 窗口减 16px 经典滚动条；Chrome = `--hide-scrollbars`
+  两边视口都固定成 1085×800（agave = 1100 窗口减 15px 滚动条；Chrome = `--hide-scrollbars`
   + `Emulation.setDeviceMetricsOverride`），按 `data-case="名字"` 输出
   `名字:left,top,width,height|prop=computed`，逐行比 rect/计算值。用例写在 HTML 里即可
   （`data-props` 指定要读的计算属性）。加页面：`tools/pages/layout/*.html`，一套跑多个：

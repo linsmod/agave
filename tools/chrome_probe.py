@@ -309,7 +309,7 @@ def main():
     parser.add_argument("--screenshot", help="write a Chrome screenshot (png)")
     parser.add_argument("--focus-emulation", action="store_true",
                         help="with --screenshot: emulate window focus so carets and :focus paint")
-    parser.add_argument("--width", type=int, default=1084, help="viewport width (layout_diff uses 1084)")
+    parser.add_argument("--width", type=int, default=1085, help="viewport width (layout_diff uses 1085)")
     parser.add_argument("--height", type=int, default=800, help="viewport height")
     parser.add_argument("--wait", type=int, default=3000, help="ms to wait after load before evaluating")
     parser.add_argument("--wait-load", action="store_true", help="poll document.readyState until complete")

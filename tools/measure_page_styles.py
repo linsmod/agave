@@ -17,7 +17,7 @@ Two further caveats:
     prefers-color-scheme:dark page is compared across two themes. Chrome's
     headless default follows the OS, so the tool sets agave to dark too.
   * Chrome is launched with --hide-scrollbars while agave reserves the layout
-    scrollbar, so a long page shows a constant ~16px width delta on
+    scrollbar (15px), so a long page shows a constant ~15px width delta on
     html/body - that is the harness, not a style gap.
 
 Usage:

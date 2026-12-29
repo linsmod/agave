@@ -16,226 +16,41 @@
 #include "PlatformMouseEvent.h"
 #include "Debug.h"
 
-#include <picasso/picasso.h>
-
 namespace WebCore {
 using namespace std;
 
-enum SCROLLPART{
-    ScrollLeftArrowPart,
-    ScrollRightArrowPart,
-    ScrollUpArrowPart,
-    ScrollDownArrowPart,
-    HScrollTrackPart,
-    VScrollTrackPart,
-    HScrollThumbPart,
-    VScrollThumbPart
-};
-
-enum PARTSTATE {
-    LEAVE,
-    PRESS,
-    HOVER
-};
-
-static void paintScrollThumb (SCROLLPART part, ps_context* gc, const IntRect &rect, bool enable, PARTSTATE state)
+static int scrollbarThickness()
 {
-	ps_point sp = {0 , 0};
-	ps_point ep = {0 , 0};
-	ps_color f = {0, 0, 0, 0};
-	ps_color s = {0, 0, 0, 0};
-	ps_color d = {0, 0, 0, 0};
-	ps_color e = {1.00, 1.00, 1.00, 1.00};
-	if (enable) {
- 		s.r = 0.25; s.g = 0.75; s.b = 0.75; s.a = 1.00;
- 		d.r = 0.75; d.g = 1.00; d.b = 1.00; d.a = 1.00;
- 		f.r = 0.90; f.g = 1.00; f.b = 1.00; f.a = 1.00;
-	} else {
- 		s.r = 0.50; s.g = 0.50; s.b = 0.50; s.a = 1.00;
- 		d.r = 0.65; d.g = 0.65; d.b = 0.65; d.a = 1.00;
- 		f.r = 0.80; f.g = 0.80; f.b = 0.80; f.a = 1.00;
-	}
-	ps_rect r = {rect.x(), rect.y(), rect.width()-1, rect.height()-1};
-	if (part == VScrollThumbPart) {
-		sp.x = r.x; sp.y = r.y;
-		ep.x = r.x+r.w/2; ep.y = r.y;
-	} else {
-		sp.x = r.x; sp.y = r.y;
-		ep.x = r.x; ep.y = r.y+r.h/2;
-	}
-	ps_gradient* g = ps_gradient_create_linear(GRADIENT_SPREAD_REFLECT, &sp, &ep);
-	ps_gradient_add_color_stop(g, 0.3, &e);
-	ps_gradient_add_color_stop(g, 0.8, &f);
-	ps_gradient_add_color_stop(g, 1.0, &d);
-	ps_set_stroke_color(gc, &s);
-	ps_set_source_gradient(gc, g);
-	ps_rectangle(gc, &r);
-	ps_paint(gc);
-	ps_gradient_unref(g);
+    int width = Settings::globalSettings()->scrollBarWidth();
+    return width > 0 ? width : 0;
 }
 
-static void paintScrollTrack (SCROLLPART part, ps_context* gc, const IntRect &rect, bool enable, PARTSTATE state)
+static Color scrollbarThumbColor(bool hovered, bool pressed)
 {
-	ps_color f = {0, 0, 0, 0};
-	if (enable) {
- 		f.r = 0.90; f.g = 1.00; f.b = 1.00; f.a = 1.00;
-	} else {
- 		f.r = 0.80; f.g = 0.80; f.b = 0.80; f.a = 1.00;
-	}
-	ps_rect r = {rect.x(), rect.y(), rect.width(), rect.height()};
-	ps_rectangle(gc, &r);
-	ps_set_source_color(gc, &f);
-	ps_fill(gc);
+    // 和 Chrome 的 Fluent 滚动条一样用半透明深色滑块：浅色页面呈中灰，
+    // 深色页面也能自然融入，不再有 2008 版的青色高光渐变。
+    if (pressed)
+        return Color(0, 0, 0, 0x99);
+    if (hovered)
+        return Color(0, 0, 0, 0x78);
+    return Color(0, 0, 0, 0x5A);
 }
-
-static void paintScrollArrows (SCROLLPART part, ps_context* gc, const IntRect &rect, bool enable, PARTSTATE state)
-{
-	ps_point sp = {0 , 0};
-	ps_point ep = {0 , 0};
-	ps_color f = {0, 0, 0, 0};
-	ps_color s = {0, 0, 0, 0};
-	ps_color d = {0, 0, 0, 0};
-	ps_color e = {0, 0, 0, 0};
-	if (enable) {
-		if (PRESS == state) {
-				s.r = 0.25; s.g = 0.75; s.b = 0.75; s.a = 1.00;
-				d.r = 0.65; d.g = 0.90; d.b = 0.90; d.a = 1.00;
-				f.r = 0.75; f.g = 0.90; f.b = 0.90; f.a = 1.00;
-				e.r = 0.85; e.g = 0.90; e.b = 0.90; e.a = 1.00;
-			} else {
-				s.r = 0.25; s.g = 0.75; s.b = 0.75; s.a = 1.00;
-				d.r = 0.75; d.g = 1.00; d.b = 1.00; d.a = 1.00;
-				f.r = 0.90; f.g = 1.00; f.b = 1.00; f.a = 1.00;
-				e.r = 1.00; e.g = 1.00; e.b = 1.00; e.a = 1.00;
-		}
-	} else {
- 		s.r = 0.50; s.g = 0.50; s.b = 0.50; s.a = 1.00;
- 		d.r = 0.65; d.g = 0.65; d.b = 0.65; d.a = 1.00;
- 		f.r = 0.80; f.g = 0.80; f.b = 0.80; f.a = 1.00;
-		e.r = 0.95; e.g = 0.95; e.b = 0.95; e.a = 1.00;
-	}
-	ps_rect r = {rect.x(), rect.y(), rect.width()-1, rect.height()-1};
-	if (part == ScrollLeftArrowPart || part == ScrollRightArrowPart) {
-		sp.x = r.x; sp.y = r.y;
-		ep.x = r.x; ep.y = r.y+r.h/2;
-	} else {
-		sp.x = r.x; sp.y = r.y;
-		ep.x = r.x+r.w/2; ep.y = r.y;
-	}
-	ps_gradient* g = ps_gradient_create_linear(GRADIENT_SPREAD_REFLECT, &sp, &ep);
-	ps_gradient_add_color_stop(g, 0.3, &e);
-	ps_gradient_add_color_stop(g, 0.8, &f);
-	ps_gradient_add_color_stop(g, 1.0, &d);
-	ps_set_stroke_color(gc, &s);
-	ps_set_source_gradient(gc, g);
-    switch (part)
-    {
-        case ScrollLeftArrowPart:
-            {
-				ps_rounded_rect(gc, &r, 2, 2, 0, 0, 2, 2, 0, 0); 
-				sp.x = r.x + r.w/2 + 1.5; sp.y = r.y + 3;
-				ps_move_to(gc, &sp);
-				sp.x = r.x + r.w/2 - 1.5; sp.y = r.y + r.h/2;
-				ps_line_to(gc, &sp);
-				sp.x = r.x + r.w/2 + 1.5; sp.y = r.y + r.h - 3;
-				ps_line_to(gc, &sp);
-            }
-            break;
-        case ScrollRightArrowPart:
-            {
-				ps_rounded_rect(gc, &r, 0, 0, 2, 2, 0, 0, 2, 2); 
-				sp.x = r.x + r.w/2 - 1.5; sp.y = r.y + 3;
-				ps_move_to(gc, &sp);
-				sp.x = r.x + r.w/2 + 1.5; sp.y = r.y + r.h/2;
-				ps_line_to(gc, &sp);
-				sp.x = r.x + r.w/2 - 1.5; sp.y = r.y + r.h - 3;
-				ps_line_to(gc, &sp);
-            }
-            break;
-        case ScrollUpArrowPart:
-            {
-				ps_rounded_rect(gc, &r, 2, 2, 2, 2, 0, 0, 0, 0); 
-				sp.y = r.y + r.h/2 + 1.5; sp.x = r.x + 3;
-				ps_move_to(gc, &sp);
-				sp.y = r.y + r.h/2 - 1.5; sp.x = r.x + r.w/2;
-				ps_line_to(gc, &sp);
-				sp.y = r.y + r.h/2 + 1.5; sp.x = r.x + r.w - 3;
-				ps_line_to(gc, &sp);
-            }
-            break;
-        case ScrollDownArrowPart:
-            {
-				ps_rounded_rect(gc, &r, 0, 0, 0, 0, 2, 2, 2, 2); 
-				sp.y = r.y + r.h/2 - 1.5; sp.x = r.x + 3;
-				ps_move_to(gc, &sp);
-				sp.y = r.y + r.h/2 + 1.5; sp.x = r.x + r.w/2;
-				ps_line_to(gc, &sp);
-				sp.y = r.y + r.h/2 - 1.5; sp.x = r.x + r.w - 3;
-				ps_line_to(gc, &sp);
-            }
-            break;
-        default:
-            break;
-    }
-
-	ps_paint(gc);
-	ps_gradient_unref(g);
-}
-
-static void paintScrollPart (SCROLLPART part, ps_context *gc, const IntRect &rect, bool enable, PARTSTATE state)
-{
-    switch (part)
-    {
-    case ScrollLeftArrowPart:
-    case ScrollRightArrowPart:
-    case ScrollUpArrowPart:
-    case ScrollDownArrowPart:
-        paintScrollArrows (part, gc, rect, enable, state);
-        break;
-    case HScrollTrackPart:
-    case VScrollTrackPart:
-        paintScrollTrack (part, gc, rect, enable, state);
-        break;
-    case HScrollThumbPart:
-    case VScrollThumbPart:
-        paintScrollThumb (part, gc, rect, enable, state);
-        break;
-    }
-}
-
-static int cHorizontalWidth = 0;
-static int cHorizontalHeight = 0;
-static int cVerticalWidth = 0;
-static int cVerticalHeight = 0;
-static int cRealButtonLength = 0;
-static int cButtonLength = 0;
-static int cThumbWidth = 0;
-static int cThumbHeight = 0;
-static int cThumbMinLength = 0;
 
 const double cInitialTimerDelay = 0.25;
 const double cNormalTimerDelay = 0.05;
 
-Color PlatformScrollbar::g_cornerColor(229, 255, 255);
+Color PlatformScrollbar::g_cornerColor(241, 241, 241);
 
 PlatformScrollbar::PlatformScrollbar(ScrollbarClient* client, ScrollbarOrientation orientation, ScrollbarControlSize size)
     : Scrollbar(client, orientation, size), m_hoveredPart(NoPart), m_pressedPart(NoPart), m_pressedPos(0),
       m_scrollTimer(this, &PlatformScrollbar::autoscrollTimerFired),
       m_overlapsResizer(false)
 {
-    cHorizontalWidth = Settings::globalSettings()->scrollBarWidth();
-    cHorizontalHeight = Settings::globalSettings()->scrollBarWidth();
-    cVerticalWidth = Settings::globalSettings()->scrollBarWidth();
-    cVerticalHeight = Settings::globalSettings()->scrollBarWidth();
-    cRealButtonLength = Settings::globalSettings()->scrollBarWidth();
-    cButtonLength = Settings::globalSettings()->scrollBarWidth();
-    cThumbWidth = Settings::globalSettings()->scrollBarWidth();
-    cThumbHeight = Settings::globalSettings()->scrollBarWidth();
-    cThumbMinLength = cThumbHeight/2;
+    int thickness = scrollbarThickness();
     if (orientation == VerticalScrollbar)
-        setFrameGeometry(IntRect(0, 0, cVerticalWidth, cVerticalHeight));
+        setFrameGeometry(IntRect(0, 0, thickness, thickness));
     else
-        setFrameGeometry(IntRect(0, 0, cHorizontalWidth, cHorizontalHeight));
+        setFrameGeometry(IntRect(0, 0, thickness, thickness));
 }
 
 PlatformScrollbar::~PlatformScrollbar()
@@ -253,36 +68,9 @@ void PlatformScrollbar::updateThumbProportion()
     invalidateTrack();
 }
 
-static IntRect trackRepaintRect(const IntRect& trackRect, ScrollbarOrientation orientation, ScrollbarControlSize controlSize)
-{
-    IntRect paintRect(trackRect);
-    if (orientation == HorizontalScrollbar)
-        paintRect.inflateX(cButtonLength);
-    else
-        paintRect.inflateY(cButtonLength);
-
-    return paintRect;
-}
-
-static IntRect buttonRepaintRect(const IntRect& buttonRect, ScrollbarOrientation orientation, ScrollbarControlSize controlSize, bool start)
-{
-    IntRect paintRect(buttonRect);
-    if (orientation == HorizontalScrollbar) {
-        paintRect.setWidth(cRealButtonLength);
-        if (!start)
-            paintRect.setX(buttonRect.x() - (cRealButtonLength - buttonRect.width()));
-    } else {
-        paintRect.setHeight(cRealButtonLength);
-        if (!start)
-            paintRect.setY(buttonRect.y() - (cRealButtonLength - buttonRect.height()));
-    }
-
-    return paintRect;
-}
-
 void PlatformScrollbar::invalidateTrack()
 {
-    IntRect rect = trackRepaintRect(trackRect(), m_orientation, controlSize());
+    IntRect rect = trackRect();
     rect.move(-x(), -y());
     invalidateRect(rect);
 }
@@ -292,14 +80,11 @@ void PlatformScrollbar::invalidatePart(ScrollbarPart part)
     if (part == NoPart)
         return;
 
-    IntRect result;    
+    IntRect result;
     switch (part) {
         case BackButtonPart:
-            result = buttonRepaintRect(backButtonRect(), m_orientation, controlSize(), true);
-            break;
         case ForwardButtonPart:
-            result = buttonRepaintRect(forwardButtonRect(), m_orientation, controlSize(), false);
-            break;
+            return;
         default: {
             IntRect beforeThumbRect, thumbRect, afterThumbRect;
             splitTrack(trackRect(), beforeThumbRect, thumbRect, afterThumbRect);
@@ -385,55 +170,32 @@ void PlatformScrollbar::paint(GraphicsContext* graphicsContext, const IntRect& d
         return;
 
     IntRect track = trackRect();
+    if (track.isEmpty())
+        return;
     paintTrack(graphicsContext, track, true, damageRect);
+    if (!isEnabled())
+        return;
 
-	paintButton(graphicsContext, backButtonRect(), true, damageRect);
-	paintButton(graphicsContext, forwardButtonRect(), false, damageRect);
-
-    if (damageRect.intersects(track) && isEnabled()) {
-        IntRect startTrackRect, thumbRect, endTrackRect;
-        splitTrack(track, startTrackRect, thumbRect, endTrackRect);
-        paintThumb(graphicsContext, thumbRect, damageRect);
-    }
+    IntRect startTrackRect, thumbRect, endTrackRect;
+    splitTrack(track, startTrackRect, thumbRect, endTrackRect);
+    paintThumb(graphicsContext, thumbRect, damageRect);
 }
 
 IntRect PlatformScrollbar::backButtonRect() const
 {
-    // Our desired rect is essentially 17x17.
-    
-    // Our actual rect will shrink to half the available space when
-    // we have < 34 pixels left.  This allows the scrollbar
-    // to scale down and function even at tiny sizes.
-    if (m_orientation == HorizontalScrollbar)
-        return IntRect(x(), y(), cButtonLength, cHorizontalHeight);
-    return IntRect(x(), y(), cVerticalWidth, cButtonLength);
+    return IntRect();
 }
 
 IntRect PlatformScrollbar::forwardButtonRect() const
 {
-    // Our desired rect is essentially 17x17.
-    
-    // Our actual rect will shrink to half the available space when
-    // we have < 34 pixels left.  This allows the scrollbar
-    // to scale down and function even at tiny sizes.
-
-    if (m_orientation == HorizontalScrollbar)
-        return IntRect(x() + width() - cButtonLength, y(), cButtonLength, cHorizontalHeight);
-    
-    return IntRect(x(), y() + height() - cButtonLength, cVerticalWidth, cButtonLength);
+    return IntRect();
 }
 
 IntRect PlatformScrollbar::trackRect() const
 {
-    if (m_orientation == HorizontalScrollbar) {
-        if (width() < 2 * cHorizontalWidth)
-            return IntRect();
-        return IntRect(x() + cButtonLength, y(), width() - 2 * cButtonLength, cHorizontalHeight);
-    }
-
-    if (height() < 2 * cVerticalHeight)
+    if (width() <= 0 || height() <= 0)
         return IntRect();
-    return IntRect(x(), y() + cButtonLength, cVerticalWidth, height() - 2 * cButtonLength);
+    return IntRect(x(), y(), width(), height());
 }
 
 IntRect PlatformScrollbar::thumbRect() const
@@ -445,15 +207,15 @@ IntRect PlatformScrollbar::thumbRect() const
 
 void PlatformScrollbar::splitTrack(const IntRect& trackRect, IntRect& beforeThumbRect, IntRect& thumbRect, IntRect& afterThumbRect) const
 {
-    // This function won't even get called unless we're big enough to have some combination of these three rects where at least
-    // one of them is non-empty.
+    // 和 Chrome 一样没有上下箭头按钮，整条轨道都参与翻页/滑块计算。
     int thumbPos = thumbPosition();
+    int thumbLen = thumbLength();
     if (m_orientation == HorizontalScrollbar) {
-        thumbRect = IntRect(trackRect.x() + thumbPos, trackRect.y() + (trackRect.height() - cThumbHeight) / 2, thumbLength(), cThumbHeight);
+        thumbRect = IntRect(trackRect.x() + thumbPos, trackRect.y(), thumbLen, trackRect.height());
         beforeThumbRect = IntRect(trackRect.x(), trackRect.y(), thumbPos, trackRect.height());
         afterThumbRect = IntRect(thumbRect.x() + thumbRect.width(), trackRect.y(), trackRect.right() - thumbRect.right(), trackRect.height());
     } else {
-        thumbRect = IntRect(trackRect.x() + (trackRect.width() - cThumbWidth) / 2, trackRect.y() + thumbPos, cThumbWidth, thumbLength());
+        thumbRect = IntRect(trackRect.x(), trackRect.y() + thumbPos, trackRect.width(), thumbLen);
         beforeThumbRect = IntRect(trackRect.x(), trackRect.y(), trackRect.width(), thumbPos);
         afterThumbRect = IntRect(trackRect.x(), thumbRect.y() + thumbRect.height(), trackRect.width(), trackRect.bottom() - thumbRect.bottom());
     }
@@ -463,8 +225,13 @@ int PlatformScrollbar::thumbPosition() const
 {
     if (!isEnabled())
         return 0;
+    if (m_totalSize <= m_visibleSize)
+        return 0;
 
-     return (int)ceilf(m_currentPos * (trackLength() - thumbLength()) / (m_totalSize - m_visibleSize));
+    int maxPos = trackLength() - thumbLength();
+    if (maxPos <= 0)
+        return 0;
+    return (int)ceilf(m_currentPos * maxPos / (m_totalSize - m_visibleSize));
 }
 
 int PlatformScrollbar::thumbLength() const
@@ -472,78 +239,73 @@ int PlatformScrollbar::thumbLength() const
     if (!isEnabled())
         return 0;
 
-    float proportion = (float)(m_visibleSize) / m_totalSize;
     int trackLen = trackLength();
+    if (trackLen <= 0 || m_totalSize <= 0)
+        return 0;
+
+    float proportion = (float)(m_visibleSize) / m_totalSize;
     int length = (int)ceilf(proportion * trackLen);
-    int minLength = cThumbMinLength;
+    int thickness = (m_orientation == HorizontalScrollbar) ? height() : width();
+    int minLength = max(24, thickness * 2 - 2);
     length = max(length, minLength);
     if (length > trackLen)
-        length = 0; // Once the thumb is below the track length, it just goes away (to make more room for the track).
+        length = trackLen;
     return length;
 }
 
 int PlatformScrollbar::trackLength() const
 {
-    return (m_orientation == HorizontalScrollbar) ? trackRect().width() : trackRect().height();
+    IntRect track = trackRect();
+    return (m_orientation == HorizontalScrollbar) ? track.width() : track.height();
 }
 
-void PlatformScrollbar::paintButton(GraphicsContext* context, const IntRect& rect, bool start, const IntRect& damageRect) const
+void PlatformScrollbar::paintButton(GraphicsContext*, const IntRect&, bool, const IntRect&) const
 {
-    IntRect paintRect = buttonRepaintRect(rect, m_orientation, controlSize(), start);
-    
-    if (!damageRect.intersects(paintRect))
-        return;
-
-    IntRect drawRect = paintRect;
-
-    SCROLLPART part;
-    PARTSTATE state = LEAVE;
-    bool enable = false;
-    if (m_orientation == HorizontalScrollbar)
-        part = start ? ScrollLeftArrowPart : ScrollRightArrowPart;
-    else
-        part = start ? ScrollUpArrowPart : ScrollDownArrowPart;
-
-    if (isEnabled())
-        enable = true;
-    if ((m_pressedPart == BackButtonPart && start) || (m_pressedPart == ForwardButtonPart && !start))
-        state = PRESS;
-
-    paintScrollPart (part, context->platformContext(), drawRect, enable, state); 
 }
 
-void PlatformScrollbar::paintTrack(GraphicsContext* context, const IntRect& rect, bool start, const IntRect& damageRect) const
+void PlatformScrollbar::paintTrack(GraphicsContext* context, const IntRect& rect, bool, const IntRect& damageRect) const
 {
-    IntRect paintRect = trackRepaintRect(rect, m_orientation, controlSize());
-    
-    if (!damageRect.intersects(paintRect))
+    if (rect.isEmpty() || !damageRect.intersects(rect))
         return;
-
-    IntRect drawRect = paintRect;
-
-    SCROLLPART part = (m_orientation == HorizontalScrollbar) ? HScrollTrackPart : VScrollTrackPart;
-    bool enable = false;
-    PARTSTATE state = LEAVE;
-    if (isEnabled())
-        enable = true;
-
-    paintScrollPart (part, context->platformContext(), drawRect, enable, state);
+    // Chrome 的默认轨道是浅灰 #f1f1f1。必须显式铺满：根滚动条在文档客户区外，
+    // 不画轨道会露出未初始化的后备缓冲（黑色）。
+    context->fillRect(rect, Color(241, 241, 241));
 }
 
 void PlatformScrollbar::paintThumb(GraphicsContext* context, const IntRect& rect, const IntRect& damageRect) const
 {
-    if (!damageRect.intersects(rect))
+    if (rect.isEmpty() || !damageRect.intersects(rect))
         return;
 
-    IntRect drawRect = rect;
+    int thickness = (m_orientation == HorizontalScrollbar) ? height() : width();
+    if (thickness <= 0)
+        return;
 
-    SCROLLPART part = (m_orientation == HorizontalScrollbar) ? HScrollThumbPart : VScrollThumbPart;
-    bool enable = false;
-    PARTSTATE state = LEAVE;
-    if (isEnabled())
-        enable = true;
+    bool hovered = (m_hoveredPart == ThumbPart);
+    bool pressed = (m_pressedPart == ThumbPart);
+    int normalThickness = max(4, thickness - 8);
+    int visualThickness = normalThickness;
+    if (pressed)
+        visualThickness = min(thickness - 2, normalThickness + 4);
+    else if (hovered)
+        visualThickness = min(thickness - 2, normalThickness + 2);
+    visualThickness = max(2, min(visualThickness, thickness));
+    int inset = (thickness - visualThickness) / 2;
 
-    paintScrollPart (part, context->platformContext(), drawRect, enable, state);
+    IntRect visual = rect;
+    if (m_orientation == HorizontalScrollbar) {
+        visual.setHeight(visualThickness);
+        visual.setY(rect.y() + inset);
+    } else {
+        visual.setWidth(visualThickness);
+        visual.setX(rect.x() + inset);
+    }
+
+    int radius = min(visual.width(), visual.height()) / 2;
+    if (radius < 1)
+        radius = 1;
+    IntSize corner(radius, radius);
+    context->fillRoundedRect(visual, corner, corner, corner, corner, scrollbarThumbColor(hovered, pressed));
 }
 
 ScrollbarPart PlatformScrollbar::hitTest(const PlatformMouseEvent& evt)
@@ -554,22 +316,16 @@ ScrollbarPart PlatformScrollbar::hitTest(const PlatformMouseEvent& evt)
 
     IntPoint mousePosition = convertFromContainingWindow(evt.pos());
     mousePosition.move(x(), y());
-    if (backButtonRect().contains(mousePosition))
-        result = BackButtonPart;
-    else if (forwardButtonRect().contains(mousePosition))
-        result = ForwardButtonPart;
-    else {
-        IntRect track = trackRect();
-        if (track.contains(mousePosition)) {
-            IntRect beforeThumbRect, thumbRect, afterThumbRect;
-            splitTrack(track, beforeThumbRect, thumbRect, afterThumbRect);
-            if (beforeThumbRect.contains(mousePosition))
-                result = BackTrackPart;
-            else if (thumbRect.contains(mousePosition))
-                result = ThumbPart;
-            else
-                result = ForwardTrackPart;
-        }
+    IntRect track = trackRect();
+    if (track.contains(mousePosition)) {
+        IntRect beforeThumbRect, thumbRect, afterThumbRect;
+        splitTrack(track, beforeThumbRect, thumbRect, afterThumbRect);
+        if (beforeThumbRect.contains(mousePosition))
+            result = BackTrackPart;
+        else if (thumbRect.contains(mousePosition))
+            result = ThumbPart;
+        else
+            result = ForwardTrackPart;
     }
     return result;
 }
@@ -583,6 +339,8 @@ bool PlatformScrollbar::handleMouseMoveEvent(const PlatformMouseEvent& evt)
         int thumbLen = thumbLength();
         int trackLen = trackLength();
         int maxPos = trackLen - thumbLen;
+        if (maxPos <= 0)
+            return true;
         int delta = 0;
         if (m_orientation == HorizontalScrollbar)
             delta = convertFromContainingWindow(evt.pos()).x() - m_pressedPos;
@@ -600,14 +358,14 @@ bool PlatformScrollbar::handleMouseMoveEvent(const PlatformMouseEvent& evt)
             setValue((int)ceilf(thumbPos + delta) * (m_totalSize - m_visibleSize) / (trackLen - thumbLen));
             m_pressedPos += thumbPosition() - thumbPos;
         }
-        
+
         return true;
     }
 
     if (m_pressedPart != NoPart)
         m_pressedPos = (m_orientation == HorizontalScrollbar ? convertFromContainingWindow(evt.pos()).x() : convertFromContainingWindow(evt.pos()).y());
 
-    ScrollbarPart part = hitTest(evt);    
+    ScrollbarPart part = hitTest(evt);
     if (part != m_hoveredPart) {
         if (m_pressedPart != NoPart) {
             if (part == m_pressedPart) {
@@ -626,7 +384,7 @@ bool PlatformScrollbar::handleMouseMoveEvent(const PlatformMouseEvent& evt)
             invalidatePart(m_hoveredPart);
         }
         m_hoveredPart = part;
-    } 
+    }
 
     return true;
 }
@@ -707,7 +465,7 @@ void PlatformScrollbar::autoscrollPressedPart(double delay)
         return;
     }
 
-    // Handle the arrows and track.
+    // Handle the track.
     if (scroll(pressedPartScrollDirection(), pressedPartScrollGranularity()))
         startTimerIfNeeded(delay);
 }
@@ -749,12 +507,12 @@ bool PlatformScrollbar::thumbUnderMouse()
 
 int PlatformScrollbar::horizontalScrollbarHeight(ScrollbarControlSize controlSize)
 {
-    return cHorizontalWidth;
+    return scrollbarThickness();
 }
 
 int PlatformScrollbar::verticalScrollbarWidth(ScrollbarControlSize controlSize)
 {
-    return cVerticalHeight;
+    return scrollbarThickness();
 }
 
 IntRect PlatformScrollbar::windowClipRect() const
@@ -773,18 +531,15 @@ Color PlatformScrollbar::cornerColor (void)
 
 void PlatformScrollbar::paintGripper(GraphicsContext*, const IntRect& rect) const
 {
-    notImplemented();
 }
 
 IntRect PlatformScrollbar::gripperRect(const IntRect& thumbRect) const
 {
-    notImplemented();
     return IntRect();
 }
 
 void PlatformScrollbar::themeChanged()
 {
-    notImplemented();
 }
 
 } // namespace WebCore

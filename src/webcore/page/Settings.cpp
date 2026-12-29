@@ -102,7 +102,7 @@ void Settings::init(void)
         Settings::m_minimumLogicalFontSize = 0;
         Settings::m_defaultFontSize = 16;
         Settings::m_defaultFixedFontSize = 13;
-		Settings::m_scrollbarWidth = 16;
+		Settings::m_scrollbarWidth = 15;
         Settings::m_loadsImagesAutomatically = true;
         Settings::m_arePluginsEnabled = true;
         Settings::m_isJavaScriptEnabled = true;

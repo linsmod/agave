@@ -7,7 +7,7 @@
   Two kinds of check, both mechanical:
 
     * geometry  - tools/layout_diff.py runs the same lib_measure.js in agave and
-                  in headless Chrome (viewport pinned to 1084x800) and diffs
+                  in headless Chrome (viewport pinned to 1085x800) and diffs
                   every data-case rect + computed property. Its agave probes run
                   in a small pool while Chrome measures the same pages.
     * pixels    - transform_repaint.html changes a transform from a page timer,
@@ -69,7 +69,7 @@ try {
     # scrollbar changes the viewport width, which cannot be compared against
     # Chrome's fixed emulation. It is asserted by the dedicated check below.
     $pages = Get-ChildItem 'tools/pages/layout' -Filter '*.html' |
-             Where-Object { $_.Name -notin @('scrollbar_hidden.html', 'scroll_flex_preserve.html', 'scroll_flex_row_preserve.html', 'grid_shrink.html', 'grid_autofill_scale.html', 'grid_areas.html') } |
+             Where-Object { $_.Name -notin @('scrollbar_hidden.html', 'scrollbar_style.html', 'scroll_flex_preserve.html', 'scroll_flex_row_preserve.html', 'grid_shrink.html', 'grid_autofill_scale.html', 'grid_areas.html') } |
              Sort-Object Name |
              ForEach-Object { 'tools/pages/layout/' + $_.Name }
     if (-not $pages) { throw 'no layout pages found' }
@@ -198,6 +198,9 @@ try {
 
     $url = & $pageUrl 'tools/pages/layout/scrollbar_hidden.html'
     Start-EvalCase 'scrollbar_hidden' $url (Join-Path $root 'tools/pages/layout/check_scrollbar_hidden.js') 700 200
+
+    $url = & $pageUrl 'tools/pages/layout/scrollbar_style.html'
+    Start-ShotCase 'scrollbar_style' $url 800 200 @() 'scrollbar_style.png'
 
     # Flex measurement must not clamp a flex:1 1 auto overflow:auto item's
     # scroll offset to 0 when its content height changes.
@@ -472,6 +475,13 @@ try {
     Needles 'scrollbar hidden' $res['scrollbar_hidden'] @(
         'client=1100x800 inner=1100x800', 'doc scroll=1100', 'full width=1100',
         'box clientWidth=300 offsetWidth=300')
+
+    # Chrome-style default scrollbar: 15px gutter, #f1f1f1 track, rounded
+    # translucent dark pill (#9c9c9c over the track), no 2008 arrow buttons.
+    Pixel-Check 'scrollbar style' $shots['scrollbar_style'] @(
+        '1086,20,f1f1f1', '1092,100,9c9c9c',
+        '267,40,f1f1f1', '273,40,9c9c9c',
+        '50,193,9c9c9c', '273,193,f1f1f1')
 
     Needles 'flex scroll position' $res['scroll_flex_preserve'] @(
         'grow:top=600,events=0', 'shrink:top=600,events=0',
