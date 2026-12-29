@@ -15,6 +15,11 @@ struct CapabilitySet {
     bool isSubsetOf(const CapabilitySet& parent, std::string* why = NULL) const;
 };
 
+enum WindowFrameMode {
+    WindowFrameCustom = 0,
+    WindowFrameSystem = 1
+};
+
 struct HostManifest {
     bool hasWindow = false;
     std::string id;
@@ -31,6 +36,11 @@ struct HostManifest {
     int height = 720;
     int minWidth = 0;
     int minHeight = 0;
+    WindowFrameMode windowFrame = WindowFrameCustom;
+    bool windowResizable = true;
+    bool windowMinimizable = true;
+    bool windowMaximizable = true;
+    bool windowClosable = true;
     int apiVersion = 1;
     bool singleInstance = false;
     int quitTimeoutMs = 5000;

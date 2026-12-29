@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M11 Constrained</title></head>
+<body>
+<h1>native-m11-window-constrained</h1>
+<script>
+(function () {
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function attempt(label, fn) {
+    return fn().then(function () { R[label] = 'resolved'; },
+      function (e) { R[label] = codeOf(e); });
+  }
+  var R = {
+    realm: host.realm,
+    frame: host.window.current ? host.window.current.frame : null,
+    minimizeCode: null,
+    maximizeCode: null,
+    closeCode: null,
+    restoreCode: null,
+    stateBefore: null,
+    stateAfter: null
+  };
+  host.window.current.getState().then(function (s) {
+    R.stateBefore = { minimized: s.minimized, maximized: s.maximized, closed: s.closed };
+    return attempt('minimizeCode', function () { return host.window.current.minimize(); });
+  }).then(function () {
+    return attempt('maximizeCode', function () { return host.window.current.maximize(); });
+  }).then(function () {
+    return attempt('closeCode', function () { return host.window.current.close(); });
+  }).then(function () {
+    return attempt('restoreCode', function () { return host.window.current.restore(); });
+  }).then(function () {
+    return host.window.current.getState();
+  }).then(function (s) {
+    R.stateAfter = { minimized: s.minimized, maximized: s.maximized, closed: s.closed };
+    return host.__test.report('m11-constrained', R);
+  }, function (e) {
+    R.error = String(e);
+    return host.__test.report('m11-constrained', R);
+  });
+})();
+</script>
+</body>
+</html>

@@ -52,6 +52,8 @@
 | [plan-argus-app.md](plan-argus-app.md) | **agave 承载 Argus 应用**：薄宿主/运行时链路、已关闭 UI 缺口、剩余项与验收入口 | 继续 Argus 兼容/收尾验收 |
 | [plan-app-host-api.md](plan-app-host-api.md) | **app_host 原生 API 体系改进计划**：新应用走全局 `host` + manifest 能力 + 句柄/服务/任务，Electron 兼容层保留；M0/M0.5 引擎硬关卡 + M1–M8 已落地验收，M9 待实现接口按 dyTest 电脑版需求驱动 | 实施/评审 app_host 新接口体系 |
 | [plan-app-virtual-origin.md](plan-app-virtual-origin.md) | **app_host 应用虚拟源（web origin）设计与实施记录**：`https://appassets.agave.invalid` 内部 HTTPS 源、引擎资源拦截钩子、`web.root` + `host.web.route`、dyTest 去环回/shim 适配（M10 已完成） | 做应用内虚拟源 / 把页面从 file://+环回迁到同源 HTTPS |
+| [plan-window-frame.md](plan-window-frame.md) | **app_host 窗口外框形态（window.frame）设计与实施记录**：`custom` 无边框自绘 vs `system` 原生标题栏/系统按钮、四个窗口约束、`window.open` 覆盖与只读 `frame`、dyTest 适配（M11 已完成） | 需要原生窗口外框 / 自绘标题栏 / 禁用关闭或最大化 |
+| [plan-app-host-sdk.md](plan-app-host-sdk.md) | **app_host 本机 npm SDK 计划**：仓库内 `npm run build/link/package/test`、仓库外 `agave-app` dev/pack、包结构与验收 | 仓库外应用集成 app_host / 用 npm 方式开发与打包 |
 | [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md) | **Electron 应用渐进迁移计划**：逐应用盘点/补契约/新入口验收/切换默认入口/兼容层收敛，含 API 映射表与验收清单 | 存量 Electron 应用升级到新 API |
 | [arch-app-host-api.md](arch-app-host-api.md) | **app_host 原生 API 参考（契约 v1）**：D1–D15（含通用能力/agave 自有风格总纲）、manifest、全局 `host`、错误码/取消、broker 信封、服务清单、退出状态机、Electron 兼容映射表 | 写/评审新 app_host 应用、核对接口契约 |
 | [plan-media-live.md](plan-media-live.md) | **直播/RTSP 媒体支持计划**：通用 live 语义、测试夹具、验收与进度 | 做 PC 端 RTSP 预览/回放，或改 `<video>` 直播能力 |

@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M11 System</title></head>
+<body>
+<h1>native-m11-window-system</h1>
+<script>
+(function () {
+  var R = {
+    realm: host.realm,
+    frame: host.window.current ? host.window.current.frame : null,
+    descriptorWritable: false,
+    frameAfterAssign: null
+  };
+  var d = Object.getOwnPropertyDescriptor(host.window.current, 'frame');
+  R.descriptorWritable = !!(d && d.writable === true);
+  try { host.window.current.frame = 'custom'; } catch (e) {}
+  R.frameAfterAssign = host.window.current.frame;
+  host.window.current.on('closing', function (ev) {
+    ev.preventDefault();
+    host.__test.report('m11-system-closing', { prevented: true });
+  });
+  host.__test.report('m11-main-view', R);
+})();
+</script>
+</body>
+</html>

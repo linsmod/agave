@@ -964,10 +964,24 @@ struct DragRect {
     int b = 0;
 };
 
+struct WindowShape {
+    bool systemFrame = false;
+    bool resizable = true;
+    bool minimizable = true;
+    bool maximizable = true;
+    bool closable = true;
+};
+
+static const char* windowFrameName(const WindowShape& shape)
+{
+    return shape.systemFrame ? "system" : "custom";
+}
+
 struct AppWindow {
     int id = 0;
     HWND hwnd = NULL;
     AgaveWebView* view = NULL;
+    WindowShape shape;
     int width = 800;
     int height = 600;
     int minWidth = 0;
@@ -2484,25 +2498,30 @@ static LRESULT appWindowHitTest(AppWindow* w, HWND hwnd, int screenX, int screen
     width = window.right - window.left;
     height = window.bottom - window.top;
 
-    if (!IsZoomed(hwnd)) {
-        left = x < border;
-        right = x >= width - border;
-        top = y < border;
-        bottom = y >= height - border;
+    if (!w || w->shape.systemFrame)
+        return HTCLIENT;
 
-        if (left && top) return HTTOPLEFT;
-        if (right && top) return HTTOPRIGHT;
-        if (left && bottom) return HTBOTTOMLEFT;
-        if (right && bottom) return HTBOTTOMRIGHT;
-        if (left) return HTLEFT;
-        if (right) return HTRIGHT;
-        if (top) return HTTOP;
-        if (bottom) return HTBOTTOM;
+    if (!IsZoomed(hwnd)) {
+        if (w->shape.resizable) {
+            left = x < border;
+            right = x >= width - border;
+            top = y < border;
+            bottom = y >= height - border;
+
+            if (left && top) return HTTOPLEFT;
+            if (right && top) return HTTOPRIGHT;
+            if (left && bottom) return HTBOTTOMLEFT;
+            if (right && bottom) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+        }
 
         /* Frameless drag regions come from the page's CSS
          * (-webkit-app-region). When the preload scan has not reported
          * any rects yet, fall back to the fixed titlebar strip. */
-        if (w && w->shown) {
+        if (w->shown) {
             if (!w->dragRects.empty()) {
                 int cx = MulDiv(x, 96, dpi);
                 int cy = MulDiv(y, 96, dpi);
@@ -2560,7 +2579,7 @@ static LRESULT CALLBACK appViewWndProc(HWND hwnd, UINT message, WPARAM wParam, L
         HWND parent = GetParent(hwnd);
         AppWindow* w = parent ? (AppWindow*)GetWindowLongPtrW(parent, GWLP_USERDATA) : NULL;
 
-        if (w && w->shown) {
+        if (w && !w->shape.systemFrame && w->shown) {
             LRESULT hit = appWindowHitTest(w, parent, (short)LOWORD(lParam), (short)HIWORD(lParam));
 
             if (hit != HTCLIENT)
@@ -2611,6 +2630,9 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
     }
 
     case WM_NCCALCSIZE: {
+        if (w && w->shape.systemFrame)
+            return DefWindowProcW(hwnd, message, wParam, lParam);
+
         if (wParam) {
             NCCALCSIZE_PARAMS* params = (NCCALCSIZE_PARAMS*)lParam;
 
@@ -2636,9 +2658,13 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
     }
 
     case WM_NCACTIVATE:
+        if (w && w->shape.systemFrame)
+            return DefWindowProcW(hwnd, message, wParam, lParam);
         return TRUE;
 
     case WM_NCHITTEST:
+        if (w && w->shape.systemFrame)
+            return DefWindowProcW(hwnd, message, wParam, lParam);
         return appWindowHitTest(w, hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam));
 
     case WM_GETMINMAXINFO: {
@@ -2767,11 +2793,25 @@ static LRESULT CALLBACK appWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
         return 0;
     }
 
+    case WM_SYSCOMMAND:
+        if (w) {
+            UINT cmd = (UINT)(wParam & 0xFFF0);
+            if ((cmd == SC_SIZE && !w->shape.resizable) ||
+                (cmd == SC_MINIMIZE && !w->shape.minimizable) ||
+                (cmd == SC_MAXIMIZE && !w->shape.maximizable) ||
+                (cmd == SC_CLOSE && !w->shape.closable))
+                return 0;
+        }
+        break;
+
     case WM_CLOSE:
-        if (w)
+        if (w) {
+            if (!w->shape.closable && g.quitState == QuitRunning && !g.quitting)
+                return 0;
             requestCloseWindow(w);
-        else
+        } else {
             DestroyWindow(hwnd);
+        }
         return 0;
 
     case WM_QUERYENDSESSION:
@@ -2901,6 +2941,7 @@ static std::string makeHostConfigJson(const std::string& realm, int windowId,
         w.set("title", Json::makeString(win->title));
         w.set("width", Json::makeNumber(win->width));
         w.set("height", Json::makeNumber(win->height));
+        w.set("frame", Json::makeString(windowFrameName(win->shape)));
         Json st = Json::makeObject();
         st.set("minimized", Json::makeBool(win->minimized));
         st.set("maximized", Json::makeBool(win->hwnd ? IsZoomed(win->hwnd) != 0
@@ -3038,6 +3079,7 @@ static apphost::Json windowStateJson(const AppWindow* w)
     st.set("title", Json::makeString(w->title));
     st.set("width", Json::makeNumber(w->width));
     st.set("height", Json::makeNumber(w->height));
+    st.set("frame", Json::makeString(windowFrameName(w->shape)));
     st.set("minimized", Json::makeBool(w->minimized));
     st.set("maximized", Json::makeBool(w->hwnd ? IsZoomed(w->hwnd) != 0
                                                : w->lastMaximized != 0));
@@ -3055,6 +3097,7 @@ static apphost::Json windowHandleDescriptor(const AppWindow* w)
     d.set("id", Json::makeNumber(w->id));
     d.set("windowId", Json::makeNumber(w->id));
     d.set("title", Json::makeString(w->title));
+    d.set("frame", Json::makeString(windowFrameName(w->shape)));
     d.set("state", windowStateJson(w));
     return d;
 }
@@ -4153,6 +4196,60 @@ static bool showHostDialog(HWND owner, const std::string& method, const apphost:
 /* window creation / view setup                                              */
 /* ------------------------------------------------------------------------- */
 
+static WindowShape windowShapeFromManifest(const apphost::HostManifest& m)
+{
+    WindowShape shape;
+    shape.systemFrame = m.windowFrame == apphost::WindowFrameSystem;
+    shape.resizable = m.windowResizable;
+    shape.minimizable = m.windowMinimizable;
+    shape.maximizable = m.windowMaximizable;
+    shape.closable = m.windowClosable;
+    return shape;
+}
+
+static bool parseWindowShapeOptions(const apphost::Json* opts,
+                                    const WindowShape& base,
+                                    WindowShape* out,
+                                    std::string* error)
+{
+    WindowShape shape = base;
+    if (opts) {
+        if (const apphost::Json* frame = opts->find("frame")) {
+            if (!frame->isString() ||
+                (frame->string != "custom" && frame->string != "system")) {
+                if (error)
+                    *error = "window.open frame must be \"custom\" or \"system\"";
+                return false;
+            }
+            shape.systemFrame = frame->string == "system";
+        }
+        struct ShapeBoolField {
+            const char* name;
+            bool* target;
+        };
+        ShapeBoolField fields[] = {
+            { "resizable", &shape.resizable },
+            { "minimizable", &shape.minimizable },
+            { "maximizable", &shape.maximizable },
+            { "closable", &shape.closable },
+        };
+        for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+            if (const apphost::Json* v = opts->find(fields[i].name)) {
+                if (!v->isBool()) {
+                    if (error)
+                        *error = std::string("window.open ") + fields[i].name +
+                                 " must be a boolean";
+                    return false;
+                }
+                *fields[i].target = v->boolean;
+            }
+        }
+    }
+    if (out)
+        *out = shape;
+    return true;
+}
+
 static bool createAppWindow(AppWindow* w)
 {
     std::wstring title = utf8ToWide(w->title.empty() ? std::string("Agave App") : w->title);
@@ -4160,8 +4257,20 @@ static bool createAppWindow(AppWindow* w)
     int pw = MulDiv(w->width, dpi, 96);
     int ph = MulDiv(w->height, dpi, 96);
 
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    if (w->shape.systemFrame) {
+        if (!w->shape.resizable)
+            style &= ~WS_THICKFRAME;
+        if (!w->shape.minimizable)
+            style &= ~WS_MINIMIZEBOX;
+        if (!w->shape.maximizable)
+            style &= ~WS_MAXIMIZEBOX;
+        if (!w->shape.closable)
+            style &= ~WS_SYSMENU;
+    }
+
     w->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"AgaveAppWindow", title.c_str(),
-                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                              style,
                               CW_USEDEFAULT, CW_USEDEFAULT, pw, ph,
                               NULL, NULL, g.instance, w);
 
@@ -4170,7 +4279,8 @@ static bool createAppWindow(AppWindow* w)
         return false;
     }
 
-    prepareDwmFrame(w->hwnd);
+    if (!w->shape.systemFrame)
+        prepareDwmFrame(w->hwnd);
 
     /* BrowserWindow({ icon }) is a PNG in Argus; WM_SETICON wants an HICON.
      * GDI+ already decodes PNG for app.getFileIcon(), so reuse it here so the
@@ -4245,7 +4355,8 @@ static bool createAppWindow(AppWindow* w)
         return false;
     }
 
-    attachViewHitTest(w->view);
+    if (!w->shape.systemFrame)
+        attachViewHitTest(w->view);
 
     if (g.newStyle)
         injectHostIntoView(w);
@@ -4352,7 +4463,8 @@ static AppWindow* createHostWindow(const std::string& entryRel,
                                    int width, int height,
                                    const std::string& capsJson,
                                    bool show,
-                                   const apphost::HostManifest* defaults = NULL)
+                                   const apphost::HostManifest* defaults = NULL,
+                                   const WindowShape* shapeOverride = NULL)
 {
     AppWindow* w = new AppWindow();
 
@@ -4360,6 +4472,10 @@ static AppWindow* createHostWindow(const std::string& entryRel,
     w->title = title.empty() ? g.manifest.name : title;
     w->width = width >= 100 ? width : 800;
     w->height = height >= 100 ? height : 600;
+    if (shapeOverride)
+        w->shape = *shapeOverride;
+    else if (defaults)
+        w->shape = windowShapeFromManifest(*defaults);
     if (defaults) {
         if (defaults->minWidth > 0)
             w->minWidth = defaults->minWidth;
@@ -8155,8 +8271,16 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
             }
             childCaps = requested;
         }
+        WindowShape childShape;
+        std::string shapeWhy;
+        if (!parseWindowShapeOptions(arg0, windowShapeFromManifest(g.manifest),
+                                     &childShape, &shapeWhy)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG", shapeWhy);
+            return;
+        }
         AppWindow* child = createHostWindow(normEntry, title, width, height,
-                                            childCaps.raw.dump(), true);
+                                            childCaps.raw.dump(), true, NULL,
+                                            &childShape);
         if (!child) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
                              "window creation failed");
@@ -8251,11 +8375,21 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
             return;
         }
         if (method == "close") {
+            if (!target->shape.closable) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                 "window is not closable");
+                return;
+            }
             respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
             PostMessageW(target->hwnd, WM_CLOSE, 0, 0);
             return;
         }
         if (method == "minimize") {
+            if (!target->shape.minimizable) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                 "window is not minimizable");
+                return;
+            }
             if (target->showPending)
                 finishPendingShow(target, "explicit");
             ShowWindow(target->hwnd, SW_MINIMIZE);
@@ -8263,6 +8397,11 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
             return;
         }
         if (method == "maximize") {
+            if (!target->shape.maximizable) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                 "window is not maximizable");
+                return;
+            }
             if (target->showPending)
                 finishPendingShow(target, "explicit");
             ShowWindow(target->hwnd, SW_MAXIMIZE);

@@ -1,0 +1,11 @@
+{
+  "name": "agave-workspace",
+  "private": true,
+  "scripts": {
+    "build": "pwsh -NoProfile -File tools/build_sdk_package.ps1",
+    "link": "npm link ./sdk/agave-app-host",
+    "prepackage": "node -e \"require('fs').mkdirSync('build-zig-release/npm',{recursive:true})\"",
+    "package": "npm pack ./sdk/agave-app-host --pack-destination build-zig-release/npm",
+    "test": "pwsh -NoProfile -File tools/run_app_host_sdk_tests.ps1"
+  }
+}

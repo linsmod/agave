@@ -110,6 +110,7 @@
 
 * `main` 可省略；省略时按 `window` 直接加载页面。
 * `window.minSize`（整数 >=100）、`window.icon`（资源根内 .png/.ico）、`window.backgroundColor`（`#RRGGBB`）可选；新式窗口隐藏创建，导航完成且首帧就绪后显示，1.5s 超时兜底；不暴露 Electron 的 `show`/`ready-to-show`。宿主按 manifest `id` 自动设置 AppUserModelId。
+* M11 起 `window.frame` 可选 `"custom"`（默认，无边框自绘）/`"system"`（原生 Windows 标题栏与系统按钮），并有 `resizable`/`minimizable`/`maximizable`/`closable` 约束；`host.window.open` 可覆盖、`WindowHandle.frame` 只读，详见 [plan-window-frame.md](plan-window-frame.md)。
 
 * `capabilities` 按服务 / 方法声明；`true` 表示该服务 v1 全部方法，数组为白名单，未声明即未授权。数组写的是**方法名**（如 `paths: ["data","logs"]`、`fs: ["root","list"]`、`window: ["state","open"]`），不是路径/资源名；`services` 支持 `"*"`、`"service"`、`"service.method"`、`"service.event"`；`native` 必须是相对 `.node` 文件白名单数组，`true` 不授予原生加载权限。
 

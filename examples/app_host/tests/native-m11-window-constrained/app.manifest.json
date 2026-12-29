@@ -1,0 +1,22 @@
+{
+  "id": "native-m11-window-constrained",
+  "name": "Native M11 Window Constrained",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "index.html",
+    "title": "M11 Constrained",
+    "size": [560, 360],
+    "frame": "system",
+    "resizable": false,
+    "minimizable": false,
+    "maximizable": false,
+    "closable": false
+  },
+  "capabilities": {
+    "app": true,
+    "lifecycle": ["before-quit"],
+    "window": ["state", "minimize", "maximize", "restore", "close", "focus", "setTitle", "setFullscreen"]
+  }
+}

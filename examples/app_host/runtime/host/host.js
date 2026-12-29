@@ -202,6 +202,10 @@
 
   var currentWindow = null;
 
+  function normalizeWindowFrame(value) {
+    return value === 'system' ? 'system' : 'custom';
+  }
+
   function normalizeWindowState(s) {
     s = s || {};
     return {
@@ -613,6 +617,10 @@
       title: typeof info.title === 'string' ? info.title : '',
       state: normalizeWindowState(info.state)
     };
+    Object.defineProperty(handle, 'frame', {
+      value: normalizeWindowFrame(info.frame),
+      enumerable: true
+    });
     if (typeof info.state === 'object' && info.state) {
       if (typeof info.state.width === 'number') handle.state.width = info.state.width;
       if (typeof info.state.height === 'number') handle.state.height = info.state.height;

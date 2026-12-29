@@ -1,6 +1,6 @@
 # 新建 app_host 应用指南
 
-> 适用：从零新建桌面应用。开发期由 `agave_app.exe` 承载，发布时使用应用自己选择的 exe 名。最后核对：2026-12-28。
+> 适用：从零新建桌面应用。开发期由 `agave_app.exe` 承载，发布时使用应用自己选择的 exe 名。最后核对：2026-12-29。
 >
 > 新应用**不要**使用 Electron API、`preload.js`、`contextBridge`、`ipcMain/ipcRenderer`。
 > 存量 Electron 应用升级请看 [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md)；
@@ -17,6 +17,35 @@ examples/app_host/hello-native/
 └─ web/
    └─ index.html          # 页面直接使用全局 host，无 preload/main.js
 ```
+
+### 仓库外应用：通过本地 npm SDK 集成（推荐）
+
+仓库把 app_host 运行时发布成本机 npm 包 `sdk/agave-app-host`（计划见
+[plan-app-host-sdk.md](plan-app-host-sdk.md)），仓库外应用不再引用 `examples\` 或
+`build-zig-native\` 的项目级产物：
+
+```powershell
+# 仓库内（改过宿主/引擎后）：Release 编译并刷新 SDK 包目录
+npm run build
+# 首次在新机器上把 SDK 包挂到全局（软链，之后重刷 dist 即生效）
+npm run link
+```
+
+```powershell
+# 应用项目目录（仓库外）：接入 SDK
+npm link agave-app-host          # 或 npm install -D file:<仓库>\sdk\agave-app-host
+# package.json:
+#   "scripts": { "dev": "agave-app .", "package": "agave-app pack --out E:\\xxx_INSTALLED --name MyApp" }
+npm run dev                      # = agave-app .（cwd 发现 app.manifest.json）
+npm run dev -- --console         # 透传宿主参数
+npm run package                  # = agave-app pack ...：组装安装目录（宿主运行时 + resources\app，exe 改名）
+npx agave-app pack --help        # 查看 pack 选项
+```
+
+- `require('agave-app-host')` 返回包内宿主 exe 绝对路径（供测试脚本 spawn）。
+- `pack` 覆盖运行时与 `resources\app`，保留目标目录已有的 `config.json`、`logs\` 等文件；
+  自动排除 `package.json`、`preload.js`、`node_modules`，manifest 无 `main` 时也排除 `main.js`。
+- 仓库内 `examples/app_host/` 仍是测试夹具，下面的直接运行方式保持不变。
 
 运行（先在仓库根目录完成过一次构建；产物在 `build-zig-native`）：
 
@@ -58,7 +87,12 @@ build-zig-native\agave_app.exe examples\app_host\hello-native
     "size": [760, 520],
     "minSize": [560, 400],
     "icon": "icon.png",
-    "backgroundColor": "#f3f3f3"
+    "backgroundColor": "#f3f3f3",
+    "frame": "system",
+    "resizable": true,
+    "minimizable": true,
+    "maximizable": true,
+    "closable": true
   },
   "capabilities": {
     "app": true,
@@ -82,6 +116,7 @@ build-zig-native\agave_app.exe examples\app_host\hello-native
 | `window.minSize` | 可选 `[w, h]`，整数 >= 100；初始尺寸不足时抬到最小值 |
 | `window.icon` | 可选，资源根内相对路径的 `.png`/`.ico` |
 | `window.backgroundColor` | 可选 `#RRGGBB`，用于窗口背景和首帧前填充 |
+| `window.frame` / 四个约束 | `frame` 可选 `"custom"`（默认，无边框自绘）或 `"system"`（原生标题栏/边框/系统按钮）；`resizable`/`minimizable`/`maximizable`/`closable` 可选布尔，默认 `true`，`system` 样式与系统菜单/编程调用都受约束控制 |
 | `capabilities` | 按服务/方法授权；`true` 表示该服务 v1 全部方法，数组是方法白名单；未声明一律 `E_CAPABILITY`。数组项写方法名（如 `paths: ["data","logs"]`、`fs: ["root","list"]`、`window: ["state","open"]`）；`services` 支持 `"*"`/`"service"`/`"service.method"`/`"service.event"`；`native` 必须是相对 `.node` 路径数组，`true` 不授予原生加载权限 |
 
 注意：
@@ -180,8 +215,7 @@ const off = host.services.demo.on('progress', (p) => { /* ... */ });
 
 ## 4. 窗口与页面约定
 
-- **无边框窗口**：宿主创建的是无边框窗口，页面自己画标题栏。标题栏设 `-webkit-app-region: drag`，
-  按钮/输入等交互元素设 `-webkit-app-region: no-drag`，按钮调用 `host.window.current.minimize/maximize/restore/close`。
+- **窗口外框形态**：manifest `window.frame` 默认 `"custom"`（无边框）：宿主去掉非客户区，页面自绘标题栏，标题栏设 `-webkit-app-region: drag`，按钮/输入等交互元素设 `-webkit-app-region: no-drag`；按钮调用 `host.window.current.minimize/maximize/restore/close`。想直接用 Windows 原生标题栏/边框/关闭/最小化/最大化按钮，写 `"frame": "system"`，页面无需补标题栏，原生按钮不需要 `capabilities.window`；`resizable/minimizable/maximizable/closable` 可禁用对应能力（编程调用返回 `E_CAPABILITY`，关闭握手与退出流程不受 `closable:false` 阻挡）。页面通过只读的 `host.window.current.frame` 判断当前是 `"system"` 还是 `"custom"`；v1 不支持运行期切换外框，`host.window.open` 可对子窗口覆盖 `frame` 与四个约束（省略继承 manifest）。
 - **最大化状态**：可监听 `host.window.current.on('maximize'/'unmaximize')`，或在操作后调用
   `getState()` 读取真实状态；`restore()` 用于还原，不是 `unmaximize()`。
 - **首帧时序**：脚本开始执行时窗口可能还未显示，不要依赖“一开始就 visible”；初始化逻辑保持异步，
@@ -233,15 +267,17 @@ pwsh -File tools\run_app_host_api_tests.ps1
 ## 7. 发布前检查
 
 - 应用目录只打包运行所需文件：`app.manifest.json`、`main.js`（如有）、`web/`、`native/*.node`（如有）、图标；
-  不要带 `preload.js`、`contextBridge`、Electron `package.json`。
+  不要带 `preload.js`、`contextBridge`、Electron `package.json`（`agave-app pack` 已自动过滤旧入口与 dev 文件）。
 - `main`/`native` 路径均为应用目录内相对路径；manifest 能力按实际使用收紧。
 - 发布时把开发宿主 `agave_app.exe` 复制/重命名为应用自己选择的 exe 名（例如 `HelloNative.exe`）；
   终端用户入口应是应用名，不要求固定命名，也不要把 `agave_app.exe` 当作产品入口。
+  `agave-app pack --out <dir> --name <Name>` 会自动完成改名与运行时组装。
 - 保持完整运行时资源：应用 exe、`libagave.dll`、`antjsb.dll`、
   `prelude.js`、`polyfills.js`、`app_runtime/`（含 `host/host.js`），应用资源放在 `resources\app\`；
-  参考 `tools/build_dist.ps1` 的 dist 布局。
+  参考 `tools/build_dist.ps1` 的 dist 布局（`sdk/agave-app-host/dist/win32-x64/` 即此布局）。
 - 默认构建为 Windows GUI 子系统，不弹控制台；发布版不要依赖 `--console`，它是调试显式开关。
 - 从发布目录启动验证：窗口正常显示、数据写入 `host.paths`、日志可诊断、关闭窗口能干净退出、未授权调用返回 `E_CAPABILITY`。
+- 改 SDK 包本身后跑 `npm test`（`tools/run_app_host_sdk_tests.ps1`）：外部应用经 CLI 自检 + `pack` 安装目录可运行。
 
 ## 8. 参考
 

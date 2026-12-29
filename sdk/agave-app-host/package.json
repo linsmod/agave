@@ -1,0 +1,23 @@
+{
+  "name": "agave-app-host",
+  "version": "0.1.0",
+  "description": "Local agave app_host runtime and CLI for desktop apps (dev run + pack)",
+  "main": "index.js",
+  "bin": {
+    "agave-app": "cli.js"
+  },
+  "files": [
+    "index.js",
+    "cli.js",
+    "README.md",
+    "dist/"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "license": "UNLICENSED",
+  "private": true
+}

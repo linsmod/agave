@@ -54,7 +54,12 @@
     "size": [1120, 720],
     "minSize": [900, 600],
     "icon": "web/icon.png",
-    "backgroundColor": "#f3f3f3"
+    "backgroundColor": "#f3f3f3",
+    "frame": "system",
+    "resizable": true,
+    "minimizable": true,
+    "maximizable": true,
+    "closable": true
   },
   "capabilities": {
     "app": ["info", "quit"],
@@ -82,6 +87,7 @@
 - `window.minSize`：可选 `[width, height]`，整数且各 >=100；初始 `window.size` 小于最小值时抬到最小值。
 - `window.icon`：可选，应用资源根内相对路径，`.png` 或 `.ico`；用于窗口/任务栏/Alt-Tab 图标，非 PNG/ICO 或越界路径启动报错。
 - `window.backgroundColor`：可选 `#RRGGBB`，用于窗口背景与首帧前的空窗填充。
+- `window.frame`（M11）：可选 `"custom"`（默认，无边框自绘路径：宿主 `WM_NCCALCSIZE` 去非客户区、自定义缩放/`-webkit-app-region` 拖拽，页面自绘标题栏）或 `"system"`（Windows 原生标题栏/边框/系统按钮与系统菜单）。仅创建时确定，v1 无运行期 `setFrame()`；非法值启动报错。`window.resizable` / `minimizable` / `maximizable` / `closable` 均可选布尔（默认 `true`）：`system` 模式按约束裁剪 `WS_THICKFRAME`/`WS_MINIMIZEBOX`/`WS_MAXIMIZEBOX`/`WS_SYSMENU`，两种模式都拦截对应系统命令，并让 `host.window` 的 `minimize/maximize/close` 拒绝（`E_CAPABILITY`）；`restore`/`focus`/`setTitle`/`setFullscreen` 不受这四个约束影响；应用退出流程不受 `closable:false` 阻挡。
 - 新式窗口由宿主隐藏创建，在导航完成且首帧就绪后显示（1.5s 超时写 warn 后兜底显示）；manifest 不提供 Electron 的 `show:false` / `ready-to-show` 布尔或事件。
 - 新式应用启动时宿主按 manifest `id` 调用 `SetCurrentProcessExplicitAppUserModelID`（Windows 任务栏分组身份），不向应用暴露 API。
 - `singleInstance`：可选布尔，`true` 时通过 named mutex + 消息窗 `WM_COPYDATA` 唤醒首实例，第二次启动转发 `{args, cwd}` 后退出 0。
@@ -138,7 +144,7 @@
 | 服务 | 方法 / 事件 | 说明 |
 |---|---|---|
 | `host.app` | `info()`、`quit()`、属性 `args` / `singleInstance`、`on('second-instance')` | 应用信息、退出请求、第二实例唤醒（`singleInstance`） |
-| `host.window` | `current`（View 自有窗口句柄）；`open({entry,title,size,capabilities})`、`get(id)`、`list()`（`get/list` 仅 App Realm）。`WindowHandle`：`id`/`windowId`/`title`/`state`，方法 `getState/close/minimize/maximize/restore/focus/setTitle/setFullscreen/on`；事件 `focus/blur/resize/minimize/restore/maximize/unmaximize/enter-fullscreen/leave-fullscreen/title/closed/closing` | 子窗口能力必须为 manifest 子集（省略时继承 manifest）；`closing` 可异步确认/阻止/延迟；App Realm 中 `host.window.current` 为 `null`，编排子窗口通过 `open/get/list`。句柄方法内部自动携带目标窗口 id；窗口销毁后再调用任何句柄方法返回 `E_HANDLE_CLOSED`；`handle.on` 按 `payload.windowId` 过滤，只收本窗事件、不串窗；View 调 `get/list` 返回 `E_CAPABILITY`，View 只能操作自己的 `current`（及显式授权打开的子窗） |
+| `host.window` | `current`（View 自有窗口句柄）；`open({entry,title,size,capabilities,frame?,resizable?,minimizable?,maximizable?,closable?})`、`get(id)`、`list()`（`get/list` 仅 App Realm）。`WindowHandle`：`id`/`windowId`/`title`/`frame`（只读 `"system"|"custom"`）/`state`，方法 `getState/close/minimize/maximize/restore/focus/setTitle/setFullscreen/on`；事件 `focus/blur/resize/minimize/restore/maximize/unmaximize/enter-fullscreen/leave-fullscreen/title/closed/closing` | 子窗口能力必须为 manifest 子集（省略时继承 manifest）；`frame` 与四个约束在 `open` 时省略则继承 manifest，非法值返回 `E_BAD_ARG`，覆盖只对子窗口生效（子窗口仍不继承 manifest 的 `minSize/icon/backgroundColor`）；值约束为 false 时 `minimize/maximize/close` 返回 `E_CAPABILITY`（系统按钮/菜单同步禁用），`closing` 握手与 `restore/setFullscreen` 不变；`closing` 可异步确认/阻止/延迟；App Realm 中 `host.window.current` 为 `null`，编排子窗口通过 `open/get/list`。句柄方法内部自动携带目标窗口 id；窗口销毁后再调用任何句柄方法返回 `E_HANDLE_CLOSED`；`handle.on` 按 `payload.windowId` 过滤，只收本窗事件、不串窗；View 调 `get/list` 返回 `E_CAPABILITY`，View 只能操作自己的 `current`（及显式授权打开的子窗） |
 | `host.paths` | `data/cache/logs/temp/resources/app` | `data/cache/logs/temp/resources` 为按 app id 隔离的私有目录，启动时创建并验可写；**`resources` 是私有可写资源目录，不是应用包只读根**。`app()` 返回应用包根绝对路径（`app.manifest.json` 所在目录），capability `paths.app`，只读 |
 | `host.secrets` | `get/set/delete/has/clear` | 字符串值；缺失 `get` 返回 `null`；解密失败 `E_SECRET_DECRYPT` |
 | `host.dialog` | `openFile/openFolder/saveFile` | 取消 `{canceled:true}`；成功 `{canceled:false, handle}`；同一时刻仅一个模态对话框，重入 `E_BUSY` |

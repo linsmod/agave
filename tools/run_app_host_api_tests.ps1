@@ -2359,6 +2359,258 @@ function Invoke-NativeM7ShellTest {
     }
 }
 
+function Invoke-NativeM11WindowFrameTest {
+    if (-not ('AgaveWinFrame' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class AgaveWinFrame {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+  public static IntPtr FindWindowByTitle(int processId, string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint wp;
+      GetWindowThreadProcessId(h, out wp);
+      if ((int)wp == processId) {
+        StringBuilder sb = new StringBuilder(256);
+        GetWindowText(h, sb, 256);
+        if (sb.ToString() == title) { found = h; return false; }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@
+    }
+
+    function Get-WindowMetrics([int]$processId, [string]$title) {
+        $hwnd = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $hwnd -eq [IntPtr]::Zero; ++$i) {
+            $hwnd = [AgaveWinFrame]::FindWindowByTitle($processId, $title)
+            if ($hwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
+        }
+        $style = 0; $cw = 0; $ch = 0; $ww = 0; $wh = 0
+        if ($hwnd -ne [IntPtr]::Zero) {
+            $style = [AgaveWinFrame]::GetWindowLong($hwnd, -16)
+            $cr = New-Object AgaveWinFrame+RECT
+            $wr = New-Object AgaveWinFrame+RECT
+            [void][AgaveWinFrame]::GetClientRect($hwnd, [ref]$cr)
+            [void][AgaveWinFrame]::GetWindowRect($hwnd, [ref]$wr)
+            $cw = $cr.Right - $cr.Left; $ch = $cr.Bottom - $cr.Top
+            $ww = $wr.Right - $wr.Left; $wh = $wr.Bottom - $wr.Top
+        }
+        return @{ hwnd = $hwnd; style = $style; cw = $cw; ch = $ch; ww = $ww; wh = $wh }
+    }
+
+    function Wait-Tags([string]$reportPath, [string[]]$tags, [int]$seconds) {
+        $deadline = (Get-Date).AddSeconds($seconds)
+        while ((Get-Date) -lt $deadline) {
+            $cur = @(Read-JsonLines $reportPath)
+            $missing = $false
+            foreach ($t in $tags) {
+                if (-not ($cur | Where-Object { $_.tag -eq $t } | Select-Object -First 1)) { $missing = $true; break }
+            }
+            if (-not $missing) { return $cur }
+            Start-Sleep -Milliseconds 120
+        }
+        return @(Read-JsonLines $reportPath)
+    }
+
+    function Pick-Line($lines, [string]$tag) {
+        return ($lines | Where-Object { $_.tag -eq $tag } | Select-Object -First 1)
+    }
+
+    $saved = @{}
+    $proc = $null
+    $runDir = $null
+    try {
+        # 1) manifest window.frame=system; child window.open frame=custom override
+        $runDir = New-RunDir 'native-m11-window-system'
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess (Join-Path $root 'examples\app_host\tests\native-m11-window-system') $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $lines = @(Wait-Tags $report @('m11-main-view', 'm11-handle', 'm11-bad-options', 'm11-child-custom') 8)
+        $mainView = Pick-Line $lines 'm11-main-view'
+        $handle = Pick-Line $lines 'm11-handle'
+        $badOpts = Pick-Line $lines 'm11-bad-options'
+        $childView = Pick-Line $lines 'm11-child-custom'
+
+        $okMain = [bool]$mainView -and ($mainView.data.frame -eq 'system') -and
+            ($mainView.data.descriptorWritable -eq $false) -and
+            ($mainView.data.frameAfterAssign -eq 'system')
+        if ($okMain) { Write-Pass 'native-m11 system view reports read-only frame=system' }
+        else { Write-Fail 'native-m11 system view frame' ($mainView | ConvertTo-Json -Depth 5 -Compress) }
+
+        $okHandle = [bool]$handle -and ($handle.data.realm -eq 'app') -and
+            ($handle.data.currentIsNull -eq $true) -and
+            ($handle.data.handle.frame -eq 'custom') -and
+            ($handle.data.handle.descriptorWritable -eq $false)
+        if ($okHandle) { Write-Pass 'native-m11 window.open({frame:custom}) handle reports read-only frame=custom' }
+        else { Write-Fail 'native-m11 window.open frame override handle' ($handle | ConvertTo-Json -Depth 5 -Compress) }
+
+        $okChild = [bool]$childView -and ($childView.data.realm -eq 'view') -and
+            ($childView.data.frame -eq 'custom') -and ($childView.data.descriptorWritable -eq $false)
+        if ($okChild) { Write-Pass 'native-m11 child page inherits custom frame from window.open override' }
+        else { Write-Fail 'native-m11 child view frame' ($childView | ConvertTo-Json -Depth 5 -Compress) }
+
+        $okBad = [bool]$badOpts -and ($badOpts.data.frame -eq 'E_BAD_ARG') -and
+            ($badOpts.data.resizable -eq 'E_BAD_ARG')
+        if ($okBad) { Write-Pass 'native-m11 invalid window.open frame/constraint options return E_BAD_ARG' }
+        else { Write-Fail 'native-m11 invalid window.open options' ($badOpts | ConvertTo-Json -Depth 5 -Compress) }
+
+        $m = Get-WindowMetrics $proc.Id 'M11 System'
+        $captionMask = 0x00C00000
+        $styleOk = ($m.hwnd -ne [IntPtr]::Zero) -and
+            (($m.style -band $captionMask) -eq $captionMask) -and
+            (($m.style -band 0x00040000) -ne 0) -and
+            (($m.style -band 0x00020000) -ne 0) -and
+            (($m.style -band 0x00010000) -ne 0) -and
+            (($m.style -band 0x00080000) -ne 0) -and
+            (($m.wh - $m.ch) -gt 20) -and (($m.ww - $m.cw) -gt 5)
+        if ($styleOk) { Write-Pass 'native-m11 system window has caption/thickframe/min/max/sysmenu and native non-client area' ("style=0x{0:X8} window={1}x{2} client={3}x{4}" -f $m.style, $m.ww, $m.wh, $m.cw, $m.ch) }
+        else { Write-Fail 'native-m11 system window style/geometry' ("hwnd={0} style=0x{1:X8} window={2}x{3} client={4}x{5}" -f $m.hwnd, $m.style, $m.ww, $m.wh, $m.cw, $m.ch) }
+
+        $msgRes = [IntPtr]::Zero
+        $sentClose = $false
+        if ($m.hwnd -ne [IntPtr]::Zero) {
+            $sentClose = ([AgaveWinFrame]::SendMessageTimeout($m.hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero, 2, 3000, [ref]$msgRes) -ne [IntPtr]::Zero)
+        }
+        $closingLine = $null
+        $closeDeadline = (Get-Date).AddSeconds(2)
+        while ((Get-Date) -lt $closeDeadline) {
+            $closingLine = @(Read-JsonLines $report) | Where-Object { $_.tag -eq 'm11-system-closing' } | Select-Object -First 1
+            if ($closingLine) { break }
+            Start-Sleep -Milliseconds 80
+        }
+        if ($sentClose -and [bool]$closingLine -and ($closingLine.data.prevented -eq $true)) {
+            Write-Pass 'native-m11 system window WM_CLOSE enters closing handshake (preventDefault keeps window)'
+        } else {
+            Write-Fail 'native-m11 system WM_CLOSE closing handshake' ("sent={0} closing={1}" -f $sentClose, ($closingLine | ConvertTo-Json -Depth 4 -Compress))
+        }
+
+        $exited = Wait-ProcessExit $proc 14
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m11 system fixture exits cleanly' }
+        else { Write-Fail 'native-m11 system fixture exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 2) constrained system window: buttons/styles disabled, API calls rejected, quit works
+        $runDir = New-RunDir 'native-m11-window-constrained'
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess (Join-Path $root 'examples\app_host\tests\native-m11-window-constrained') $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $lines = @(Wait-Tags $report @('m11-constrained') 8)
+        $con = Pick-Line $lines 'm11-constrained'
+        $cd = if ($con) { $con.data } else { $null }
+        $okCon = [bool]$cd -and ($cd.frame -eq 'system') -and
+            ($cd.minimizeCode -eq 'E_CAPABILITY') -and ($cd.maximizeCode -eq 'E_CAPABILITY') -and
+            ($cd.closeCode -eq 'E_CAPABILITY') -and ($cd.restoreCode -eq 'resolved') -and
+            ($cd.stateBefore.minimized -eq $false) -and ($cd.stateBefore.maximized -eq $false) -and
+            ($cd.stateAfter.minimized -eq $false) -and ($cd.stateAfter.maximized -eq $false) -and
+            ($cd.stateAfter.closed -eq $false)
+        if ($okCon) { Write-Pass 'native-m11 constraints reject minimize/maximize/close with E_CAPABILITY while restore works' }
+        else { Write-Fail 'native-m11 constrained API checks' ($con | ConvertTo-Json -Depth 6 -Compress) }
+
+        $m = Get-WindowMetrics $proc.Id 'M11 Constrained'
+        $styleConOk = ($m.hwnd -ne [IntPtr]::Zero) -and
+            (($m.style -band $captionMask) -eq $captionMask) -and
+            (($m.style -band 0x00040000) -eq 0) -and
+            (($m.style -band 0x00020000) -eq 0) -and
+            (($m.style -band 0x00010000) -eq 0) -and
+            (($m.style -band 0x00080000) -eq 0) -and
+            (($m.wh - $m.ch) -gt 20)
+        if ($styleConOk) { Write-Pass 'native-m11 constrained system window hides thickframe/min/max/close style bits' ("style=0x{0:X8} window={1}x{2} client={3}x{4}" -f $m.style, $m.ww, $m.wh, $m.cw, $m.ch) }
+        else { Write-Fail 'native-m11 constrained window style/geometry' ("hwnd={0} style=0x{1:X8} window={2}x{3} client={4}x{5}" -f $m.hwnd, $m.style, $m.ww, $m.wh, $m.cw, $m.ch) }
+
+        $msgRes2 = [IntPtr]::Zero
+        if ($m.hwnd -ne [IntPtr]::Zero) {
+            [void][AgaveWinFrame]::SendMessageTimeout($m.hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero, 2, 3000, [ref]$msgRes2)
+        }
+        Start-Sleep -Milliseconds 300
+        if (-not $proc.HasExited) { Write-Pass 'native-m11 closable:false ignores WM_CLOSE while running' }
+        else { Write-Fail 'native-m11 closable:false WM_CLOSE guard' "process exited after WM_CLOSE code=$($proc.ExitCode)" }
+
+        $exited = Wait-ProcessExit $proc 14
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m11 closable:false still quits cleanly via host.app.quit' }
+        else { Write-Fail 'native-m11 constrained fixture exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 3) explicit frame=custom keeps frameless client geometry
+        $runDir = New-RunDir 'native-m11-window-custom'
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess (Join-Path $root 'examples\app_host\tests\native-m11-window-custom') $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $lines = @(Wait-Tags $report @('m11-custom-view') 8)
+        $cv = Pick-Line $lines 'm11-custom-view'
+        $okCv = [bool]$cv -and ($cv.data.realm -eq 'view') -and
+            ($cv.data.frame -eq 'custom') -and ($cv.data.descriptorWritable -eq $false)
+        if ($okCv) { Write-Pass 'native-m11 explicit frame=custom view reports read-only frame=custom' }
+        else { Write-Fail 'native-m11 custom view frame' ($cv | ConvertTo-Json -Depth 5 -Compress) }
+
+        $m = Get-WindowMetrics $proc.Id 'M11 Custom'
+        $customGeomOk = ($m.hwnd -ne [IntPtr]::Zero) -and
+            ([Math]::Abs($m.ww - $m.cw) -le 4) -and ([Math]::Abs($m.wh - $m.ch) -le 4)
+        if ($customGeomOk) { Write-Pass 'native-m11 custom window keeps frameless client rect' ("window={0}x{1} client={2}x{3}" -f $m.ww, $m.wh, $m.cw, $m.ch) }
+        else { Write-Fail 'native-m11 custom window geometry' ("hwnd={0} style=0x{1:X8} window={2}x{3} client={4}x{5}" -f $m.hwnd, $m.style, $m.ww, $m.wh, $m.cw, $m.ch) }
+
+        $exited = Wait-ProcessExit $proc 12
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m11 custom fixture exits cleanly' }
+        else { Write-Fail 'native-m11 custom fixture exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 4) invalid window.frame / constraint manifest values rejected explicitly
+        $badCases = @(
+            @{ name = 'frame'; manifest = @{ id = 'bad-win-frame'; apiVersion = 1; window = @{ entry = 'index.html'; frame = 'native' } }; expect = 'window.frame must be "custom" or "system"' },
+            @{ name = 'resizable'; manifest = @{ id = 'bad-win-resizable'; apiVersion = 1; window = @{ entry = 'index.html'; resizable = 'yes' } }; expect = 'window.resizable must be a boolean' }
+        )
+        Set-TestEnv @{ AGAVE_APP_NO_DIALOG = '1'; AGAVE_HOST_TEST_API = $null; AGAVE_HOST_TEST_REPORT = $null; AGAVE_HOST_PATHS_ROOT = $null } $saved
+        foreach ($bc in $badCases) {
+            $bd = Join-Path $runDir ("bad-" + $bc.name)
+            New-Item -ItemType Directory -Force -Path $bd | Out-Null
+            [IO.File]::WriteAllText((Join-Path $bd 'app.manifest.json'), ($bc.manifest | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $bd 'index.html'), '<!doctype html><html></html>', [Text.UTF8Encoding]::new($false))
+            $bout = Join-Path $runDir ("bad-" + $bc.name + '-out.txt')
+            $berr = Join-Path $runDir ("bad-" + $bc.name + '-err.txt')
+            $bp = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $bd) -WorkingDirectory $root -PassThru -RedirectStandardOutput $bout -RedirectStandardError $berr
+            $bx = Wait-ProcessExit $bp 8
+            $berrText = if (Test-Path -LiteralPath $berr) { Get-Content -LiteralPath $berr -Raw -Encoding utf8 } else { '' }
+            if ($bx -and $bp.ExitCode -ne 0 -and $berrText -match [regex]::Escape($bc.expect)) {
+                Write-Pass ("native-m11 invalid manifest window." + $bc.name + " rejected")
+            } else {
+                Write-Fail ("native-m11 invalid manifest window." + $bc.name) ("exited={0} code={1} err={2}" -f $bx, $bp.ExitCode, ($berrText -replace "`r?`n", ' | '))
+                Stop-TestProcess $bp
+            }
+        }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
 function Invoke-FileManagerNativeTest {
     $appDir = Join-Path $root 'examples\app_host\file-manager'
     $runDir = New-RunDir 'file-manager-native'
@@ -2451,6 +2703,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM9AppResourceTest
         Invoke-NativeM9WindowTest
         Invoke-NativeM10WebOriginTest
+        Invoke-NativeM11WindowFrameTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression; Invoke-FileManagerNativeTest }

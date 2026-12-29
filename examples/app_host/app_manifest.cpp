@@ -271,6 +271,31 @@ bool validateManifestObject(const Json& root, HostManifest* out, std::string* er
             }
             out->windowBackground = bg->string;
         }
+        if (const Json* frame = window->find("frame")) {
+            if (!frame->isString() ||
+                (frame->string != "custom" && frame->string != "system"))
+                return fail(error, "window.frame must be \"custom\" or \"system\"");
+            out->windowFrame = frame->string == "system" ? WindowFrameSystem
+                                                         : WindowFrameCustom;
+        }
+        struct WindowBoolField {
+            const char* name;
+            bool* target;
+        };
+        WindowBoolField boolFields[] = {
+            {"resizable", &out->windowResizable},
+            {"minimizable", &out->windowMinimizable},
+            {"maximizable", &out->windowMaximizable},
+            {"closable", &out->windowClosable},
+        };
+        for (size_t i = 0; i < sizeof(boolFields) / sizeof(boolFields[0]); ++i) {
+            if (const Json* v = window->find(boolFields[i].name)) {
+                if (!v->isBool())
+                    return fail(error, std::string("window.") + boolFields[i].name +
+                                            " must be a boolean");
+                *boolFields[i].target = v->boolean;
+            }
+        }
     }
 
     if (out->main.empty() && !out->hasWindow)
