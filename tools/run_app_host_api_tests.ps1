@@ -2788,6 +2788,72 @@ function Invoke-NativeM12FsProductTest {
     }
 }
 
+function Invoke-NativeM14CrossRootTest {
+    $saved = @{}
+    $proc = $null
+    try {
+        $dir = Join-Path $root 'examples\app_host\tests\native-m14-cross-root'
+        $runDir = New-RunDir 'native-m14-cross-root'
+        $rootA = Join-Path $runDir 'root-a'
+        $rootB = Join-Path $runDir 'root-b'
+        New-Item -ItemType Directory -Force -Path (Join-Path $rootA 'tree\sub') | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $rootA 'cancel-src') | Out-Null
+        New-Item -ItemType Directory -Force -Path $rootB | Out-Null
+        [IO.File]::WriteAllText((Join-Path $rootA 'src.txt'), 'alpha')
+        [IO.File]::WriteAllText((Join-Path $rootA 'move-me.txt'), 'move')
+        [IO.File]::WriteAllText((Join-Path $rootA 'tree\top.txt'), 'top')
+        [IO.File]::WriteAllText((Join-Path $rootA 'tree\sub\nested.txt'), 'nested-content')
+        $small = New-Object byte[] 512
+        for ($i = 0; $i -lt 600; ++$i) {
+            [IO.File]::WriteAllBytes((Join-Path $rootA ("cancel-src\f{0:D4}.bin" -f $i)), $small)
+        }
+
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $dir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt') @("--root-a=$rootA", "--root-b=$rootB")
+        $exited = Wait-ProcessExit $proc 20
+        $lines = @(Read-JsonLines $report)
+        $res = $lines | Where-Object { $_.tag -eq 'm14-cross-root' } | Select-Object -First 1
+        if (-not $res) {
+            Write-Fail 'native-m14-cross-root report' "missing report (exited=$($proc.HasExited) code=$($proc.ExitCode))"
+        } else {
+            $d = $res.data
+            $fileOk = $d.fileCopy.kind -eq 'file' -and $d.fileCopy.size -eq 5 -and $d.fileCopy.content -eq 'alpha'
+            $treeOk = $d.treeCopy.kind -eq 'directory' -and $d.treeCopy.top -eq 'top' -and $d.treeCopy.nested -eq 'nested-content'
+            $guardOk = $d.conflict -eq 'E_CONFLICT' -and $d.escapeSrc -eq 'E_CAPABILITY' -and
+                $d.escapeDst -eq 'E_CAPABILITY' -and $d.badDstHandle -eq 'E_HANDLE_CLOSED' -and
+                $d.intoItself -eq 'E_CAPABILITY'
+            $moveOk = $d.move.kind -eq 'file' -and $d.move.content -eq 'move' -and $d.move.sourceGone
+            $cancelOk = $d.cancel.code -eq 'E_CANCELLED' -and $d.cancel.aborted -and
+                $d.cancel.sawCopy -and $d.cancel.cleaned
+            if ($fileOk) { Write-Pass 'native-m14 copyTo copies file across root handles' }
+            else { Write-Fail 'native-m14 copyTo file' (($d | Select-Object fileCopy,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($treeOk) { Write-Pass 'native-m14 copyTo copies directory tree across root handles' }
+            else { Write-Fail 'native-m14 copyTo tree' (($d | Select-Object treeCopy,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($guardOk) { Write-Pass 'native-m14 cross-root conflict/escape/handle/nested-root guards' }
+            else { Write-Fail 'native-m14 cross-root guards' (($d | Select-Object conflict,escapeSrc,escapeDst,badDstHandle,intoItself,fatal | ConvertTo-Json -Compress)) }
+            if ($moveOk) { Write-Pass 'native-m14 moveTo moves file across root handles' }
+            else { Write-Fail 'native-m14 moveTo' (($d | Select-Object move,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($cancelOk) { Write-Pass 'native-m14 cross-root copy cancel returns E_CANCELLED and cleans target' }
+            else { Write-Fail 'native-m14 cross-root cancel' (($d | Select-Object cancel,fatal | ConvertTo-Json -Depth 6 -Compress)) }
+            if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m14 cross-root fixture exits cleanly' }
+            else { Write-Fail 'native-m14 cross-root exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+        }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
 function Invoke-NativeM13FsJobTest {
     $saved = @{}
     $proc = $null
@@ -2893,6 +2959,7 @@ if ($EngineGateOnly) {
         Invoke-NativeM11WindowFrameTest
         Invoke-NativeM12FsProductTest
         Invoke-NativeM13FsJobTest
+        Invoke-NativeM14CrossRootTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression; Invoke-FileManagerNativeTest }

@@ -7656,7 +7656,7 @@ static void launchFsTreeJob(const BrokerInboxItem& src, int id, const std::strin
 
 static void handleFsRequest(const BrokerInboxItem& src, int id, const std::string& method,
                             const apphost::Json* arg0, const apphost::Json* arg1,
-                            const apphost::Json* arg2)
+                            const apphost::Json* arg2, const apphost::Json* arg3)
 {
     using apphost::Json;
 
@@ -7813,7 +7813,8 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                         method == "mkdir" || method == "remove" ||
                         method == "trash" ||
                         method == "rename" || method == "move" ||
-                        method == "copy")) {
+                        method == "copy" ||
+                        method == "moveTo" || method == "copyTo")) {
         respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
                          "application package root is read-only");
         return;
@@ -7881,6 +7882,114 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
             return;
         }
         respondBrokerOk(src.appRealm, src.windowId, id, Json::makeBool(true));
+        return;
+    }
+
+    if (method == "copyTo" || method == "moveTo") {
+        if (h->kind != "directory") {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs." + method + " requires a directory handle");
+            return;
+        }
+        if (!arg1 || !arg1->isNumber()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs." + method + " expects a destination handle id");
+            return;
+        }
+        FsHandle* dh = findFsHandle((int)arg1->number);
+        if (!dh || dh->closed) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_HANDLE_CLOSED",
+                             "destination handle is closed or unknown");
+            return;
+        }
+        if (dh->appRealm != src.appRealm ||
+            (!src.appRealm && dh->windowId != src.windowId)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "destination handle is not owned by this realm/window");
+            return;
+        }
+        if (dh->kind != "directory") {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "fs." + method + " destination must be a directory handle");
+            return;
+        }
+        if (dh->readOnly) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "application package root is read-only");
+            return;
+        }
+        std::string srcDisplay, srcCanon, srcRel, msg;
+        FsResolveStatus rs = fsResolveTarget(*h, arg2, false, &srcDisplay, &srcCanon,
+                                             &srcRel, &msg);
+        if (rs != FS_RESOLVE_OK) {
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
+            return;
+        }
+        if (srcRel.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "cannot target authorized root");
+            return;
+        }
+        DWORD srcAttr = GetFileAttributesW(utf8ToWide(srcDisplay).c_str());
+        if (srcAttr == INVALID_FILE_ATTRIBUTES) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_NOT_FOUND", "source not found");
+            return;
+        }
+        if (srcAttr & FILE_ATTRIBUTE_REPARSE_POINT) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "reparse points are not allowed for this operation");
+            return;
+        }
+        std::string dstDisplay, dstCanon, dstRel;
+        rs = fsResolveTarget(*dh, arg3, true, &dstDisplay, &dstCanon, &dstRel, &msg);
+        if (rs != FS_RESOLVE_OK) {
+            respondBrokerErr(src.appRealm, src.windowId, id, fsResolveErrCode(rs), msg);
+            return;
+        }
+        if (dstRel.empty()) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "cannot target authorized root");
+            return;
+        }
+        if (GetFileAttributesW(utf8ToWide(dstDisplay).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CONFLICT",
+                             "target already exists");
+            return;
+        }
+        if (fsLowerAscii(srcCanon) == fsLowerAscii(dstCanon)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                             "source and destination are the same");
+            return;
+        }
+        if ((srcAttr & FILE_ATTRIBUTE_DIRECTORY) &&
+            fsPathWithinRoot(dstCanon, srcCanon, true)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "cannot copy or move a directory into itself");
+            return;
+        }
+        if (method == "copyTo") {
+            launchFsTreeJob(src, id, "copy", srcDisplay, dstDisplay);
+            return;
+        }
+        if (!MoveFileExW(utf8ToWide(srcDisplay).c_str(),
+                         utf8ToWide(dstDisplay).c_str(), 0)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_NOT_SAME_DEVICE) {
+                launchFsTreeJob(src, id, "move", srcDisplay, dstDisplay);
+                return;
+            }
+            respondBrokerErr(src.appRealm, src.windowId, id, fsWinErrorCode(e),
+                             e == ERROR_ACCESS_DENIED
+                                 ? "access denied moving target"
+                                 : "cannot move target");
+            return;
+        }
+        Json st;
+        if (!fsStatJson(dstDisplay, &st, &msg)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", msg);
+            return;
+        }
+        respondBrokerOk(src.appRealm, src.windowId, id, st);
         return;
     }
 
@@ -8731,10 +8840,12 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
     const Json* arg0 = NULL;
     const Json* arg1 = NULL;
     const Json* arg2 = NULL;
+    const Json* arg3 = NULL;
     if (argsv && argsv->isArray()) {
         if (argsv->items.size() > 0) arg0 = &argsv->items[0];
         if (argsv->items.size() > 1) arg1 = &argsv->items[1];
         if (argsv->items.size() > 2) arg2 = &argsv->items[2];
+        if (argsv->items.size() > 3) arg3 = &argsv->items[3];
     }
 
     /* __test is gated by an environment flag (automated tests only). */
@@ -8818,10 +8929,14 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
 
     /* Basic identity is always available to a manifest app. */
     bool skipCapability = (module == "app" && method == "info");
+    /* copyTo/moveTo are handle-scoped variants of copy/move and reuse those capability names. */
+    std::string capMethod = method;
+    if (module == "fs" && method == "copyTo") capMethod = "copy";
+    if (module == "fs" && method == "moveTo") capMethod = "move";
     if (!skipCapability) {
         bool allowed = src.appRealm
-            ? g.manifest.capabilities.allows(module, method)
-            : windowCapabilityAllows(findWindow(src.windowId), module, method);
+            ? g.manifest.capabilities.allows(module, capMethod)
+            : windowCapabilityAllows(findWindow(src.windowId), module, capMethod);
         if (!allowed && module == "fs" && (method == "close" || method == "unwatch")) {
             auto capAllows = [&](const std::string& m) {
                 return src.appRealm
@@ -9173,7 +9288,7 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
     }
 
     if (module == "fs") {
-        handleFsRequest(src, id, method, arg0, arg1, arg2);
+        handleFsRequest(src, id, method, arg0, arg1, arg2, arg3);
         return;
     }
 

@@ -2,7 +2,7 @@
 #
 # End-to-end test for the local app_host SDK npm package (sdk\agave-app-host):
 #   - index.js resolves to an existing host exe, cli --version works
-#   - dev run through the CLI: file-manager app copy + --selftest (15 checks)
+#   - dev run through the CLI: file-manager app copy + --selftest (16 checks)
 #   - pack: install dir layout, exe rename, resources\app filtering, preserved
 #     target files (config.json/logs), clean re-pack, packed exe smoke run
 #

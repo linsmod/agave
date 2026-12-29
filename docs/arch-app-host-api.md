@@ -178,6 +178,7 @@
 - `mkdir(rel)`：创建单个目录（父目录必须已存在且已授权），成功返回该目录 `stat`；已存在 `E_CONFLICT`，父目录缺失 `E_NOT_FOUND`。
 - `rename(rel, newRel)` / `move(rel, newRel, opts?)`：在同根内重命名或移动文件/目录，`newRel` 父目录必须存在，目标不得已存在；成功返回目标 `stat`；同路径 `E_IO`/目标已存在 `E_CONFLICT`/源不存在 `E_NOT_FOUND`，移入自身后代 `E_CAPABILITY`；同卷走 `MoveFileExW` 同步改名，跨卷回退为后台复制后删除源（遵循下方异步任务契约）。
 - `copy(srcRel, dstRel, opts?)`：递归复制文件/目录树，目标不得已存在；成功返回目标 `stat`；在宿主工作线程执行（分块读写，不阻塞 UI/pump），复制失败或取消清理已创建的部分目标；不能复制到自身后代；目标已存在 `E_CONFLICT`。
+- `copyTo(dstHandle, srcRel, dstRel, opts?)` / `moveTo(dstHandle, srcRel, dstRel, opts?)`：跨根复制/移动。`srcHandle` 为源目录句柄，`dstHandle` 为目标目录句柄；两者均须属于当前 realm/window、未关闭、目录句柄（目标非只读），capability 分别复用 `copy`/`move`。`srcRel` 相对源根解析、`dstRel` 相对目标根解析，逃逸检查各按自身根执行；目标已存在 `E_CONFLICT`，目录自身或其子孙（含嵌套根）`E_CAPABILITY`。复制走 `copy` 异步树任务；移动同卷 `MoveFileExW`，跨卷回退为复制后删除源；均支持 `opts.signal`/`opts.onProgress`。
 - `remove(rel, opts?)`：递归删除文件/目录树，成功返回 `true`；在宿主工作线程执行；目标不存在 `E_NOT_FOUND`；取消后已删除部分不恢复。
 - 异步选项与进度（`copy`/跨卷 `move`/`remove`）：`opts.signal` 为 `AbortSignal`，取消后请求以 `E_CANCELLED` 结束并清理复制中的部分目标；`opts.onProgress(ev)` 收到 `{op,phase,done,total,bytesDone,bytesTotal,current}`（`phase` 为 `scan`/`copy`/`remove`；`total` 为条目总数、`bytesTotal` 为总字节数；宿主按约 50ms 节流并在结束前补最终值），底层以 `fs.progress` 事件按请求 id 过滤后投递。
 - `trash(rel)`：把条目移入系统回收站（`SHFileOperationW` + `FOF_ALLOWUNDO`），成功返回 `true`；拒绝授权根本身、越界路径与重解析点；失败按 `fsWinErrorCode` 映射。仍为同步实现，不支持后台进度/取消（仅在进入前尊重已 abort 的 signal）。

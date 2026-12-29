@@ -63,6 +63,13 @@ export async function runHostSelfTest(app, host) {
   let rootName = '';
   const overview = {};
 
+  /* 自检依赖列表视图（行 DOM 来自 ListView）；不要让持久化的网格视图影响结果。 */
+  if (app._view !== 'list') {
+    app._view = 'list';
+    if (app.seg) app.seg.value = 'list';
+    app.refresh();
+  }
+
   await run('host mode & root view (no tree cache)', async () => {
     assert(app.hostMode === true, 'app.hostMode 应为 true');
     assert(app._isHost(), '应走 host 直读路径');
@@ -101,7 +108,10 @@ export async function runHostSelfTest(app, host) {
   await run('root UI & window controls', async () => {
     const names = rowNames(app);
     for (const want of ['docs', 'media', 'notes.txt', 'zeta.txt']) {
-      assert(names.includes(want), `根目录 UI 缺少 ${want}，实际：${names.join(', ')}`);
+      assert(names.includes(want), `根目录 UI 缺少 ${want}，实际：${names.join(', ')}`
+        + ` [items=${app._listItems.length} view=${app._view} loading=${app._hostLoading || model.loading}`
+        + ` err=${app._hostError || model.error} cur=${app._currentId} mcur=${model.currentId}`
+        + ` listHidden=${app.listView.el.hidden} gridHidden=${app.gridView.el.hidden}]`);
     }
     assert(app._titleEl.textContent === (rootName || '根目录'), `标题应为 ${rootName}，实际 ${app._titleEl.textContent}`);
     const controls = document.querySelector('[data-fm="window-controls"]');
@@ -395,6 +405,65 @@ export async function runHostSelfTest(app, host) {
     assert(app._currentId === docsId, '后退应回到 docs');
     await app.forward();
     assert(app._currentId === 'root', '前进应回到 root');
+  });
+
+  await run('multi-location sidebar switches roots and transfers across roots', async () => {
+    const origRoot = model.rootPath;
+    if (typeof model.locations !== 'function' || !origRoot) {
+      overview.multiLocation = 'skipped (legacy host adapter without locations)';
+      return;
+    }
+    assert(origRoot, '缺少模型 rootPath');
+    const trimmed = origRoot.replace(/[\\/]+$/, '');
+    const cut = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+    const parentPath = cut > 0 ? trimmed.slice(0, cut) : '';
+    assert(parentPath && app._locKey(parentPath) !== app._locKey(origRoot), '无法得到父目录位置');
+
+    await app._loadLocations();
+    app._renderLocations();
+    assert(app._locList && app._locList.querySelectorAll('.fm-loc-item').length >= 1,
+      '左侧“位置”栏没有已知位置或盘符');
+    assert(app._locList.querySelector('[data-fm="open-folder"]'), '位置栏缺少“打开文件夹…”入口');
+
+    const c1 = await model.createFile('root', 'cross-copy.txt');
+    const c2 = await model.createFile('root', 'cross-move.txt');
+    assert(c1 && c1.ok && c2 && c2.ok, `创建跨位置夹具失败：${JSON.stringify({ c1, c2 })}`);
+    const copyId = model.idOf('cross-copy.txt');
+    const moveId = model.idOf('cross-move.txt');
+    try {
+      await app.switchLocation(parentPath);
+      assert(app._locKey(model.rootPath) === app._locKey(parentPath),
+        `切换位置失败：rootPath=${model.rootPath}`);
+      assert(app._history.some((e) => e && typeof e === 'object' &&
+        app._locKey(e.root) === app._locKey(parentPath)), '导航历史未记录跨位置切换');
+
+      const cp = await app._startTransfer(true, [copyId], 'root', {
+        label: '跨位置复制', sourceRoot: origRoot,
+      });
+      assert(cp && cp.ok, `跨位置复制失败：${cp && cp.message}`);
+      assert(app._listItems.some((it) => it.label === 'cross-copy.txt'),
+        '跨位置复制后目标列表缺少 cross-copy.txt');
+
+      const mv = await app._startTransfer(false, [moveId], 'root', {
+        label: '跨位置移动', sourceRoot: origRoot,
+      });
+      assert(mv && mv.ok, `跨位置移动失败：${mv && mv.message}`);
+      assert(app._listItems.some((it) => it.label === 'cross-move.txt'),
+        '跨位置移动后目标列表缺少 cross-move.txt');
+    } finally {
+      if (app._locKey(model.rootPath) === app._locKey(parentPath)) {
+        await host.remove(['cross-copy.txt', 'cross-move.txt']);
+        await app.switchLocation(origRoot);
+        await host.remove(['cross-copy.txt']);
+        await app._refreshNow();
+      } else if (app._locKey(model.rootPath) === app._locKey(origRoot)) {
+        await host.remove(['cross-copy.txt']);
+        await app._refreshNow();
+      }
+    }
+    assert(app._locKey(model.rootPath) === app._locKey(origRoot), '跨位置测试后未回到原位置');
+    assert(!rowNames(app).includes('cross-copy.txt') && !rowNames(app).includes('cross-move.txt'),
+      '跨位置移动后源目录仍显示文件');
   });
 
   await run('host sandbox rejects traversal/absolute paths', async () => {

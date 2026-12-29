@@ -54,9 +54,116 @@ html, body { height: 100%; }
 
 /* ── 左栏 ─────────────────────────────────────────────────── */
 
-.fm-left-panel {
+.fm-left {
   height: 100%;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+.fm-loc-panel,
+.fm-left-panel {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.fm-loc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.fm-loc-group {
+  padding: 6px 4px 2px;
+  color: var(--wb-txt-3);
+  font-size: var(--wb-fs-xs);
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+
+.fm-loc-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-txt-2);
+  font: inherit;
+  font-size: var(--wb-fs-s);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fm-loc-item:hover:not(:disabled) {
+  background: var(--wb-bg-3);
+  color: var(--wb-txt);
+}
+
+.fm-loc-item.is-active {
+  background: color-mix(in srgb, var(--wb-accent) 16%, transparent);
+  color: var(--wb-txt);
+}
+
+.fm-loc-item:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.fm-loc-ico {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--wb-txt-3);
+}
+
+.fm-loc-item.is-active .fm-loc-ico { color: var(--wb-accent); }
+
+.fm-loc-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.fm-loc-name,
+.fm-loc-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fm-loc-sub {
+  color: var(--wb-txt-3);
+  font-size: 11px;
+}
+
+.fm-loc-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px dashed var(--wb-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-txt-2);
+  font: inherit;
+  font-size: var(--wb-fs-s);
+  cursor: pointer;
+}
+
+.fm-loc-open:hover {
+  background: var(--wb-bg-3);
+  color: var(--wb-txt);
 }
 
 /* ── 中栏 ─────────────────────────────────────────────────── */

@@ -111,6 +111,7 @@ function compareItems(a, b, sortKey, dir) {
 export class HostFileModel {
   constructor(host, { rootName = '', entries = [], loading = false } = {}) {
     this._host = host;
+    this._rootPath = '';
     this._rootName = rootName || '根目录';
     this._rootNode = {
       id: ROOT_ID,
@@ -163,6 +164,7 @@ export class HostFileModel {
         this._rootName = res.rootName;
         this._rootNode.name = this._rootName;
       }
+      if (res && res.ok && res.rootPath) this._rootPath = res.rootPath;
       return { ok: true, stale: true };
     }
     this._loading = false;
@@ -173,6 +175,7 @@ export class HostFileModel {
     }
     this._rootName = res.rootName || '根目录';
     this._rootNode.name = this._rootName;
+    this._rootPath = res.rootPath || this._rootPath;
     if (this._currentId === ROOT_ID) {
       this._entries = normalizeEntries(res.entries || [], '');
       this._treeFolders.set(ROOT_ID, foldersOf(this._entries));
@@ -182,10 +185,46 @@ export class HostFileModel {
     return { ok: true, rootName: this._rootName, entries: this._entries.slice() };
   }
 
+  _adoptRoot(res) {
+    if (!res || !res.ok) return res || fail('IO_ERROR', '无法切换位置');
+    this._reqSeq += 1;
+    this._rootPath = res.rootPath || res.path || '';
+    this._rootName = res.rootName || res.name || '根目录';
+    this._rootNode.name = this._rootName;
+    this._currentId = ROOT_ID;
+    this._entries = [];
+    this._loading = true;
+    this._error = '';
+    this._treeFolders.clear();
+    this._treeFolders.set(ROOT_ID, []);
+    this._notify({ type: 'root' });
+    return { ok: true, rootName: this._rootName, rootPath: this._rootPath };
+  }
+
+  async switchRoot(path) {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const res = await this._call('openLocation', [String(path || '')]);
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    return this._adoptRoot(res);
+  }
+
+  async openFolderDialog() {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    const res = await this._call('openFolderDialog', []);
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    return this._adoptRoot(res);
+  }
+
+  async locations() {
+    if (this._disposed) return fail('DISPOSED', '模型已释放');
+    return this._call('locations', []);
+  }
+
   /* ── 元信息与基础读接口（同步，只读当前快照/树视图） ───────── */
 
   get rootId() { return ROOT_ID; }
   get rootName() { return this._rootName; }
+  get rootPath() { return this._rootPath; }
   get currentId() { return this._currentId; }
   get loading() { return this._loading; }
   get error() { return this._error; }
@@ -565,16 +604,20 @@ export class HostFileModel {
     if (!list.length) return fail('NOT_FOUND', '没有选中要复制的项目');
     const targetRel = relOfId(targetId);
     if (targetRel == null) return fail('BAD_PATH', '非法目标路径');
+    const sourceRoot = opts && opts.sourceRoot ? String(opts.sourceRoot) : this._rootPath;
+    const sameRoot = !sourceRoot || !this._rootPath || sourceRoot === this._rootPath;
     const rels = [];
     for (const id of list) {
       if (id === ROOT_ID) return fail('FORBIDDEN', '根目录不能复制');
       const rel = relOfId(id);
       if (rel == null) return fail('BAD_PATH', '非法路径');
       if (!rel) return fail('FORBIDDEN', '根目录不能复制');
-      if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹复制进自己的子孙');
+      if (sameRoot && isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹复制进自己的子孙');
       rels.push(rel);
     }
-    const res = await this._call('copy', [rels, targetRel, opts || null]);
+    const sendOpts = opts ? { ...opts } : {};
+    if (!sameRoot) sendOpts.sourceRoot = sourceRoot;
+    const res = await this._call('copy', [rels, targetRel, sendOpts]);
     if (!res || !res.ok) return res;
     await this._afterChange();
     const targetName = targetRel ? baseName(targetRel) : this._rootName;
@@ -592,7 +635,9 @@ export class HostFileModel {
     if (!list.length) return fail('NOT_FOUND', '没有选中要移动的项目');
     const targetRel = relOfId(targetId);
     if (targetRel == null) return fail('BAD_PATH', '非法目标路径');
-    if (targetId === ROOT_ID && list.length && list.every((id) => {
+    const sourceRoot = opts && opts.sourceRoot ? String(opts.sourceRoot) : this._rootPath;
+    const sameRoot = !sourceRoot || !this._rootPath || sourceRoot === this._rootPath;
+    if (sameRoot && targetId === ROOT_ID && list.length && list.every((id) => {
       const rel = relOfId(id);
       return rel != null && !rel.includes('/');
     })) {
@@ -604,10 +649,12 @@ export class HostFileModel {
       const rel = relOfId(id);
       if (rel == null) return fail('BAD_PATH', '非法路径');
       if (!rel) return fail('FORBIDDEN', '根目录不能移动');
-      if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹移动到自己的子孙');
+      if (sameRoot && isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹移动到自己的子孙');
       rels.push(rel);
     }
-    const res = await this._call('move', [rels, targetRel, opts || null]);
+    const sendOpts = opts ? { ...opts } : {};
+    if (!sameRoot) sendOpts.sourceRoot = sourceRoot;
+    const res = await this._call('move', [rels, targetRel, sendOpts]);
     if (!res || !res.ok) return res;
     await this._afterChange();
     const targetName = targetRel ? baseName(targetRel) : this._rootName;
@@ -619,20 +666,22 @@ export class HostFileModel {
     return { ok: true, label };
   }
 
-  async conflicts(ids, targetId, mode) {
+  async conflicts(ids, targetId, mode, sourceRoot) {
     if (this._disposed) return fail('DISPOSED', '模型已释放');
     const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id != null))];
     if (!list.length) return { ok: true, conflicts: [] };
     const targetRel = relOfId(targetId);
     if (targetRel == null) return fail('BAD_PATH', '非法目标路径');
+    const srcRoot = sourceRoot ? String(sourceRoot) : this._rootPath;
+    const sameRoot = !srcRoot || !this._rootPath || srcRoot === this._rootPath;
     const rels = [];
     for (const id of list) {
       if (id === ROOT_ID) return fail('FORBIDDEN', '根目录不能操作');
       const rel = relOfId(id);
       if (rel == null) return fail('BAD_PATH', '非法路径');
       if (!rel) return fail('FORBIDDEN', '根目录不能操作');
-      if (isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹复制或移动到自己的子孙');
-      if (mode === 'move' && parentRelOf(rel) === targetRel) continue;
+      if (sameRoot && isInsideRel(targetRel, rel)) return fail('FORBIDDEN', '不能把文件夹复制或移动到自己的子孙');
+      if (sameRoot && mode === 'move' && parentRelOf(rel) === targetRel) continue;
       rels.push(rel);
     }
     if (!rels.length) return { ok: true, conflicts: [] };

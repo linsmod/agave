@@ -101,6 +101,12 @@ const LIST_CSS = `
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 
+function baseName(rel) {
+  const s = String(rel == null ? '' : rel);
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  return i < 0 ? s : s.slice(i + 1);
+}
+
 function formatBytes(bytes) {
   const n = Math.max(0, Number(bytes) || 0);
   if (n < 1024) return `${n} B`;
@@ -179,7 +185,13 @@ export class FileManagerApp {
     this._activeCtl = null;
     this._jobProgress = null;
     this._message = '就绪';
-    this._clipboard = { mode: null, ids: [] };
+    this._clipboard = { mode: null, ids: [], root: '' };
+    this._locations = { known: [], volumes: [], recent: [], active: null };
+    this._locVersion = 0;
+    this._locRenderedSig = '';
+    this._locationsLoaded = false;
+    this._locationsPending = null;
+    this._rootTreeState = new Map();
 
     this._view = UI_DEF.view;
     this._sortKey = UI_DEF.sortKey;
@@ -188,8 +200,8 @@ export class FileManagerApp {
     this._recursive = !this.hostMode;
 
     this._currentId = this._homeId;
-    this._history = [this._homeId];
-    this._histAt = 0;
+    this._history = this.hostMode ? [] : [this._homeId];
+    this._histAt = this.hostMode ? -1 : 0;
     this._listItems = [];
     this._detailId = null;
     this._ctx = null;
@@ -457,11 +469,28 @@ export class FileManagerApp {
 
   _buildLeft() {
     const area = this.studio.area('left');
+    const wrap = document.createElement('div');
+    wrap.className = 'fm-left';
+    wrap.dataset.fm = 'left';
+    area.append(wrap);
+    this._leftWrap = wrap;
+
+    const locPanel = this._add(new Panel({
+      parent: wrap, title: '位置', flat: true, collapsible: false,
+    }));
+    locPanel.el.classList.add('fm-loc-panel');
+    locPanel.el.dataset.fm = 'locations';
+    const locList = document.createElement('div');
+    locList.className = 'fm-loc-list';
+    locList.dataset.fm = 'location-list';
+    locPanel.body.append(locList);
+    this._locList = locList;
+
     this.leftPanel = this._add(new Panel({
-      parent: area, title: '文件夹', flat: true, collapsible: false,
+      parent: wrap, title: '文件夹', flat: true, collapsible: false,
     }));
     this.leftPanel.el.classList.add('fm-left-panel');
-    this.leftPanel.el.dataset.fm = 'left';
+    this.leftPanel.el.dataset.fm = 'tree-panel';
 
     this.tree = this._add(new TreeView({
       parent: this.leftPanel.body,
@@ -475,6 +504,156 @@ export class FileManagerApp {
     }));
     this.tree.el.dataset.fm = 'tree';
     this.tree.on('action', (ev) => this._onTree(ev.detail));
+
+    if (this._isHost()) {
+      this._renderLocations();
+      this._loadLocations();
+    }
+  }
+
+  _locKey(path) {
+    let s = String(path == null ? '' : path).replace(/\//g, '\\').replace(/\\+$/, '');
+    if (/^[A-Za-z]:$/.test(s)) s += '\\';
+    return s.toLowerCase();
+  }
+
+  async _loadLocations() {
+    if (!this._isHost() || typeof this._model.locations !== 'function') return;
+    if (this._locationsPending) return this._locationsPending;
+    this._locationsPending = this._model.locations().then((res) => {
+      this._locationsPending = null;
+      if (this._disposed || !res || !res.ok) return;
+      this._locations = {
+        known: Array.isArray(res.known) ? res.known : [],
+        volumes: Array.isArray(res.volumes) ? res.volumes : [],
+        recent: Array.isArray(res.recent) ? res.recent : [],
+        active: res.active || null,
+      };
+      this._locationsLoaded = true;
+      this._locVersion += 1;
+      this._syncLocationsChrome();
+    }, () => {
+      this._locationsPending = null;
+    });
+    return this._locationsPending;
+  }
+
+  _syncLocationsChrome() {
+    if (!this._locList) return;
+    const sig = `${this._locVersion}|${this._locKey(this._model.rootPath || '')}`;
+    if (sig !== this._locRenderedSig) this._renderLocations();
+  }
+
+  _renderLocations() {
+    if (!this._locList) return;
+    const el = this._locList;
+    el.replaceChildren();
+    const activeKey = this._locKey(this._model.rootPath || '');
+    this._locRenderedSig = `${this._locVersion}|${activeKey}`;
+
+    const makeGroup = (title) => {
+      const h = document.createElement('div');
+      h.className = 'fm-loc-group';
+      h.textContent = title;
+      el.append(h);
+    };
+    const addItem = (icon, label, sub, path, { kind = '', disabled = false } = {}) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fm-loc-item';
+      btn.dataset.fmLoc = kind;
+      btn.dataset.path = String(path || '');
+      if (disabled) btn.disabled = true;
+      const active = activeKey && this._locKey(path) === activeKey;
+      if (active) {
+        btn.classList.add('is-active');
+        btn.setAttribute('aria-current', 'location');
+      }
+      const ico = document.createElement('span');
+      ico.className = 'fm-loc-ico';
+      ico.innerHTML = iconSvg(icon, 14);
+      const text = document.createElement('span');
+      text.className = 'fm-loc-text';
+      const name = document.createElement('span');
+      name.className = 'fm-loc-name';
+      name.textContent = label;
+      text.append(name);
+      if (sub) {
+        const subEl = document.createElement('span');
+        subEl.className = 'fm-loc-sub';
+        subEl.textContent = sub;
+        text.append(subEl);
+      }
+      btn.append(ico, text);
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        this.switchLocation(path);
+      }, { signal: this._ac.signal });
+      el.append(btn);
+    };
+
+    const knownIcons = {
+      home: 'home', desktop: 'grid', documents: 'fileText', downloads: 'download',
+      pictures: 'image', music: 'archive', videos: 'image',
+    };
+    if (this._locations.known.length) {
+      makeGroup('快速访问');
+      for (const k of this._locations.known) {
+        if (!k || !k.path) continue;
+        addItem(knownIcons[k.id] || 'folder', k.name || k.path, '', k.path, { kind: 'known' });
+      }
+    }
+    if (this._locations.volumes.length) {
+      makeGroup('此电脑');
+      for (const v of this._locations.volumes) {
+        if (!v || !v.path) continue;
+        const label = v.name ? `${v.name} (${v.id})` : `本地磁盘 (${v.id})`;
+        const sub = v.ready
+          ? `${formatBytes(v.freeBytes)} 可用，共 ${formatBytes(v.totalBytes)}`
+          : '未就绪';
+        addItem('folder', label, sub, v.path, { kind: 'volume', disabled: !v.ready });
+      }
+    }
+    const recent = (this._locations.recent || [])
+      .filter((p) => p && this._locKey(p) !== activeKey)
+      .slice(0, 6);
+    if (recent.length) {
+      makeGroup('最近位置');
+      for (const p of recent) {
+        const clean = String(p).replace(/[\\/]+$/, '');
+        const label = baseName(clean.replace(/\\/g, '/')) || p;
+        addItem('folder', label, String(p), p, { kind: 'recent' });
+      }
+    }
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'fm-loc-open';
+    openBtn.dataset.fm = 'open-folder';
+    openBtn.innerHTML = `${iconSvg('folderOpen', 14)}<span>打开文件夹…</span>`;
+    openBtn.addEventListener('click', () => this.openFolderLocation(), { signal: this._ac.signal });
+    el.append(openBtn);
+  }
+
+  switchLocation(path) {
+    if (!this._isHost()) return Promise.resolve(this);
+    if (this._locKey(path) === this._locKey(this._model.rootPath || '')) {
+      return this._navigateHost('root', { push: false });
+    }
+    return this._navigateHost('root', { push: true, root: path });
+  }
+
+  async openFolderLocation() {
+    if (!this._isHost() || typeof this._model.openFolderDialog !== 'function') return this;
+    const seq = ++this._navSeq;
+    const res = await this._model.openFolderDialog();
+    if (this._disposed || seq !== this._navSeq) return this;
+    if (!res || !res.ok) {
+      if (!res || res.code !== 'CANCELLED')
+        this._notice(`打开文件夹失败：${(res && res.message) || '未知错误'}`, 'danger');
+      return this;
+    }
+    await this._loadLocations();
+    return this._navigateHost('root', { push: true });
   }
 
   /* ── 中栏 ─────────────────────────────────────────────────── */
@@ -1061,6 +1240,12 @@ export class FileManagerApp {
 
   _refreshHost() {
     const m = this._model;
+    if (!this._locationsLoaded && !this._locationsPending) this._loadLocations();
+    if (this._histAt < 0 && m.rootPath) {
+      this._history = [{ root: m.rootPath, id: this._currentId || 'root' }];
+      this._histAt = 0;
+    }
+    this._syncLocationsChrome();
     const loading = !!(this._hostLoading || m.loading);
     const err = !loading ? (this._hostError || m.error || '') : '';
     let activeId = this._currentId;
@@ -1382,8 +1567,25 @@ export class FileManagerApp {
     return this;
   }
 
-  /** host 模式导航：直接读 OS；先渲染加载态，返回 Promise。 */
-  _navigateHost(id, { push = true, select = null } = {}) {
+  _histEntry(root, id) {
+    return this._isHost() ? { root: root || this._model.rootPath || '', id } : id;
+  }
+
+  _histSame(a, b) {
+    if (!a || !b) return false;
+    if (typeof a === 'string' || typeof b === 'string') return a === b;
+    return a.id === b.id && this._locKey(a.root) === this._locKey(b.root);
+  }
+
+  _pushHostHistory(root, id) {
+    const entry = this._histEntry(root, id);
+    if (this._histAt >= 0 && this._histSame(this._history[this._histAt], entry)) return;
+    this._history = this._history.slice(0, this._histAt + 1);
+    this._history.push(entry);
+    this._histAt = this._history.length - 1;
+  }
+
+  _navigateHost(id, { push = true, select = null, root = null } = {}) {
     if (this._disposed) return Promise.resolve(this);
     const rel = typeof this._model.relOf === 'function' ? this._model.relOf(id) : null;
     if (rel == null) return Promise.resolve(this);
@@ -1393,37 +1595,58 @@ export class FileManagerApp {
       this._query = '';
       if (this.search) this.search.value = '';
     }
-    if (push) {
-      if (this._history[this._histAt] !== id) {
-        this._history = this._history.slice(0, this._histAt + 1);
-        this._history.push(id);
-        this._histAt = this._history.length - 1;
-      }
-    } else if (this._history[this._histAt] !== id) {
-      this._history[this._histAt] = id;
-    }
-    this._currentId = id;
-    this._selection.clear();
+    const seq = ++this._navSeq;
+    const activeRoot = this._model.rootPath || '';
+    const targetRoot = root || activeRoot;
+    const needRoot = !!targetRoot && !!activeRoot &&
+      this._locKey(targetRoot) !== this._locKey(activeRoot);
     this._hostLoading = true;
     this._hostError = '';
-    this.refresh();
-    const seq = ++this._navSeq;
-    // 非根目录：当前目录直读与根/祖先树分支并行读 OS；根目录的 openDir 已覆盖 root 树分支。
-    const treeReady = rel ? this._model.ensureTreePath(id) : Promise.resolve(true);
-    return this._model.openDir(id).then(async (res) => {
-      if (this._disposed || seq !== this._navSeq) return this;
-      if (res && res.stale) return this;
+    if (!needRoot) this.refresh();
+
+    const run = async () => {
+      if (needRoot) {
+        this._rootTreeState.set(this._locKey(activeRoot), new Set(this._hostTreeExpanded));
+        const switched = await this._model.switchRoot(targetRoot);
+        if (this._disposed || seq !== this._navSeq) return;
+        if (!switched || !switched.ok) {
+          this._hostLoading = false;
+          this._hostError = (switched && switched.message) || '切换位置失败';
+          this._notice(`打开位置失败：${this._hostError}`, 'danger');
+          this.refresh();
+          this._setStatusMessage(`操作失败：${this._hostError}`);
+          return;
+        }
+        const saved = this._rootTreeState.get(this._locKey(this._model.rootPath || ''));
+        this._hostTreeExpanded = saved ? new Set(saved) : new Set();
+        this._currentId = 'root';
+        this._selection.clear();
+        await this._loadLocations();
+        if (this._disposed || seq !== this._navSeq) return;
+      }
+      const currentRoot = this._model.rootPath || '';
+      if (push) this._pushHostHistory(currentRoot, id);
+      this._currentId = id;
+      this._selection.clear();
+      this._hostLoading = true;
+      this._hostError = '';
+      this.refresh();
+      // 非根目录：当前目录直读与根/祖先树分支并行读 OS；根目录的 openDir 已覆盖 root 树分支。
+      const treeReady = rel ? this._model.ensureTreePath(id) : Promise.resolve(true);
+      const res = await this._model.openDir(id);
+      if (this._disposed || seq !== this._navSeq) return;
+      if (res && res.stale) return;
       this._hostLoading = false;
       if (!res || !res.ok) {
         this._hostError = (res && res.message) || '读取目录失败';
         this._notice(`打开文件夹失败：${this._hostError}`, 'danger');
         this.refresh();
         this._setStatusMessage(`操作失败：${this._hostError}`);
-        return this;
+        return;
       }
       this._hostError = '';
       if (rel) await treeReady;
-      if (this._disposed || seq !== this._navSeq) return this;
+      if (this._disposed || seq !== this._navSeq) return;
       for (const p of this._model.path(id)) {
         if (p.id !== id) this._hostTreeExpanded.add(p.id);
       }
@@ -1431,16 +1654,18 @@ export class FileManagerApp {
       if (select && this._listItems.some((it) => it.id === select)) {
         this._selection.select([select]);
       }
-      return this;
-    });
+    };
+    return run().then(() => this);
   }
 
   back() {
     if (this._isHost()) {
       if (this._histAt <= 0) return this;
       this._histAt -= 1;
+      const entry = this._history[this._histAt];
       this._selection.clear();
-      return this._navigateHost(this._history[this._histAt], { push: false });
+      if (typeof entry === 'string') return this._navigateHost(entry, { push: false });
+      return this._navigateHost(entry.id, { push: false, root: entry.root });
     }
     if (this._histAt <= 0) return this;
     this._histAt -= 1;
@@ -1454,8 +1679,10 @@ export class FileManagerApp {
     if (this._isHost()) {
       if (this._histAt >= this._history.length - 1) return this;
       this._histAt += 1;
+      const entry = this._history[this._histAt];
       this._selection.clear();
-      return this._navigateHost(this._history[this._histAt], { push: false });
+      if (typeof entry === 'string') return this._navigateHost(entry, { push: false });
+      return this._navigateHost(entry.id, { push: false, root: entry.root });
     }
     if (this._histAt >= this._history.length - 1) return this;
     this._histAt += 1;
@@ -1763,7 +1990,7 @@ export class FileManagerApp {
   copySelection() {
     const ids = this._selection.ids.slice();
     if (!ids.length) return;
-    this._clipboard = { mode: 'copy', ids };
+    this._clipboard = { mode: 'copy', ids, root: this._model.rootPath || '' };
     this._setStatusMessage(`已复制 ${ids.length} 项`);
     this._syncChrome();
   }
@@ -1771,17 +1998,19 @@ export class FileManagerApp {
   cutSelection() {
     const ids = this._selection.ids.slice();
     if (!ids.length) return;
-    this._clipboard = { mode: 'cut', ids };
+    this._clipboard = { mode: 'cut', ids, root: this._model.rootPath || '' };
     this._setStatusMessage(`已剪切 ${ids.length} 项`);
     this._syncChrome();
   }
 
   pasteClipboard() {
-    const { mode, ids } = this._clipboard;
+    const { mode, ids, root } = this._clipboard;
     if (!mode || !ids.length) return;
-    const live = ids.filter((id) => this._model.node(id));
+    const sameRoot = !this.hostMode || !root ||
+      this._locKey(root) === this._locKey(this._model.rootPath || '');
+    const live = sameRoot ? ids.filter((id) => this._model.node(id)) : ids.slice();
     if (!live.length) {
-      this._clipboard = { mode: null, ids: [] };
+      this._clipboard = { mode: null, ids: [], root: '' };
       this._syncChrome();
       return;
     }
@@ -1789,9 +2018,10 @@ export class FileManagerApp {
     const copy = mode === 'copy';
     this._startTransfer(copy, live, target, {
       label: copy ? '粘贴（复制）' : '粘贴（移动）',
+      sourceRoot: sameRoot ? null : root,
     }).then((r) => {
       if (r && r.ok) {
-        if (!copy) this._clipboard = { mode: null, ids: [] };
+        if (!copy) this._clipboard = { mode: null, ids: [], root: '' };
         this._setStatusMessage(r.label);
         this._syncChrome();
       }
@@ -1828,11 +2058,16 @@ export class FileManagerApp {
     });
   }
 
-  async _startTransfer(copy, ids, targetId, { label = null } = {}) {
+  async _startTransfer(copy, ids, targetId, { label = null, sourceRoot = null } = {}) {
     const baseLabel = label || (copy ? '粘贴（复制）' : '粘贴（移动）');
+    const activeRoot = this.hostMode ? (this._model.rootPath || '') : '';
+    const srcRoot = this.hostMode ? (sourceRoot || activeRoot) : '';
+    const crossRoot = !!this.hostMode && !!srcRoot && !!activeRoot &&
+      this._locKey(srcRoot) !== this._locKey(activeRoot);
     let conflict = '';
     if (this._isHost() && typeof this._model.conflicts === 'function') {
-      const checked = await this._model.conflicts(ids, targetId, copy ? 'copy' : 'move');
+      const checked = await this._model.conflicts(
+        ids, targetId, copy ? 'copy' : 'move', crossRoot ? srcRoot : null);
       if (checked && checked.ok && checked.conflicts && checked.conflicts.length) {
         const choice = await this._promptConflict(checked.conflicts, copy);
         if (!choice) return { ok: false, code: 'CANCELLED', message: '已取消' };
@@ -1847,6 +2082,7 @@ export class FileManagerApp {
         onProgress: ctx ? ctx.onProgress : null,
         conflict: conflict,
       };
+      if (crossRoot) opts.sourceRoot = srcRoot;
       return copy
         ? this._model.copy(ids, targetId, opts)
         : this._model.move(ids, targetId, opts);

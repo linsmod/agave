@@ -1,0 +1,115 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M14 Cross Root</title></head>
+<body>
+<h1>native-m14-cross-root</h1>
+<script>
+(async function () {
+  var R = { errors: [] };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function codeResult(p) {
+    return Promise.resolve(p).then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function waitVisible() {
+    var st = null;
+    for (var i = 0; i < 80; ++i) {
+      st = await host.window.current.getState();
+      if (st.visible) return st;
+      await sleep(50);
+    }
+    return st;
+  }
+  function findArg(prefix) {
+    for (var i = 0; i < host.app.args.length; ++i) {
+      var a = host.app.args[i];
+      if (a.indexOf(prefix) === 0) return a.substring(prefix.length);
+    }
+    return '';
+  }
+
+  try {
+    var rootAPath = findArg('--root-a=');
+    var rootBPath = findArg('--root-b=');
+    var a = await host.fs.openRoot(rootAPath);
+    var b = await host.fs.openRoot(rootBPath);
+
+    /* 1. copyTo a single file across root handles */
+    var copied = await a.copyTo(b, 'src.txt', 'copied.txt');
+    R.fileCopy = {
+      kind: copied.kind,
+      size: copied.size,
+      content: await b.readText('copied.txt')
+    };
+
+    /* 2. copyTo a nested directory tree across root handles */
+    var treeSt = await a.copyTo(b, 'tree', 'tree-copy');
+    R.treeCopy = {
+      kind: treeSt.kind,
+      top: await b.readText('tree-copy/top.txt'),
+      nested: await b.readText('tree-copy/sub/nested.txt')
+    };
+
+    /* 3. conflict + escape + invalid destination handle */
+    R.conflict = await codeResult(a.copyTo(b, 'src.txt', 'copied.txt'));
+    R.escapeSrc = await codeResult(a.copyTo(b, '../outside.txt', 'x.txt'));
+    R.escapeDst = await codeResult(a.copyTo(b, 'src.txt', '../x.txt'));
+    R.badDstHandle = await codeResult(a.copyTo({ id: 999999, kind: 'directory' }, 'src.txt', 'x.txt'));
+
+    /* 4. moveTo a file across roots; source removed, dest present */
+    var moved = await a.moveTo(b, 'move-me.txt', 'moved.txt');
+    R.move = {
+      kind: moved.kind,
+      content: await b.readText('moved.txt'),
+      sourceGone: (await codeResult(a.stat('move-me.txt'))) === 'E_NOT_FOUND'
+    };
+
+    /* 5. cross-handle nested root: copying tree into A/tree/inner must be rejected */
+    var nestedRoot = await host.fs.openRoot(rootAPath.replace(/[\\/]+$/, '') + '\\tree');
+    R.intoItself = await codeResult(a.copyTo(nestedRoot, 'tree', 'inner'));
+
+    /* 6. cancel cross-root copy: E_CANCELLED and partial target cleaned */
+    var ctrl = new AbortController();
+    var sawCopy = false;
+    var aborted = false;
+    var cCode = 'resolved';
+    try {
+      await a.copyTo(b, 'cancel-src', 'cancel-dst', {
+        signal: ctrl.signal,
+        onProgress: function (p) {
+          if (p.phase === 'copy') {
+            sawCopy = true;
+            if (!aborted) {
+              aborted = true;
+              try { ctrl.abort(); } catch (e) {}
+            }
+          }
+        }
+      });
+    } catch (e) {
+      cCode = codeOf(e);
+    }
+    var cleaned = false;
+    for (var ci = 0; ci < 60; ++ci) {
+      var stC = await codeResult(b.stat('cancel-dst'));
+      if (stC === 'E_NOT_FOUND') { cleaned = true; break; }
+      await sleep(50);
+    }
+    R.cancel = { code: cCode, aborted: aborted, sawCopy: sawCopy, cleaned: cleaned };
+
+    await a.close();
+    await b.close();
+    await nestedRoot.close();
+    var vis = await waitVisible();
+    R.visible = !!vis.visible;
+  } catch (e) {
+    R.fatal = codeOf(e);
+    R.fatalStack = String(e && e.stack || e);
+  }
+
+  try { await host.__test.report('m14-cross-root', R); } catch (e2) {}
+  try { await host.window.current.close(); } catch (e3) {}
+})();
+</script>
+</body>
+</html>

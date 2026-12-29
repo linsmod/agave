@@ -69,6 +69,11 @@
       return true;
     if (moduleName === 'fs' && methodName === 'unwatch')
       return capabilityDeclared('fs', 'watch');
+    /* Cross-root handle methods reuse the copy/move capability names. */
+    if (moduleName === 'fs' && methodName === 'copyTo')
+      return capabilityDeclared('fs', 'copy');
+    if (moduleName === 'fs' && methodName === 'moveTo')
+      return capabilityDeclared('fs', 'move');
     if (moduleName === 'fs' && methodName === 'close') {
       return capabilityDeclared('fs', 'readText') || capabilityDeclared('fs', 'readBytes') ||
         capabilityDeclared('fs', 'write') || capabilityDeclared('fs', 'append') ||
@@ -966,6 +971,26 @@
             typeof newRelPath !== 'string' || !newRelPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle copy expects two relative paths'));
         return fsCall('copy', [handleId, relPath, newRelPath], opts);
+      };
+      function crossRootArgs(dstHandle, relPath, newRelPath, op) {
+        var blocked = mutateBlocked();
+        if (blocked) return { error: blocked };
+        if (!dstHandle || dstHandle.kind !== 'directory' || typeof dstHandle.id !== 'number')
+          return { error: Promise.reject(new HostError('E_BAD_ARG', op + ' expects a directory destination handle')) };
+        if (typeof relPath !== 'string' || !relPath ||
+            typeof newRelPath !== 'string' || !newRelPath)
+          return { error: Promise.reject(new HostError('E_BAD_ARG', op + ' expects two relative paths')) };
+        return { args: [handleId, dstHandle.id, relPath, newRelPath] };
+      }
+      handle.copyTo = function (dstHandle, relPath, newRelPath, opts) {
+        var a = crossRootArgs(dstHandle, relPath, newRelPath, 'copyTo');
+        if (a.error) return a.error;
+        return fsCall('copyTo', a.args, opts);
+      };
+      handle.moveTo = function (dstHandle, relPath, newRelPath, opts) {
+        var a = crossRootArgs(dstHandle, relPath, newRelPath, 'moveTo');
+        if (a.error) return a.error;
+        return fsCall('moveTo', a.args, opts);
       };
       handle.watch = function (cb, opts) {
         if (typeof cb !== 'function')

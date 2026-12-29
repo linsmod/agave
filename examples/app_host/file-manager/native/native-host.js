@@ -1,10 +1,11 @@
 /*
  * native-host.js - app_host native API adapter for the file-manager view.
  *
- * No preload, no Electron shims: the view opens a directory through
- * host.dialog.openFolder and maps every operation onto the returned host.fs
- * directory handle. host.paths supplies the app-private data root used only
- * for diagnostics/last-selection display. host.window drives window controls.
+ * No preload, no Electron shims: every location is opened through
+ * host.fs.openRoot and kept as an independent directory handle; the app-level
+ * "locations" list (quick access, drives, recent) switches the active handle.
+ * host.paths supplies the app-private data root used for last/recent locations
+ * and diagnostics; host.window drives window controls.
  */
 
 function fail(code, message) {
@@ -55,6 +56,27 @@ function joinRel(parent, name) {
 function isInsideRel(child, parent) {
   if (!parent) return true;
   return child === parent || child.startsWith(parent + '/');
+}
+
+function rootKey(path) {
+  var s = String(path || '').replace(/\//g, '\\').replace(/\\+$/, '');
+  if (/^[A-Za-z]:$/.test(s)) s += '\\';
+  return s.toLowerCase();
+}
+
+function normalizeLocationPath(path) {
+  var s = String(path || '').trim();
+  if (!s || s.indexOf('\0') >= 0) return '';
+  s = s.replace(/\//g, '\\');
+  return s;
+}
+
+function samePhysicalPath(a, b) {
+  function clean(p) {
+    return String(p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  }
+  var na = clean(a);
+  return !!na && na === clean(b);
 }
 
 function mapError(err) {
@@ -120,7 +142,9 @@ function toEntries(list) {
 
 export async function createNativeHost() {
   var dataRoot = null;
-  var root = null;
+  var roots = new Map();
+  var activeRoot = null;
+  var recent = [];
   try {
     await host.paths.data();
     dataRoot = await host.fs.root('data');
@@ -128,30 +152,144 @@ export async function createNativeHost() {
 
   if (dataRoot) {
     try {
-      var last = String(await dataRoot.readText('last-root.txt') || '').trim();
-      if (last && typeof host.fs.openRoot === 'function') {
-        try { root = await host.fs.openRoot(last); } catch (err) { root = null; }
+      var savedRecent = JSON.parse(String(await dataRoot.readText('recent.json') || '[]'));
+      if (Array.isArray(savedRecent)) {
+        for (var ri = 0; ri < savedRecent.length && recent.length < 10; ++ri) {
+          var rp = normalizeLocationPath(savedRecent[ri]);
+          if (rp) recent.push(rp);
+        }
       }
     } catch (err) {}
   }
 
-  if (!root) {
-    var picked = await host.dialog.openFolder({ title: '选择要打开的文件夹' });
+  function rootDisplayName(handle, path) {
+    return (handle && handle.name) ||
+      baseName(String(path || '').replace(/[\\/]+$/, '').replace(/\\/g, '/')) ||
+      String(path || '根目录');
+  }
+
+  async function getOrOpenRoot(path) {
+    var clean = normalizeLocationPath(path);
+    if (!clean) throw { code: 'E_BAD_ARG', message: '无效的位置路径' };
+    var key = rootKey(clean);
+    if (roots.has(key)) return roots.get(key);
+    var handle = await host.fs.openRoot(clean);
+    var actualPath = String((handle && handle.path) || clean);
+    var entry = {
+      key: key,
+      handle: handle,
+      path: actualPath,
+      name: rootDisplayName(handle, actualPath)
+    };
+    roots.set(key, entry);
+    return entry;
+  }
+
+  function persistRecent() {
+    if (!dataRoot || typeof dataRoot.write !== 'function') return;
+    try {
+      var p = dataRoot.write('recent.json', JSON.stringify(recent.slice(0, 10)));
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (err) {}
+  }
+
+  async function activateRoot(path) {
+    var rec = await getOrOpenRoot(path);
+    activeRoot = rec;
+    if (dataRoot && typeof dataRoot.write === 'function') {
+      try {
+        var p = dataRoot.write('last-root.txt', rec.path);
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+      } catch (err) {}
+    }
+    var key = rootKey(rec.path);
+    recent = [rec.path].concat(recent.filter(function (p) {
+      return rootKey(p) !== key;
+    })).slice(0, 10);
+    persistRecent();
+    return rec;
+  }
+
+  /* Startup: restore last location; otherwise in normal runs fall back to
+     known folders / the first ready drive; only ask with a dialog when all
+     fallbacks fail. In host test mode the dialog fixture is the deterministic
+     root source, so skip the machine-dependent fallbacks. */
+  var testMode = typeof host.__test !== 'undefined' && host.__test;
+  if (dataRoot) {
+    try {
+      var last = normalizeLocationPath(String(await dataRoot.readText('last-root.txt') || ''));
+      if (last && typeof host.fs.openRoot === 'function') {
+        try { await activateRoot(last); } catch (err) { activeRoot = null; }
+      }
+    } catch (err) {}
+  }
+  if (!activeRoot && !testMode && typeof host.fs.knownRoots === 'function') {
+    try {
+      var known0 = await host.fs.knownRoots();
+      var order = ['home', 'documents', 'desktop', 'downloads'];
+      var candidates = [];
+      for (var oi = 0; oi < order.length; ++oi) {
+        for (var ki = 0; ki < (known0 || []).length; ++ki) {
+          if (known0[ki] && known0[ki].id === order[oi] && known0[ki].path)
+            candidates.push(known0[ki].path);
+        }
+      }
+      for (var ci = 0; ci < candidates.length && !activeRoot; ++ci) {
+        try { await activateRoot(candidates[ci]); } catch (err) { activeRoot = null; }
+      }
+    } catch (err) {}
+  }
+  if (!activeRoot && !testMode && typeof host.fs.volumes === 'function') {
+    try {
+      var vols0 = await host.fs.volumes();
+      for (var vi = 0; vi < (vols0 || []).length && !activeRoot; ++vi) {
+        if (!vols0[vi] || !vols0[vi].ready || !vols0[vi].path) continue;
+        try { await activateRoot(vols0[vi].path); } catch (err) { activeRoot = null; }
+      }
+    } catch (err) {}
+  }
+  if (!activeRoot) {
+    var picked = await host.dialog.openFolder({ title: '选择要打开的位置' });
     if (!picked || picked.canceled || !picked.handle)
       return { canceled: true };
-    root = picked.handle;
+    try {
+      await activateRoot(String(picked.handle.path || ''));
+    } catch (err) {
+      activeRoot = null;
+    }
+    if (!activeRoot) {
+      /* Dialog handle is already an authorized root; adopt it directly. */
+      var hp = String(picked.handle.path || '');
+      var he = {
+        key: rootKey(hp),
+        handle: picked.handle,
+        path: hp,
+        name: rootDisplayName(picked.handle, hp)
+      };
+      roots.set(he.key, he);
+      activeRoot = he;
+      recent = [he.path].concat(recent.filter(function (p) {
+        return rootKey(p) !== he.key;
+      })).slice(0, 10);
+      persistRecent();
+    }
   }
 
-  var rootPath = String(root.path || '');
-  var rootName = root.name || baseName(rootPath.replace(/\\/g, '/')) || '根目录';
-
-  if (dataRoot && typeof dataRoot.write === 'function') {
-    dataRoot.write('last-root.txt', rootPath).catch(function () {});
+  function currentRoot() {
+    if (!activeRoot) throw { code: 'E_HANDLE_CLOSED', message: '没有活动位置' };
+    return activeRoot;
   }
 
-  function absoluteOf(rel) {
-    if (typeof rootPath !== 'string' || !rootPath) return null;
-    var base = rootPath;
+  async function rootForPath(path) {
+    if (!path) return currentRoot();
+    var key = rootKey(path);
+    if (roots.has(key)) return roots.get(key);
+    return getOrOpenRoot(path);
+  }
+
+  function absoluteOf(rec, rel) {
+    if (!rec || typeof rec.path !== 'string' || !rec.path) return null;
+    var base = rec.path;
     if (!/[\\\/]$/.test(base)) base += '\\';
     if (!rel) return base;
     return base + rel.replace(/\//g, '\\');
@@ -179,9 +317,9 @@ export async function createNativeHost() {
     };
   }
 
-  async function relExists(rel) {
+  async function relExistsIn(rec, rel) {
     try {
-      await root.stat(rel);
+      await rec.handle.stat(rel);
       return true;
     } catch (err) {
       if (err && err.code === 'E_NOT_FOUND') return false;
@@ -190,7 +328,7 @@ export async function createNativeHost() {
     }
   }
 
-  async function uniqueDestRel(rel) {
+  async function uniqueDestRelIn(rec, rel) {
     var parent = parentRelOf(rel);
     var name = baseName(rel);
     var dot = name.lastIndexOf('.');
@@ -198,35 +336,114 @@ export async function createNativeHost() {
     var ext = dot > 0 ? name.slice(dot) : '';
     for (var n = 2; n < 1000; ++n) {
       var cand = joinRel(parent, stem + ' (' + n + ')' + ext);
-      if (!(await relExists(cand))) return cand;
+      if (!(await relExistsIn(rec, cand))) return cand;
     }
     return joinRel(parent, stem + ' (' + Date.now() + ')' + ext);
   }
 
-  async function resolveConflictDest(dest, strategy) {
-    var exists = await relExists(dest);
+  async function resolveConflictDestIn(rec, dest, strategy) {
+    var exists = await relExistsIn(rec, dest);
     if (!exists) return { dest: dest, skip: false };
     if (strategy === 'skip') return { dest: dest, skip: true };
-    if (strategy === 'rename') return { dest: await uniqueDestRel(dest), skip: false };
+    if (strategy === 'rename') return { dest: await uniqueDestRelIn(rec, dest), skip: false };
     if (strategy === 'overwrite') {
-      await root.remove(dest);
+      await rec.handle.remove(dest);
       return { dest: dest, skip: false };
     }
     return { dest: dest, skip: false };
   }
 
+  /* Resolve the source root for transfer methods: opts.sourceRoot lets the
+     clipboard keep items from another location; default is the active root. */
+  async function transferRoots(opts) {
+    var dst = currentRoot();
+    var srcPath = opts && opts.sourceRoot ? String(opts.sourceRoot) : '';
+    var src = await rootForPath(srcPath);
+    return { src: src, dst: dst, sameRoot: rootKey(src.path) === rootKey(dst.path) };
+  }
+
   var hostFs = {
     init: function () {
       return guard(async function () {
-        var entries = await root.list('');
-        return { ok: true, rootName: rootName, entries: toEntries(entries) };
+        var rec = currentRoot();
+        var entries = await rec.handle.list('');
+        return { ok: true, rootName: rec.name, rootPath: rec.path, entries: toEntries(entries) };
+      });
+    },
+    locations: function () {
+      return guard(async function () {
+        var vols = [];
+        var known = [];
+        if (typeof host.fs.volumes === 'function') {
+          try { vols = await host.fs.volumes(); } catch (err) { vols = []; }
+        }
+        if (typeof host.fs.knownRoots === 'function') {
+          try { known = await host.fs.knownRoots(); } catch (err) { known = []; }
+        }
+        var rec = currentRoot();
+        return {
+          ok: true,
+          active: { path: rec.path, name: rec.name },
+          known: (known || []).map(function (k) {
+            return { id: String(k.id || ''), name: String(k.name || ''), path: String(k.path || '') };
+          }),
+          volumes: (vols || []).map(function (v) {
+            return {
+              id: String(v.id || ''),
+              name: String(v.name || ''),
+              path: String(v.path || ''),
+              kind: String(v.kind || ''),
+              ready: !!v.ready,
+              totalBytes: Number(v.totalBytes) || 0,
+              freeBytes: Number(v.freeBytes) || 0
+            };
+          }),
+          recent: recent.slice()
+        };
+      });
+    },
+    openLocation: function (path) {
+      var clean = normalizeLocationPath(path);
+      if (!clean) return Promise.resolve(fail('BAD_PATH', '无效的位置路径'));
+      return guard(async function () {
+        var rec = await activateRoot(clean);
+        return { ok: true, path: rec.path, name: rec.name, rootName: rec.name, rootPath: rec.path };
+      });
+    },
+    openFolderDialog: function () {
+      return guard(async function () {
+        var picked = await host.dialog.openFolder({ title: '打开文件夹' });
+        if (!picked || picked.canceled || !picked.handle)
+          return fail('CANCELLED', '已取消');
+        var p = String(picked.handle.path || '');
+        if (!p) return fail('BAD_PATH', '无法确定所选文件夹路径');
+        var rec = null;
+        try {
+          rec = await activateRoot(p);
+        } catch (err) {
+          var he = {
+            key: rootKey(p),
+            handle: picked.handle,
+            path: p,
+            name: rootDisplayName(picked.handle, p)
+          };
+          roots.set(he.key, he);
+          activeRoot = he;
+          recent = [he.path].concat(recent.filter(function (x) {
+            return rootKey(x) !== he.key;
+          })).slice(0, 10);
+          persistRecent();
+          rec = he;
+        }
+        return { ok: true, path: rec.path, name: rec.name, rootName: rec.name, rootPath: rec.path };
       });
     },
     list: function (rel) {
       var norm = normRel(rel);
       if (norm == null) return Promise.resolve(fail('BAD_PATH', '非法路径'));
       return guard(async function () {
-        var entries = await root.list(norm);
+        var rec = currentRoot();
+        var entries = await rec.handle.list(norm);
         return { ok: true, entries: toEntries(entries) };
       });
     },
@@ -237,7 +454,8 @@ export async function createNativeHost() {
       if (!safe) return Promise.resolve(fail('BAD_NAME', '文件夹名称不合法'));
       var target = joinRel(parent, safe);
       return guard(async function () {
-        var st = await root.mkdir(target);
+        var rec = currentRoot();
+        var st = await rec.handle.mkdir(target);
         return { ok: true, entry: entryFromStat(target, st) };
       });
     },
@@ -248,17 +466,18 @@ export async function createNativeHost() {
       if (!safe) return Promise.resolve(fail('BAD_NAME', '文件名称不合法'));
       var target = joinRel(parent, safe);
       return guard(async function () {
+        var rec = currentRoot();
         var exists = false;
         try {
-          await root.stat(target);
+          await rec.handle.stat(target);
           exists = true;
         } catch (e) {
           if (!e || (e.code !== 'E_NOT_FOUND' && !(e.code === 'E_IO' && /not found/i.test(String(e.message || '')))))
             throw e;
         }
         if (exists) return fail('CONFLICT', '同名的文件或文件夹已存在');
-        await root.write(target, '');
-        var st = await root.stat(target);
+        await rec.handle.write(target, '');
+        var st = await rec.handle.stat(target);
         return { ok: true, entry: entryFromStat(target, st) };
       });
     },
@@ -272,7 +491,8 @@ export async function createNativeHost() {
       var parent = parentRelOf(src);
       var target = joinRel(parent, safe);
       return guard(async function () {
-        var st = await root.rename(src, target);
+        var rec = currentRoot();
+        var st = await rec.handle.rename(src, target);
         return { ok: true, entry: entryFromStat(target, st) };
       });
     },
@@ -300,13 +520,14 @@ export async function createNativeHost() {
       }
       var useTrash = !(typeof host.__test !== 'undefined' && host.__test);
       return guard(async function () {
+        var rec = currentRoot();
         for (var m = 0; m < chosen.length; ++m) {
           var io = {
             signal: opts.signal || null,
             onProgress: opts.onProgress || null
           };
-          if (useTrash && typeof root.trash === 'function') await root.trash(chosen[m], io);
-          else await root.remove(chosen[m], io);
+          if (useTrash && typeof rec.handle.trash === 'function') await rec.handle.trash(chosen[m], io);
+          else await rec.handle.remove(chosen[m], io);
         }
         return { ok: true, removed: chosen, trashed: useTrash };
       });
@@ -314,9 +535,10 @@ export async function createNativeHost() {
     openPath: function (rel) {
       var norm = normRel(rel);
       if (norm == null) return Promise.resolve(fail('BAD_PATH', '非法路径'));
-      var abs = absoluteOf(norm);
-      if (!abs) return Promise.resolve(fail('BAD_PATH', '无法确定目标路径'));
       return guard(async function () {
+        var rec = currentRoot();
+        var abs = absoluteOf(rec, norm);
+        if (!abs) return fail('BAD_PATH', '无法确定目标路径');
         var ok = await host.shell.openPath(abs);
         if (!ok) return fail('NOT_FOUND', '目标不存在或无法打开');
         return { ok: true, label: '已用默认程序打开' };
@@ -325,9 +547,10 @@ export async function createNativeHost() {
     reveal: function (rel) {
       var norm = normRel(rel);
       if (norm == null) return Promise.resolve(fail('BAD_PATH', '非法路径'));
-      var abs = absoluteOf(norm);
-      if (!abs) return Promise.resolve(fail('BAD_PATH', '无法确定目标路径'));
       return guard(async function () {
+        var rec = currentRoot();
+        var abs = absoluteOf(rec, norm);
+        if (!abs) return fail('BAD_PATH', '无法确定目标路径');
         var ok = await host.shell.reveal(abs);
         if (!ok) return fail('NOT_FOUND', '目标不存在或无法定位');
         return { ok: true, label: '已在资源管理器中显示' };
@@ -339,37 +562,50 @@ export async function createNativeHost() {
       if (target == null) return Promise.resolve(fail('BAD_PATH', '非法目标路径'));
       var list = Array.isArray(rels) ? rels : [rels];
       if (!list.length) return Promise.resolve(fail('NOT_FOUND', '没有要复制的项目'));
-      var sources = [];
-      for (var i = 0; i < list.length; ++i) {
-        var src = normRel(list[i]);
-        if (src == null) return Promise.resolve(fail('BAD_PATH', '非法路径'));
-        if (!src) return Promise.resolve(fail('FORBIDDEN', '根目录不能复制'));
-        if (isInsideRel(target, src))
-          return Promise.resolve(fail('FORBIDDEN', '不能把文件夹复制进自己的子孙'));
-        sources.push({ src: src, dest: joinRel(target, baseName(src)) });
-      }
       return guard(async function () {
+        var rootsPair = await transferRoots(opts);
+        var srcRec = rootsPair.src;
+        var dstRec = rootsPair.dst;
+        var sources = [];
+        for (var i = 0; i < list.length; ++i) {
+          var src = normRel(list[i]);
+          if (src == null) return fail('BAD_PATH', '非法路径');
+          if (!src) return fail('FORBIDDEN', '根目录不能复制');
+          if (rootsPair.sameRoot && isInsideRel(target, src))
+            return fail('FORBIDDEN', '不能把文件夹复制进自己的子孙');
+          if (rootsPair.sameRoot && src === joinRel(target, baseName(src)))
+            return fail('FORBIDDEN', '不能把文件夹复制进自己的子孙');
+          sources.push({ src: src, dest: joinRel(target, baseName(src)) });
+        }
         var done = [];
         var skipped = 0;
         try {
           for (var j = 0; j < sources.length; ++j) {
             var s = sources[j];
-            var plan = await resolveConflictDest(s.dest, opts.conflict || '');
+            if (samePhysicalPath(absoluteOf(srcRec, s.src), absoluteOf(dstRec, s.dest))) {
+              skipped += 1;
+              continue;
+            }
+            var plan = await resolveConflictDestIn(dstRec, s.dest, opts.conflict || '');
             if (plan.skip) { skipped += 1; continue; }
-            if (plan.dest === s.src) { skipped += 1; continue; }
-            await root.copy(s.src, plan.dest, {
+            if (rootsPair.sameRoot && plan.dest === s.src) { skipped += 1; continue; }
+            var io = {
               signal: opts.signal || null,
               onProgress: opts.onProgress || null
-            });
+            };
+            if (rootsPair.sameRoot)
+              await dstRec.handle.copy(s.src, plan.dest, io);
+            else
+              await srcRec.handle.copyTo(dstRec.handle, s.src, plan.dest, io);
             done.push(plan.dest);
           }
         } catch (err) {
           for (var k = 0; k < done.length; ++k) {
-            try { await root.remove(done[k]); } catch (ignore) {}
+            try { await dstRec.handle.remove(done[k]); } catch (ignore) {}
           }
           throw err;
         }
-        var entries = await root.list(target);
+        var entries = await dstRec.handle.list(target);
         return { ok: true, entries: toEntries(entries), skipped: skipped };
       });
     },
@@ -379,31 +615,43 @@ export async function createNativeHost() {
       if (target == null) return Promise.resolve(fail('BAD_PATH', '非法目标路径'));
       var list = Array.isArray(rels) ? rels : [rels];
       if (!list.length) return Promise.resolve(fail('NOT_FOUND', '没有要移动的项目'));
-      var sources = [];
-      var skipped = 0;
-      for (var i = 0; i < list.length; ++i) {
-        var src = normRel(list[i]);
-        if (src == null) return Promise.resolve(fail('BAD_PATH', '非法路径'));
-        if (!src) return Promise.resolve(fail('FORBIDDEN', '根目录不能移动'));
-        if (isInsideRel(target, src))
-          return Promise.resolve(fail('FORBIDDEN', '不能把文件夹移动到自己的子孙'));
-        if (parentRelOf(src) === target) { skipped += 1; continue; }
-        sources.push({ src: src, dest: joinRel(target, baseName(src)) });
-      }
-      if (!sources.length)
-        return Promise.resolve(fail('NOOP', skipped ? '项目已在该文件夹中' : '没有要移动的项目'));
       return guard(async function () {
+        var rootsPair = await transferRoots(opts);
+        var srcRec = rootsPair.src;
+        var dstRec = rootsPair.dst;
+        var sources = [];
+        var skipped = 0;
+        for (var i = 0; i < list.length; ++i) {
+          var src = normRel(list[i]);
+          if (src == null) return fail('BAD_PATH', '非法路径');
+          if (!src) return fail('FORBIDDEN', '根目录不能移动');
+          if (rootsPair.sameRoot && isInsideRel(target, src))
+            return fail('FORBIDDEN', '不能把文件夹移动到自己的子孙');
+          if (rootsPair.sameRoot && parentRelOf(src) === target) { skipped += 1; continue; }
+          sources.push({ src: src, dest: joinRel(target, baseName(src)) });
+        }
+        if (!sources.length)
+          return fail('NOOP', skipped ? '项目已在该文件夹中' : '没有要移动的项目');
         var skippedConflict = 0;
         for (var j = 0; j < sources.length; ++j) {
           var s = sources[j];
-          var plan = await resolveConflictDest(s.dest, opts.conflict || '');
+          if (samePhysicalPath(absoluteOf(srcRec, s.src), absoluteOf(dstRec, s.dest))) {
+            skippedConflict += 1;
+            continue;
+          }
+          var plan = await resolveConflictDestIn(dstRec, s.dest, opts.conflict || '');
           if (plan.skip) { skippedConflict += 1; continue; }
-          await root.move(s.src, plan.dest, {
+          if (rootsPair.sameRoot && plan.dest === s.src) { skippedConflict += 1; continue; }
+          var io = {
             signal: opts.signal || null,
             onProgress: opts.onProgress || null
-          });
+          };
+          if (rootsPair.sameRoot)
+            await dstRec.handle.move(s.src, plan.dest, io);
+          else
+            await srcRec.handle.moveTo(dstRec.handle, s.src, plan.dest, io);
         }
-        var entries = await root.list(target);
+        var entries = await dstRec.handle.list(target);
         return { ok: true, entries: toEntries(entries), skipped: skippedConflict };
       });
     },
@@ -412,13 +660,14 @@ export async function createNativeHost() {
       if (target == null) return Promise.resolve(fail('BAD_PATH', '非法目标路径'));
       var list = Array.isArray(rels) ? rels : [rels];
       return guard(async function () {
+        var dstRec = currentRoot();
         var conflicts = [];
         for (var i = 0; i < list.length; ++i) {
           var src = normRel(list[i]);
           if (src == null) return fail('BAD_PATH', '非法路径');
           if (!src) return fail('FORBIDDEN', '根目录不能操作');
           var dest = joinRel(target, baseName(src));
-          if (await relExists(dest)) {
+          if (await relExistsIn(dstRec, dest)) {
             conflicts.push({ source: src, dest: dest, name: baseName(src) });
           }
         }
@@ -453,5 +702,10 @@ export async function createNativeHost() {
     }
   };
 
-  return { canceled: false, hostFs: hostFs, hostWindow: hostWindow, rootName: rootName };
+  return {
+    canceled: false,
+    hostFs: hostFs,
+    hostWindow: hostWindow,
+    rootName: activeRoot ? activeRoot.name : ''
+  };
 }

@@ -1,6 +1,6 @@
 {
   "name": "agave-app-host",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Local agave app_host runtime and CLI for desktop apps (dev run + pack)",
   "main": "index.js",
   "bin": {
