@@ -29,6 +29,10 @@ PICASSO_THREAD_LOCAL RepaintMaskFunc g_repaint_mask_func = 0;
 PICASSO_THREAD_LOCAL void* g_repaint_mask_user = 0;
 PICASSO_THREAD_LOCAL double g_repaint_mask_time = 0.0;
 PICASSO_THREAD_LOCAL float g_repaint_mask_threshold = 0.0f;
+PICASSO_THREAD_LOCAL const unsigned char* g_repaint_tile_bits = 0;
+PICASSO_THREAD_LOCAL int g_repaint_tile_width = 0;
+PICASSO_THREAD_LOCAL int g_repaint_tile_xmask = 0;
+PICASSO_THREAD_LOCAL int g_repaint_tile_ymask = 0;
 
 static PICASSO_THREAD_LOCAL bool g_repaint_flat_warned = false;
 
@@ -44,6 +48,10 @@ static void clear_repaint_mask_state(void)
     g_repaint_mask_user = 0;
     g_repaint_mask_time = 0.0;
     g_repaint_mask_threshold = 0.0f;
+    g_repaint_tile_bits = 0;
+    g_repaint_tile_width = 0;
+    g_repaint_tile_xmask = 0;
+    g_repaint_tile_ymask = 0;
 }
 
 // A flat (spatially constant) selector degenerates to an all-or-nothing fill.
@@ -107,6 +115,21 @@ extern "C" void PICAPI ps_set_repaint_mask(const ps_repaint_mask* mask)
     g_repaint_mask_user = mask->user;
     g_repaint_mask_time = mask->t;
     g_repaint_mask_threshold = mask->threshold;
+    /* Optional periodic tile table; only accepted when both dimensions are
+     * powers of two so the raster fast path can use bit masks. */
+    if (mask->tile && mask->tile_width > 0 && mask->tile_height > 0
+        && (mask->tile_width & (mask->tile_width - 1)) == 0
+        && (mask->tile_height & (mask->tile_height - 1)) == 0) {
+        g_repaint_tile_bits = mask->tile;
+        g_repaint_tile_width = mask->tile_width;
+        g_repaint_tile_xmask = mask->tile_width - 1;
+        g_repaint_tile_ymask = mask->tile_height - 1;
+    } else {
+        g_repaint_tile_bits = 0;
+        g_repaint_tile_width = 0;
+        g_repaint_tile_xmask = 0;
+        g_repaint_tile_ymask = 0;
+    }
 }
 
 gfx_device* gfx_device::create(void)

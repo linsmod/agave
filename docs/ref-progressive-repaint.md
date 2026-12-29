@@ -74,12 +74,18 @@ build-zig-native\agave_shell.exe --probe tools/pages/progressive_canvas/progress
   或发生在任一遮罩帧的绘制过程中，周期结束会再补一轮完整 tile 周期；直到某一轮没有新的
   外部脏区才停止，保证异步解码/重绘最终落到所有 tile，不会停留在半旧状态。
 - 首次完整绘制后，后续遮罩帧只重画掩码选中的 tile，未选中的像素保留上一帧的完整画面。
+- **性能路径**：周期掩码可在 `ps_repaint_mask` 里附上 2 的幂周期的 `tile` 查表
+  （`tile_width`×`tile_height`，非零表示重画；tile16 传 32×32 表）。Picasso 在
+  `gfx_scanline_renderer.h` 里把每个光栅 span 拆成可见 run，暂停 mask 后用未遮罩路径
+  生成/混合可见 run，跳过的像素不进入逐像素回调；其余逐像素路径在
+  `gfx_repaint_mask.h` 中也优先用该表而不再调用选择函数。
 
 ### 代码锚点
 
 | 位置 | 作用 |
 |---|---|
-| `3rdparty/picasso/include/picasso.h`、`src/gfx/gfx_device.cpp`、`src/gfx/gfx_repaint_mask.h` | `ps_set_repaint_mask` 渐进式重绘掩码（空间恒定的选择函数/非法值 warn 并禁用；`RepaintMaskSuspend` 供离屏阴影层临时挂起 mask） |
+| `3rdparty/picasso/include/picasso.h`、`src/gfx/gfx_device.cpp`、`src/gfx/gfx_repaint_mask.h` | `ps_set_repaint_mask` 渐进式重绘掩码（空间恒定的选择函数/非法值 warn 并禁用；可选 2 的幂周期 `tile` 快表；`RepaintMaskSuspend` 供离屏阴影层与 span run 绘制临时挂起 mask） |
+| `3rdparty/picasso/src/gfx/gfx_scanline_renderer.h` | 周期 `tile` 快路径：AA solid 与 span generator 的 scanline 按可见 run 拆分，挂起 mask 后只对可见像素做混合/渐变/图像生成 |
 | `3rdparty/picasso/src/gfx/gfx_renderer.h` | `copy_absolute_from` / `blend_from` 支持重绘掩码：`ps_canvas_bitblt`、阴影最终合成、路径 clip 均按目标坐标跳过被遮罩像素 |
 | `3rdparty/picasso/src/gfx/gfx_painter.h` | `apply_shadow` 在 `RepaintMaskSuspend` 内光栅化阴影形状/模糊到离屏层，再以目标 mask 合成回页面 |
 | `src/webcore/html/ProgressiveRepaint.h/.cpp` | 开关解析（`AGB_PROGRESSIVE_CANVAS`、`AGB_PROGRESSIVE_BACKGROUND`）、tile16 32×32 查表、`progressiveRepaintBeginTile16Mask` / `progressiveRepaintEndTile16Mask` |
@@ -104,7 +110,9 @@ build-zig-native\agave_shell.exe --probe tools/pages/progressive_canvas/progress
 
 - `pwsh -File tools/run_progressive_canvas_tests.ps1`（9 个并行无头探针，约 3 s）验证 Canvas 的逐帧
   tile 更新、奇数瓷砖旋转、clip/非零原点/同帧叠加/alpha 和默认关闭行为。
-- `pwsh -File tools/run_progressive_background_tests.ps1`（7 个并行无头探针，约 2 s）验证：
+- `pwsh -File tools/run_progressive_background_tests.ps1`（8 个并行无头探针，约 3 s）验证：
   纯色/渐变/背景图在 `[progressive]` 日志里首帧 `full`、后续 `mask` 且像素正确；
   视口 320x480 不触发、321x480 触发；`AGB_PROGRESSIVE_BACKGROUND=0` 无日志且像素不变；
-  `--resize 700x500` 后整帧新尺寸重绘、无旧 tile/品牌底色残留。
+  `--resize 700x500` 后整帧新尺寸重绘、无旧 tile/品牌底色残留；`progressive_background_perf.html`
+  全视口 overlay 每帧变化时，比较渐变背景遮罩开/关的 `[dirty] paint=` 中位数，要求开启后
+  < 关闭的 0.80（Debug 实测约 0.55–0.60），并确认遮罩帧确实在运行。

@@ -161,12 +161,16 @@ void progressiveRepaintBeginTile16Mask(int tileFrame, int width, int height)
     s_user.mask = g_tile16CurrentMask;
 
     ps_repaint_mask mask;
+    std::memset(&mask, 0, sizeof(mask));
     mask.func = progressiveTile16Func;
     mask.user = &s_user;
     mask.t = 0.0;
     mask.threshold = 0.5f;
     mask.width = width;
     mask.height = height;
+    mask.tile = g_tile16CurrentMask;
+    mask.tile_width = 32;
+    mask.tile_height = 32;
     ps_set_repaint_mask(&mask);
 }
 

@@ -1656,6 +1656,12 @@ typedef struct _ps_repaint_mask {
     float threshold;            /**< repaint pixel iff func(x, y, t) > threshold */
     int width;                  /**< sample width for flat-selector check; 0 uses default */
     int height;                 /**< sample height for flat-selector check; 0 uses default */
+    /* Optional periodic tile fast path. When tile is non-NULL and both tile
+     * dimensions are powers of two, raster spans consult this table directly
+     * (nonzero = repaint) and skip masked-out runs without calling func. */
+    const unsigned char* tile;
+    int tile_width;
+    int tile_height;
 } ps_repaint_mask;
 
 /**
