@@ -1,11 +1,12 @@
-# app_host 原生 API 参考（契约 v1 初版）
+# app_host 原生 API 参考（契约 v1）
 
-> 状态：**M0 契约冻结**（2026-12-28）。实施顺序与验收见 [plan-app-host-api.md](plan-app-host-api.md)。
+> 状态：**M0–M8 已落地（2026-12-28）**；M9 待实现接口见
+> [plan-app-host-api.md](plan-app-host-api.md) §4。
 > 本文是 `agave_app` 新应用接口的唯一参考：全局 `host`、manifest 能力、异步 broker、句柄与服务。
 > 旧 Electron 兼容层（`runtime/electron.js` / `runtime/view_bridge.js`）继续保留，形状与外部行为不变；
 > 其映射关系登记在本文 §11，后续只允许逐步改为复用本文定义的服务。
 
-## 1. 设计不变量（D1–D14）
+## 1. 设计不变量（D1–D15）
 
 | # | 决策 |
 |---|---|
@@ -23,6 +24,7 @@
 | D12 | 路径按 app id 隔离：`host.paths` 的 `data/cache/logs/temp/resources` 全在应用私有目录，`temp` 不用系统 `GetTempPathW`。 |
 | D13 | 兼容层建在同一套服务之上，可退役；兼容层不得反向决定新 API 形状。 |
 | D14 | 受信边界在 App Realm 而非 View：`main.js` 是应用自带受信代码，可 `require` Node 内置模块与随包原生模块（`host.native.load` 是规范入口与生命周期协调，不是防 main 沙箱）；安全边界靠 View 注入隔离、句柄权限与宿主来源判定。 |
+| D15 | **通用能力、agave 自有风格（总纲）**：接口按通用能力设计和抽象，命名与分组清晰稳定，由真实应用需求驱动增补；agave 是独立品牌，有自己的 API 风格形态，设计上不得有意拟合 Electron。Electron 兼容层只作为存量应用适配器，不得反向决定新 API 形状。 |
 
 ## 2. Manifest 与启动
 
@@ -43,6 +45,7 @@
   "version": "0.4.2",
   "apiVersion": 1,
   "main": "main.js",
+  "web": { "root": "web" },
   "singleInstance": false,
   "quitTimeoutMs": 5000,
   "window": {
@@ -54,25 +57,28 @@
     "backgroundColor": "#f3f3f3"
   },
   "capabilities": {
-    "window": ["current", "open"],
-    "paths": ["$DATA", "$LOGS", "$TEMP"],
+    "app": ["info", "quit"],
+    "window": ["state", "minimize", "maximize", "restore", "close", "open"],
+    "paths": ["data", "logs", "temp"],
     "secrets": true,
     "dialog": ["openFile", "openFolder"],
-    "fs": ["user-selected", "$DATA"],
-    "native": ["lanpreview.node"],
+    "fs": ["root", "list", "readText", "write", "mkdir", "rename", "remove"],
+    "native": ["native/lanpreview.node"],
     "lifecycle": ["before-quit", "second-instance"],
     "tasks": true,
     "log": true,
     "services": true,
     "shell": ["openExternal", "reveal", "getFileIcon"],
-    "clipboard": ["writeText"]
+    "clipboard": ["writeText"],
+    "web": ["route"]
   }
 }
 ```
 
 - `id`：必填，全局唯一应用标识；用于路径隔离、secrets AAD 与日志。
 - `main`：可省略；省略时不创建 App Realm 业务脚本，按 `window` 打开页面。
-- `window.entry`：必须是应用资源根内相对路径。
+- `window.entry`：必须是应用资源根内相对路径；配置 `web.root` 时还必须位于该目录内。
+- `web`（M10，可选）：`{ "root": "<相对目录>" }`。声明后应用页面由固定虚拟源 **`https://appassets.agave.invalid`** 托管：`web.root` 内静态文件由宿主直接返回（GET/HEAD、禁止目录列举与 reparse 越界、单文件 <=64 MiB），未命中的请求交给 App Realm `host.web.route`；顶层导航仅允许该虚拟源与 `about:blank`，旧应用（无 `web`）保持 `file://` 不变。需声明 `capabilities.web: ["route"]` 才能注册动态路由；该模式仅支持 `local` 视图后端，配置为非 local 时启动明确报错。
 - `window.minSize`：可选 `[width, height]`，整数且各 >=100；初始 `window.size` 小于最小值时抬到最小值。
 - `window.icon`：可选，应用资源根内相对路径，`.png` 或 `.ico`；用于窗口/任务栏/Alt-Tab 图标，非 PNG/ICO 或越界路径启动报错。
 - `window.backgroundColor`：可选 `#RRGGBB`，用于窗口背景与首帧前的空窗填充。
@@ -80,7 +86,7 @@
 - 新式应用启动时宿主按 manifest `id` 调用 `SetCurrentProcessExplicitAppUserModelID`（Windows 任务栏分组身份），不向应用暴露 API。
 - `singleInstance`：可选布尔，`true` 时通过 named mutex + 消息窗 `WM_COPYDATA` 唤醒首实例，第二次启动转发 `{args, cwd}` 后退出 0。
 - `quitTimeoutMs`：可选整数 1..60000，默认 5000；约束 `before-quit` 与任务等待的总超时，超时写 warn 后继续退出。
-- `capabilities`：按服务 / 方法声明；`true` 表示该服务 v1 全部方法；数组为白名单；未声明即未授权。`capabilities.native` 必须为文件白名单数组（相对 `.node` 路径），`true` 不授予原生加载权限。
+- `capabilities`：按服务 / 方法声明；`true` 表示该服务 v1 全部方法；数组为白名单，未声明即未授权。除 `services` 外，数组项是**方法名**：`paths: ["data","logs"]`、`fs: ["root","list","readText"]`、`window: ["state","open"]`、`lifecycle: ["before-quit"]` 等；不是路径、资源或事件名。`capabilities.services` 为 `true`、`["*"]`、`["service"]`、`["service.method"]` 或 `["service.event"]`。`capabilities.native` 必须为相对 `.node` 路径数组，`true` 不授予原生加载权限。
 - 解析必须使用递归 JSON 解析器并带行列定位，禁止继续用扁平 key 扫描。
 
 ## 3. Realm 与全局对象
@@ -125,17 +131,18 @@
 | `E_IO` | 文件/系统 IO 失败 |
 | `E_BUSY` | 资源忙（如模态对话框重入） |
 | `E_SERVICE` | main service handler 抛出未知错误 |
+| `E_TASK` | `host.tasks` handler 以非 Error 失败或任务失败兜底 |
 
 ## 5. 服务清单（v1）
 
 | 服务 | 方法 / 事件 | 说明 |
 |---|---|---|
-| `host.app` | `info()`、`quit()`、`on('second-instance')` | 应用信息、退出请求、第二实例唤醒（`singleInstance`） |
-| `host.window` | `current`（id/title/state、事件 `focus/blur/resize/minimize/maximize/enter-fullscreen/leave-fullscreen/closing`、`close/minimize/maximize/focus/setTitle`）；`open({entry,title,size,capabilities})` | 子窗口能力必须为 manifest 子集；`closing` 可异步确认/阻止/延迟 |
-| `host.paths` | `data/cache/logs/temp/resources` | 按 app id 隔离的私有目录，启动时创建并验可写 |
+| `host.app` | `info()`、`quit()`、属性 `args` / `singleInstance`、`on('second-instance')` | 应用信息、退出请求、第二实例唤醒（`singleInstance`） |
+| `host.window` | `current`（View 自有窗口句柄）；`open({entry,title,size,capabilities})`、`get(id)`、`list()`（`get/list` 仅 App Realm）。`WindowHandle`：`id`/`windowId`/`title`/`state`，方法 `getState/close/minimize/maximize/restore/focus/setTitle/setFullscreen/on`；事件 `focus/blur/resize/minimize/restore/maximize/unmaximize/enter-fullscreen/leave-fullscreen/title/closed/closing` | 子窗口能力必须为 manifest 子集（省略时继承 manifest）；`closing` 可异步确认/阻止/延迟；App Realm 中 `host.window.current` 为 `null`，编排子窗口通过 `open/get/list`。句柄方法内部自动携带目标窗口 id；窗口销毁后再调用任何句柄方法返回 `E_HANDLE_CLOSED`；`handle.on` 按 `payload.windowId` 过滤，只收本窗事件、不串窗；View 调 `get/list` 返回 `E_CAPABILITY`，View 只能操作自己的 `current`（及显式授权打开的子窗） |
+| `host.paths` | `data/cache/logs/temp/resources/app` | `data/cache/logs/temp/resources` 为按 app id 隔离的私有目录，启动时创建并验可写；**`resources` 是私有可写资源目录，不是应用包只读根**。`app()` 返回应用包根绝对路径（`app.manifest.json` 所在目录），capability `paths.app`，只读 |
 | `host.secrets` | `get/set/delete/has/clear` | 字符串值；缺失 `get` 返回 `null`；解密失败 `E_SECRET_DECRYPT` |
 | `host.dialog` | `openFile/openFolder/saveFile` | 取消 `{canceled:true}`；成功 `{canceled:false, handle}`；同一时刻仅一个模态对话框，重入 `E_BUSY` |
-| `host.fs` | `root(name)`；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`、`mkdir/remove/rename/move/copy`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change` |
+| `host.fs` | `root(name)`（`name` 取 `data/cache/logs/temp/resources/app`）；文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`、`mkdir/remove/rename/move/copy`（另可按相对路径 `readText/readBytes/write/append`） | 句柄根来源：dialog 或 `host.paths` 声明目录；拒绝 `..`/重解析点逃逸；关闭/窗口销毁后 `E_HANDLE_CLOSED`；目录 `watch(cb)` 返回退订函数并收到 `fs.change`。`root('app')` 为只读应用包根句柄：仅放行 `list/stat/readText/readBytes/watch`，`write/append/mkdir/remove/rename/move/copy` 返回 `E_CAPABILITY`（本地与 raw broker 双侧一致），仍走既有路径规范化与重解析点检查 |
 | `host.services` | `provide(name, impl)`（仅 App Realm）、`<name>.<method>`、`.on(event, fn)`、`dispose` | 应用私有模块（§7） |
 | `host.lifecycle` | `on('before-quit')`、`on('second-instance')` | 退出准备、等待、阻止；第二实例 argv/cwd |
 | `host.tasks` | `run/register/list/cancel/wait/on('progress')`（仅 App Realm） | 后台长任务登记、可取消、可等待；进度按任务合并最新值；退出时统一取消/等待 |
@@ -143,8 +150,15 @@
 | `host.native` | `load(name)`（仅 App Realm） | 返回 Promise<addon exports>；manifest `native` 文件白名单且位于应用目录内，路径/扩展名校验 |
 | `host.shell` | `openExternal(url)`、`reveal(path)`、`getFileIcon(path, {size?})` | 仅 http/https 外链；`reveal` 只接受本机盘符绝对路径，文件不存在返回 `false`，定位失败 `E_IO`；`getFileIcon` 的 `size` 为 8..512 逻辑像素（默认 32，返回 PNG data URL，路径不存在/无图标返回 `null`，非法参数 `E_BAD_ARG`）；三者均不读取文件内容 |
 | `host.clipboard` | `writeText(text) -> Promise<true>` | 非字符串 `E_BAD_ARG`，写入失败 `E_IO`；按方法声明 capability，如 `"clipboard": ["writeText"]` |
+| `host.web` | `origin`（只读，固定 `https://appassets.agave.invalid`，无 `web` 配置为 `null`）；`route(pattern, handler)`（仅 App Realm，capability `web.route`） | `pattern` 为 `/` 开头的精确路径或尾部 `/*` 前缀；精确优先、前缀取最长匹配；重复注册 `E_BUSY`，非法模式/处理器 `E_BAD_ARG`，View 或未声明能力 `E_CAPABILITY`；返回退订函数。`handler(req)` 收到 `{method,url,path,query,headers(小写键),body(Buffer)}`，可同步返回或返回 Promise，响应 `{status?,headers?,body?}`（`body` 支持 string/Buffer/Uint8Array）；请求体上限 1 MiB（413），响应体上限 8 MiB，默认超时 30s（504），未匹配 404，处理异常 500 |
 
 说明：`host.http` 明确不做（D11）；`host.notification/system` 等按真实样例需要再加入，每个方法必须有 capability 与拒绝测试。
+
+`WindowHandle` 生命周期（App Realm 多窗口编排）：
+- `open(opts)`、`get(id)`、`list()` 返回的句柄包装宿主窗口；`open` 结果保留 `id` 与 `windowId` 兼容字段（二者同值）。
+- `get(id)`：找不到窗口返回 `E_BAD_ARG`；窗口已销毁返回 `E_HANDLE_CLOSED`。`list()` 只枚举存活窗口，已销毁窗口不出现在列表中。
+- 句柄不持有额外资源；窗口销毁后句柄对象仍可被引用，但任何方法调用先经本地关闭守卫，再由 broker 复核，返回 `E_HANDLE_CLOSED`。
+- 句柄事件按 `payload.windowId` 归属：`handle.on` 只回调本窗事件；App Realm 的 `host.window.on` 收到全部窗口事件，自行按 `windowId` 过滤。
 
 `host.fs` 目录变更契约（仅目录句柄，每个方法须在 manifest `fs` 能力中显式声明，如 `"fs": ["root","list","mkdir","rename"]` 或 `fs: true`）：
 - `mkdir(rel)`：创建单个目录（父目录必须已存在且已授权），成功返回该目录 `stat`；已存在或父目录缺失 `E_IO`。
@@ -152,6 +166,7 @@
 - `copy(srcRel, dstRel)`：递归复制文件/目录树，目标不得已存在；成功返回目标 `stat`；复制失败清理已创建的部分目标；不能复制到自身后代。
 - `remove(rel)`：递归删除文件/目录树，成功返回 `true`；目标不存在 `E_IO`。
 - 以上均拒绝授权根本身（`E_CAPABILITY`）、绝对路径/盘符/`..`/越界；源、目标父链或待删/待复制树内出现重解析点（junction/symlink）时返回 `E_CAPABILITY` 且不跟随、不删除链接之外的内容；句柄关闭后 `E_HANDLE_CLOSED`。
+- `root('app')` 句柄对应应用包根（`host.paths.app()` 返回的目录），为只读句柄：仅 `list/stat/readText/readBytes/watch/close/unwatch` 可用，其余变更方法一律 `E_CAPABILITY`；包根不随包修改，读取/复制随包资源由 App Realm 经 Node `fs` 完成。
 
 ## 6. Broker 传输原语
 
@@ -246,6 +261,7 @@ running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) �
 - 顶层导航前裁决：初始导航、`location.href`/链接/`history`、HTTP 重定向目标；拒绝时不发起网络请求并记日志。
 - 弹窗 `on_new_window`：异步投递到 UI 线程，不阻塞引擎线程；弹窗默认不注入 `host`、不继承父能力。
 - 无 main 模式：`appEngine == NULL` 时宿主可正常开窗、跑消息循环并按窗口生命周期退出（修复 `pumpApp` 空引擎分支）。
+- 应用虚拟源（M10）：引擎增加按 origin 匹配的虚拟源注册表（`agave_webview_register_origin/unregister_origin/complete_origin`），在 native 网络后端的 `ResourceHandleManager::add()` 与 `loadResourceSynchronously()` 中于出网前拦截（主文档/子资源/fetch/XHR/同步 XHR），命中后不发网络请求；同步静态响应或异步路由均经同一 `ResourceHandle` 交付，取消/退出清理挂起项。仅接受规范化后为 `https://<host>.invalid` 的源；未注册源仍走原网络路径。`fetch` shim 同步补齐响应头读取、自定义请求头与 Uint8Array/ArrayBuffer 请求体。
 
 已知基线问题（2026-12-28 M0.5 实测发现，独立于按 view 注入）：同一进程内第二个 view 启动 `Worker` 时存在偶发崩溃（`antjsb!antb_retain_at`）或 Worker 消息丢失；当前门控夹具由 A 视图覆盖 Worker 无注入、B 视图覆盖顶层注入与同源 iframe 隔离，该问题留待引擎专项修复，不阻塞 M0.5 其余门控。
 
@@ -256,7 +272,7 @@ running → quitting(before-quit) → waiting-tasks(取消 + 超时倒计时) �
 - 原子写入 + 单进程串行化；篡改/解密失败返回 `E_SECRET_DECRYPT` 并保留损坏文件供诊断，不静默清空；
 - 旧 Electron `safeStorage` 保持原 DPAPI 路径，不强制迁移。
 
-`host.paths` 各目录均在按 app id 隔离的应用私有根下（`SHGetKnownFolderPath` + appId；测试可覆盖根目录）；不出现 `%TEMP%\agave_app.log`。
+`host.paths` 各目录均在按 app id 隔离的应用私有根下（`SHGetKnownFolderPath` + appId；测试可覆盖根目录）；不出现 `%TEMP%\agave_app.log`。`resources` 是私有可写资源目录；应用包只读根目录（manifest/web/native 所在目录）经 `host.paths.app()` 返回路径、`host.fs.root('app')` 返回只读句柄（M9.1）。
 
 ## 11. Electron 兼容层映射表（现状）
 

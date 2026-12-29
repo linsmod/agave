@@ -323,6 +323,63 @@ AGW_API void agave_webview_cancel_download(AgaveWebView* view, int id);
 /* Process-wide net log / debug switches (optional, call before create). */
 AGW_API void agave_webview_set_log(const char* path_or_null);
 
+/* ---- virtual app origin (generic resource interception) ------------------
+ *
+ * A virtual origin is a synthetic https origin (scheme https, host ending in
+ * ".invalid") hosted by the application. Requests for that origin are offered
+ * to the registered handler on the engine thread before any network request is
+ * made, covering the main document, subresources, iframes, fetch/XHR and sync
+ * XHR. Other origins continue through the normal network stack unchanged.
+ *
+ * Handler return values:
+ *   0  decline: continue with the normal network path
+ *   1  handled synchronously: fill `sync_response` before returning
+ *   2  pending: answer later from any thread with
+ *      agave_webview_complete_origin(request->id, &response)
+ *
+ * Header arrays are borrowed for the duration of the call. Response bodies may
+ * be binary (body_length bytes at body); the first implementation caps a
+ * response at 64 MiB. Register/unregister are process-wide and thread safe.
+ */
+typedef struct AgaveOriginHeader {
+    const char* name;
+    const char* value;
+} AgaveOriginHeader;
+
+typedef struct AgaveOriginRequest {
+    unsigned long long id;
+    const char* method;
+    const char* url;
+    const AgaveOriginHeader* headers;
+    int header_count;
+    const unsigned char* body;
+    unsigned long long body_length;
+} AgaveOriginRequest;
+
+typedef struct AgaveOriginResponse {
+    int status;
+    const char* status_text;
+    const AgaveOriginHeader* headers;
+    int header_count;
+    const unsigned char* body;
+    unsigned long long body_length;
+} AgaveOriginResponse;
+
+typedef int (*AgaveOriginRequestHandler)(const AgaveOriginRequest* request,
+                                         AgaveOriginResponse* sync_response,
+                                         void* user);
+
+/* Returns 1 on success, 0 for invalid/duplicate origin or handler. */
+AGW_API int agave_webview_register_origin(const char* origin,
+                                          AgaveOriginRequestHandler handler,
+                                          void* user);
+AGW_API void agave_webview_unregister_origin(const char* origin);
+
+/* Completes a pending request created by handler return 2. Returns 1 when the
+ * request was still pending, 0 when it was cancelled/unknown. */
+AGW_API int agave_webview_complete_origin(unsigned long long request_id,
+                                          const AgaveOriginResponse* response);
+
 #ifdef __cplusplus
 }
 #endif

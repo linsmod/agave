@@ -173,6 +173,20 @@ bool validateManifestObject(const Json& root, HostManifest* out, std::string* er
         }
     }
 
+    if (const Json* web = root.find("web")) {
+        if (!web->isObject())
+            return fail(error, "web must be an object");
+        const Json* rootDir = web->find("root");
+        if (!rootDir || !rootDir->isString() || rootDir->string.empty())
+            return fail(error, "web.root is required and must be a relative directory path");
+        std::string normRoot;
+        std::string why;
+        if (!normalizeRelativeEntry(rootDir->string, &normRoot, &why))
+            return fail(error, "web.root: " + why);
+        out->webRoot = normRoot;
+        out->hasWeb = true;
+    }
+
     if (const Json* window = root.find("window")) {
         if (!window->isObject())
             return fail(error, "window must be an object");
@@ -183,6 +197,18 @@ bool validateManifestObject(const Json& root, HostManifest* out, std::string* er
         std::string why;
         if (!normalizeRelativeEntry(entry->string, &norm, &why))
             return fail(error, "window.entry: " + why);
+        if (out->hasWeb) {
+            std::string lowEntry = norm;
+            std::string lowRoot = out->webRoot;
+            for (size_t i = 0; i < lowEntry.size(); ++i)
+                lowEntry[i] = (char)tolower((unsigned char)lowEntry[i]);
+            for (size_t i = 0; i < lowRoot.size(); ++i)
+                lowRoot[i] = (char)tolower((unsigned char)lowRoot[i]);
+            if (lowEntry.size() <= lowRoot.size() + 1 ||
+                lowEntry.compare(0, lowRoot.size(), lowRoot) != 0 ||
+                lowEntry[lowRoot.size()] != '/')
+                return fail(error, "window.entry must be inside web.root when web is configured");
+        }
         out->windowEntry = norm;
         out->hasWindow = true;
 

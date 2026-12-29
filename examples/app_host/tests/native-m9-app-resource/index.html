@@ -1,0 +1,141 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M9 App Resource</title></head>
+<body>
+<h1>native-m9-app-resource</h1>
+<script>
+(function () {
+  var R = { errors: [], steps: {} };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  function record(name, e) { R.errors.push(name + ':' + codeOf(e)); }
+  function codeResult(p) {
+    return p.then(function () { return 'resolved'; }, function (e) { return codeOf(e); });
+  }
+
+  var root = null;
+
+  function steps0() {
+    return host.paths.app().then(function (p) {
+      R.steps.appPath = p;
+      return host.fs.root('app');
+    }).then(function (h) {
+      root = h;
+      R.steps.rootKind = h.kind;
+      R.steps.rootName = h.name;
+      R.steps.rootReadOnly = h.readOnly;
+      return h.list();
+    }).then(function (entries) {
+      R.steps.listNames = (entries || []).map(function (e) { return e.name; });
+    }, function (e) { record('root', e); });
+  }
+
+  function stepsRead() {
+    if (!root) return;
+    return root.readText('assets/hello.txt').then(function (t) {
+      R.steps.helloText = t;
+      return root.readBytes('assets/db/tvboxo.db');
+    }).then(function (bytes) {
+      R.steps.dbSize = bytes.length;
+      var sum = 0;
+      for (var i = 0; i < bytes.length; i++) sum = (sum + bytes[i]) >>> 0;
+      R.steps.dbSum = sum;
+      return root.stat('assets/hello.txt');
+    }).then(function (st) {
+      R.steps.helloStatKind = st && st.kind;
+    }, function (e) { record('read', e); });
+  }
+
+  function stepsMutateLocal() {
+    if (!root) return;
+    return codeResult(root.write('assets/evil.txt', 'x')).then(function (c) {
+      R.steps.writeCode = c;
+      return codeResult(root.append('assets/hello.txt', 'x'));
+    }).then(function (c) {
+      R.steps.appendCode = c;
+      return codeResult(root.mkdir('assets/evil-dir'));
+    }).then(function (c) {
+      R.steps.mkdirCode = c;
+      return codeResult(root.remove('assets/hello.txt'));
+    }).then(function (c) {
+      R.steps.removeCode = c;
+      return codeResult(root.rename('assets/hello.txt', 'assets/renamed.txt'));
+    }).then(function (c) {
+      R.steps.renameCode = c;
+      return codeResult(root.move('assets/hello.txt', 'assets/moved.txt'));
+    }).then(function (c) {
+      R.steps.moveCode = c;
+      return codeResult(root.copy('assets/hello.txt', 'assets/copied.txt'));
+    }).then(function (c) {
+      R.steps.copyCode = c;
+    }, function (e) { record('mutate-local', e); });
+  }
+
+  function stepsMutateRaw() {
+    if (!root) return;
+    var id = root.id;
+    return codeResult(host.__test.rawCall('fs', 'write',
+      [id, 'assets/evil2.txt', { value: 'e30=', encoding: 'base64' }])).then(function (c) {
+      R.steps.rawWriteCode = c;
+      return codeResult(host.__test.rawCall('fs', 'mkdir', [id, 'assets/evil-dir2']));
+    }).then(function (c) {
+      R.steps.rawMkdirCode = c;
+      return codeResult(host.__test.rawCall('fs', 'remove', [id, 'assets/hello.txt']));
+    }).then(function (c) {
+      R.steps.rawRemoveCode = c;
+      return codeResult(host.__test.rawCall('fs', 'rename',
+        [id, 'assets/hello.txt', 'assets/renamed2.txt']));
+    }).then(function (c) {
+      R.steps.rawRenameCode = c;
+      return codeResult(host.__test.rawCall('fs', 'move',
+        [id, 'assets/hello.txt', 'assets/moved2.txt']));
+    }).then(function (c) {
+      R.steps.rawMoveCode = c;
+      return codeResult(host.__test.rawCall('fs', 'copy',
+        [id, 'assets/hello.txt', 'assets/copied2.txt']));
+    }).then(function (c) {
+      R.steps.rawCopyCode = c;
+    }, function (e) { record('mutate-raw', e); });
+  }
+
+  function stepsEscape() {
+    if (!root) return;
+    return codeResult(root.readText('../outside.txt')).then(function (c) {
+      R.steps.dotDotCode = c;
+      return codeResult(root.readText('C:/Windows/win.ini'));
+    }).then(function (c) {
+      R.steps.driveCode = c;
+      return codeResult(root.readText('/Windows/win.ini'));
+    }).then(function (c) {
+      R.steps.absoluteCode = c;
+      return codeResult(root.readText('assets/link/secret.txt'));
+    }).then(function (c) {
+      R.steps.junctionCode = c;
+      return root.list();
+    }).then(function (entries) {
+      R.steps.finalNames = (entries || []).map(function (e) { return e.name; });
+    }, function (e) { record('escape', e); });
+  }
+
+  function stepsResources() {
+    return host.paths.resources().then(function (p) {
+      R.steps.resources = p;
+    }, function (e) { record('resources', e); });
+  }
+
+  function finish() { return host.__test.report('m9-app-resource', R); }
+
+  var p = Promise.resolve();
+  p = p.then(steps0);
+  p = p.then(stepsRead);
+  p = p.then(stepsMutateLocal);
+  p = p.then(stepsMutateRaw);
+  p = p.then(stepsEscape);
+  p = p.then(stepsResources);
+  p.then(finish, function (e) {
+    R.errors.push('fatal:' + codeOf(e));
+    return finish();
+  }).then(function () { host.app.quit(); }, function () { host.app.quit(); });
+})();
+</script>
+</body>
+</html>

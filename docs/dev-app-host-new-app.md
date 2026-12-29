@@ -76,12 +76,13 @@ build-zig-native\agave_app.exe examples\app_host\hello-native
 | `id` / `name` / `version` / `apiVersion` | 必填；`apiVersion` 目前为 `1`。`id` 也用于私有路径隔离和 Windows AppUserModelId，并直接作为数据目录名；应用自行选择，但不能包含路径分隔符 |
 | `main` | 可选；省略 = 只有页面（View-only），有 `main.js` = 同时启动 App Realm |
 | `singleInstance` / `quitTimeoutMs` | 可选；单实例唤醒、退出等待总超时（默认 5000ms） |
-| `window.entry` | 必填；必须是应用资源根内的相对路径 |
+| `window.entry` | 必填；必须是应用资源根内的相对路径；配置 `web.root` 时还必须位于该目录内 |
+| `web.root` | 可选；声明后启用应用虚拟源，页面从固定 `https://appassets.agave.invalid` 加载该目录内静态文件（如 `"web": {"root": "web"}`、入口 `web/index.html`），动态接口用 App Realm 的 `host.web.route('/api/*', fn)` 并声明 `"web": ["route"]`；无 `web` 字段的旧应用仍走 `file://` |
 | `window.title` / `size` | 标题与初始大小；`size` 要求整数且各 >= 100 |
 | `window.minSize` | 可选 `[w, h]`，整数 >= 100；初始尺寸不足时抬到最小值 |
 | `window.icon` | 可选，资源根内相对路径的 `.png`/`.ico` |
 | `window.backgroundColor` | 可选 `#RRGGBB`，用于窗口背景和首帧前填充 |
-| `capabilities` | 按服务/方法授权；`true` 表示该服务 v1 全部方法，数组是方法白名单；未声明一律 `E_CAPABILITY` |
+| `capabilities` | 按服务/方法授权；`true` 表示该服务 v1 全部方法，数组是方法白名单；未声明一律 `E_CAPABILITY`。数组项写方法名（如 `paths: ["data","logs"]`、`fs: ["root","list"]`、`window: ["state","open"]`）；`services` 支持 `"*"`/`"service"`/`"service.method"`/`"service.event"`；`native` 必须是相对 `.node` 路径数组，`true` 不授予原生加载权限 |
 
 注意：
 
@@ -106,7 +107,8 @@ build-zig-native\agave_app.exe examples\app_host\hello-native
   "services": ["demo"],
   "native": ["native/demo.node"],
   "tasks": true,
-  "lifecycle": ["before-quit"]
+  "lifecycle": ["before-quit"],
+  "web": ["route"]
 }
 ```
 
@@ -186,15 +188,17 @@ const off = host.services.demo.on('progress', (p) => { /* ... */ });
   窗口会在加载完成且首帧就绪后出现（最长 1.5 秒兜底）。
 - **关闭拦截**：`host.window.current.on('closing', ev => ...)` 可同步/异步阻止或延迟关闭；
   最后一个窗口关闭后宿主进入退出流程。
+- **多窗口编排（仅 App Realm）**：`main.js` 里 `host.window.open(opts)` 返回 `WindowHandle`，`host.window.get(id)` / `host.window.list()` 也只在 App Realm 可用；句柄方法 `getState/minimize/maximize/restore/focus/setTitle/setFullscreen/close/on` 内部自动携带目标窗口 id，窗口销毁后再调用返回 `E_HANDLE_CLOSED`，`handle.on` 只收本窗事件。View 不能调 `get/list`，只能操作自己的 `current`；子窗口 `capabilities` 必须是 manifest 子集。
 - **资源路径**：`window.entry`、`window.icon`、`host.window.open` 的 `entry` 都是应用资源根内相对路径；
   绝对路径、盘符、`..`、URL 会被拒绝。
-- **文件访问**：不能在页面里 `require('fs')`；用 `host.dialog` 选文件后拿句柄，或通过 `host.paths` 声明根 +
-  `host.fs` 操作；需要任意路径 metadata 时才用 `host.shell.reveal/getFileIcon`（不读文件内容）。
+- **同源页面 API（M10 虚拟源）**：推荐在 manifest 写 `"web": {"root": "web"}`、入口 `web/index.html`，页面从 `https://appassets.agave.invalid/` 加载，直接 `fetch('/api/...')`，不需要 `file://`、环回端口或页面垫片；`main.js` 在 App Realm 用 `host.web.route('/api/*', async (req) => ({status, headers, body}))` 注册同源接口（需在 manifest 声明 `"web": ["route"]`）。请求体上限 1 MiB、响应体上限 8 MiB、路由默认 30s 超时；静态文件单文件上限 64 MiB，禁止目录列举和越界/重解析点。该模式仅支持 local 视图后端（`AGB_VIEW_BACKEND=process` 会启动报错）。
+- **文件访问**：不能在页面里 `require('fs')`；用 `host.dialog` 选文件后拿句柄，或通过 `host.fs.root(name)`（`name` 取 `data/cache/logs/temp/resources/app`）操作，并在 manifest 的 `fs` 方法白名单声明所用方法（`root/list/readText/readBytes/write/append/stat/watch/mkdir/remove/rename/move/copy`）；需要任意路径 metadata 时才用 `host.shell.reveal/getFileIcon`（不读文件内容）。`host.paths.resources()` 是应用私有可写目录，不是随包目录；随包只读根用 `host.paths.app()` 拿包根路径、`host.fs.root('app')` 拿只读句柄，需在 manifest 声明 `"paths": ["app"]` 与 `"fs": ["root", "list", "readText", "readBytes", "stat"]`；包根句柄仅放行只读方法，写/追加/`mkdir/remove/rename/move/copy` 返回 `E_CAPABILITY`。
 
 ## 5. 数据、日志与凭据
 
 - `host.paths.data()/cache()/logs()/temp()/resources()` 返回按 app `id` 隔离的私有目录，
   默认根为 `%LOCALAPPDATA%\<id>\`（不插入框架名）；`AGAVE_HOST_PATHS_ROOT` 可覆盖根目录（测试/开发用）。
+  `resources` 是私有可写资源目录，不是随包只读目录；随包只读根为 `host.paths.app()`，对应句柄 `host.fs.root('app')` 只读。
   现有旧路径下的数据不做自动迁移。
 - 宿主自身日志为 `<logs>\host.log`；应用日志用 `host.log.info/warn/error` 写到
   `<logs>\<id>.log`，两者分离。

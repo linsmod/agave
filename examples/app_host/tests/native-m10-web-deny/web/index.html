@@ -1,0 +1,31 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>M10 Web Deny</title></head>
+<body>
+<h1>m10-web-deny-view</h1>
+<script>
+(function () {
+  var R = {
+    realm: host.realm,
+    origin: host.web.origin,
+    host: window.location.host,
+    localCode: null,
+    rawCode: null
+  };
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+  try { host.web.route('/x', function () {}); R.localCode = 'resolved'; }
+  catch (e) { R.localCode = codeOf(e); }
+  host.__test.rawCall('web', 'route', ['/x', null]).then(function () {
+    R.rawCode = 'resolved';
+    return finish();
+  }, function (e) {
+    R.rawCode = codeOf(e);
+    return finish();
+  });
+  function finish() {
+    return host.__test.report('m10-web-deny-view', R).then(function () {
+      setTimeout(function () { host.app.quit(); }, 100);
+    });
+  }
+})();
+</script>
+</body></html>

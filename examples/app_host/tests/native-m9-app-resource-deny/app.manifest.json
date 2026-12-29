@@ -1,0 +1,16 @@
+{
+  "id": "native-m9-app-resource-deny",
+  "name": "Native M9 App Resource Deny",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "window": {
+    "entry": "index.html",
+    "title": "M9 App Resource Deny",
+    "size": [420, 260]
+  },
+  "capabilities": {
+    "app": true,
+    "paths": ["data"],
+    "fs": ["list"]
+  }
+}

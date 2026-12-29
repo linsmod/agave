@@ -1,0 +1,20 @@
+{
+  "id": "native-m10-web-deny",
+  "name": "Native M10 Web Deny",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "web": {
+    "root": "web"
+  },
+  "window": {
+    "entry": "web/index.html",
+    "title": "M10 Web Deny",
+    "size": [480, 300]
+  },
+  "capabilities": {
+    "app": true,
+    "paths": ["data"],
+    "log": ["warn"]
+  }
+}

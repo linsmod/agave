@@ -990,6 +990,7 @@ struct AppWindow {
     LONG savedExStyle = 0;
     RECT savedRect = { 0, 0, 0, 0 };
     std::string title;
+    bool titleExplicit = false;
     std::string iconPath;
     HICON hIcon = NULL;
     bool hasBackgroundColor = false;
@@ -1041,6 +1042,7 @@ struct FsHandle {
     std::string rootCanon;    /* canonical \\?\ path used for escape checks */
     std::string displayPath;  /* user-facing absolute path */
     std::string name;
+    bool readOnly = false;     /* package root handle: mutations rejected */
     bool closed = false;
     bool watching = false;
     bool watchPrimed = false;
@@ -1079,6 +1081,11 @@ struct PendingServiceEvent {
     bool coalesce = false;
 };
 
+struct PendingWebRoute {
+    unsigned long long id = 0;
+    DWORD deadline = 0;
+};
+
 enum QuitState {
     QuitRunning = 0,
     QuitQuitting = 1,
@@ -1100,6 +1107,16 @@ struct AppState {
 
     bool newStyle = false;
     bool hostTestApi = false;
+
+    /* Virtual app origin (M10): manifest web.root hosted at this fixed origin
+     * through the engine's virtual-origin hook; static files first, then
+     * App Realm host.web routes. */
+    bool webEnabled = false;
+    std::string webRootDir;
+    std::string webOrigin;
+    DWORD uiThreadId = 0;
+    std::vector<PendingWebRoute> pendingWebRoutes;
+
     apphost::HostManifest manifest;
     std::deque<BrokerInboxItem> brokerInbox;
     std::vector<PendingBrokerTask> pendingBrokerTasks;
@@ -1155,6 +1172,474 @@ static void invalidateWindowFsResources(int windowId);
 static void invalidateWindowServiceResources(int windowId);
 static bool windowCapabilityAllows(const AppWindow* w, const std::string& module,
                                    const std::string& method);
+
+/* ------------------------------------------------------------------------- */
+/* virtual app origin: static hosting + route hand-off (M10)                  */
+/* ------------------------------------------------------------------------- */
+
+static const char kVirtualOrigin[] = "https://appassets.agave.invalid";
+#define WM_AGAVE_WEB_REQUEST (WM_APP + 0x120)
+
+static std::string lowerAsciiString(const std::string& s)
+{
+    std::string out = s;
+    for (size_t i = 0; i < out.size(); ++i)
+        out[i] = (char)tolower((unsigned char)out[i]);
+    return out;
+}
+
+static bool isEntryInsideWebRoot(const std::string& entryRel)
+{
+    if (!g.manifest.hasWeb)
+        return true;
+    std::string e = lowerAsciiString(entryRel);
+    std::string r = lowerAsciiString(g.manifest.webRoot);
+    if (e.size() <= r.size() + 1)
+        return false;
+    return e.compare(0, r.size(), r) == 0 && e[r.size()] == '/';
+}
+
+static std::string percentEncodeUrlPath(const std::string& path)
+{
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (size_t i = 0; i < path.size(); ++i) {
+        unsigned char c = (unsigned char)path[i];
+        bool keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                    c == '.' || c == '~' || c == '/';
+        if (keep) {
+            out.push_back((char)c);
+        } else {
+            out.push_back('%');
+            out.push_back(hex[(c >> 4) & 15]);
+            out.push_back(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+static std::string virtualUrlForEntry(const std::string& entryRel)
+{
+    std::string rel = entryRel;
+    if (g.manifest.hasWeb) {
+        std::string low = lowerAsciiString(entryRel);
+        std::string root = lowerAsciiString(g.manifest.webRoot);
+        if (low.size() > root.size() + 1 && low.compare(0, root.size(), root) == 0 &&
+            low[root.size()] == '/')
+            rel = entryRel.substr(root.size() + 1);
+    }
+    if (rel.empty())
+        rel = "index.html";
+    std::string origin = g.webOrigin.empty() ? std::string(kVirtualOrigin) : g.webOrigin;
+    return origin + "/" + percentEncodeUrlPath(rel);
+}
+
+/* Maps an absolute local file path inside web.root to a virtual-origin URL.
+ * Returns false when the path escapes the web root (symlinks/junctions are
+ * resolved by the canonical prefix check). */
+static bool virtualUrlForLocalFile(const std::string& localPath, std::string* out)
+{
+    if (!g.webEnabled || g.webRootDir.empty())
+        return false;
+    std::string canon = canonicalPathLower(localPath);
+    std::string root = canonicalPathLower(g.webRootDir);
+    if (canon.size() <= root.size() || root.empty() ||
+        canon.compare(0, root.size(), root) != 0)
+        return false;
+    if (canon[root.size()] != '/' && canon[root.size()] != '\\')
+        return false;
+    std::string rel = canon.substr(root.size() + 1);
+    std::string origin = g.webOrigin.empty() ? std::string(kVirtualOrigin) : g.webOrigin;
+    *out = origin + "/" + percentEncodeUrlPath(rel);
+    return true;
+}
+
+/* True when url is an absolute https URL whose origin is the fixed virtual
+ * origin (explicit default port :443 is accepted and normalized). */
+static bool isUrlOnVirtualOrigin(const char* url)
+{
+    if (!url || !url[0])
+        return false;
+    std::string u(url);
+    size_t sep = u.find("://");
+    if (sep == std::string::npos)
+        return false;
+    if (lowerAsciiString(u.substr(0, sep)) != "https")
+        return false;
+    size_t authStart = sep + 3;
+    size_t authEnd = u.find_first_of("/?#", authStart);
+    std::string authority = authEnd == std::string::npos ? u.substr(authStart)
+                                                         : u.substr(authStart, authEnd - authStart);
+    if (authority.empty() || authority.find('@') != std::string::npos)
+        return false;
+    std::string lower = lowerAsciiString(authority);
+    if (lower == "appassets.agave.invalid:443")
+        lower = "appassets.agave.invalid";
+    return lower == "appassets.agave.invalid";
+}
+
+static bool parseWebRequestTarget(const std::string& url, std::string* path,
+                                  std::string* query)
+{
+    size_t sep = url.find("://");
+    if (sep == std::string::npos)
+        return false;
+    size_t slash = url.find('/', sep + 3);
+    std::string p = "/";
+    std::string q;
+    if (slash != std::string::npos) {
+        size_t hash = url.find('#', slash);
+        size_t qmark = url.find('?', slash);
+        if (qmark != std::string::npos && (hash == std::string::npos || qmark < hash)) {
+            size_t pend = hash == std::string::npos ? url.size() : hash;
+            p = url.substr(slash, qmark - slash);
+            q = url.substr(qmark + 1, pend - qmark - 1);
+        } else {
+            size_t pend = hash == std::string::npos ? url.size() : hash;
+            p = url.substr(slash, pend - slash);
+        }
+    } else {
+        size_t qmark = url.find('?', sep + 3);
+        if (qmark != std::string::npos) {
+            size_t hash = url.find('#', qmark);
+            size_t pend = hash == std::string::npos ? url.size() : hash;
+            q = url.substr(qmark + 1, pend - qmark - 1);
+        }
+    }
+    if (p.empty())
+        p = "/";
+    if (p[0] != '/')
+        p = "/" + p;
+    if (path)
+        *path = p;
+    if (query)
+        *query = q;
+    return true;
+}
+
+static const char* webMimeTypeForPath(const std::string& path)
+{
+    size_t dot = path.rfind('.');
+    std::string ext = dot == std::string::npos ? std::string() : path.substr(dot + 1);
+    ext = lowerAsciiString(ext);
+    if (ext == "html" || ext == "htm") return "text/html";
+    if (ext == "js" || ext == "mjs") return "application/javascript";
+    if (ext == "css") return "text/css";
+    if (ext == "json") return "application/json";
+    if (ext == "map") return "application/json";
+    if (ext == "png") return "image/png";
+    if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
+    if (ext == "gif") return "image/gif";
+    if (ext == "webp") return "image/webp";
+    if (ext == "svg") return "image/svg+xml";
+    if (ext == "ico") return "image/x-icon";
+    if (ext == "bmp") return "image/bmp";
+    if (ext == "txt") return "text/plain";
+    if (ext == "xml") return "text/xml";
+    if (ext == "pdf") return "application/pdf";
+    if (ext == "wasm") return "application/wasm";
+    if (ext == "ttf") return "font/ttf";
+    if (ext == "otf") return "font/otf";
+    if (ext == "woff") return "font/woff";
+    if (ext == "woff2") return "font/woff2";
+    if (ext == "mp3") return "audio/mpeg";
+    if (ext == "wav") return "audio/wav";
+    if (ext == "ogg") return "audio/ogg";
+    if (ext == "mp4") return "video/mp4";
+    if (ext == "webm") return "video/webm";
+    return "application/octet-stream";
+}
+
+enum WebStaticResult {
+    WebStaticFound = 0,
+    WebStaticForbidden = 1,
+    WebStaticNotFound = 2,
+    WebStaticError = 3
+};
+
+static const unsigned long long kWebStaticMaxBytes = 64ull * 1024ull * 1024ull;
+static const unsigned long long kWebRouteMaxRequestBytes = 1024ull * 1024ull;
+static const unsigned long long kWebRouteMaxResponseBytes = 8ull * 1024ull * 1024ull;
+
+/* Resolves a URL path inside web.root without ever following a reparse point
+ * or escaping the directory. Directories map to index.html; no listing. */
+static WebStaticResult webReadStatic(const std::string& rawPath, bool wantBody,
+                                     std::string* body, std::string* mime,
+                                     unsigned long long* length)
+{
+    body->clear();
+    mime->clear();
+    *length = 0;
+    if (!g.webEnabled || g.webRootDir.empty())
+        return WebStaticNotFound;
+
+    std::string decoded = percentDecode(rawPath);
+    if (decoded.empty())
+        decoded = "/";
+    if (decoded[0] != '/')
+        return WebStaticForbidden;
+    for (size_t i = 0; i < decoded.size(); ++i) {
+        unsigned char c = (unsigned char)decoded[i];
+        if (c < 0x20 || c == 0x7f || c == '\\' || c == ':' || c == '<' ||
+            c == '>' || c == '"' || c == '|' || c == '?' || c == '*')
+            return WebStaticForbidden;
+    }
+
+    bool endedSlash = decoded.size() > 1 && decoded.back() == '/';
+    std::vector<std::string> segs;
+    size_t pos = 1;
+    while (pos <= decoded.size()) {
+        size_t slash = decoded.find('/', pos);
+        std::string seg = slash == std::string::npos ? decoded.substr(pos)
+                                                     : decoded.substr(pos, slash - pos);
+        if (!seg.empty() && seg != ".") {
+            if (seg == "..")
+                return WebStaticForbidden;
+            if (seg.back() == '.' || seg.back() == ' ')
+                return WebStaticForbidden; /* Windows strips trailing dots/spaces */
+            segs.push_back(seg);
+        }
+        if (slash == std::string::npos)
+            break;
+        pos = slash + 1;
+    }
+    bool rootDir = segs.empty();
+    if (rootDir)
+        segs.push_back("index.html");
+
+    std::string rootWide = g.webRootDir;
+    DWORD rootAttr = GetFileAttributesW(utf8ToWide(rootWide).c_str());
+    if (rootAttr == INVALID_FILE_ATTRIBUTES || !(rootAttr & FILE_ATTRIBUTE_DIRECTORY))
+        return WebStaticNotFound;
+    if (rootAttr & FILE_ATTRIBUTE_REPARSE_POINT)
+        return WebStaticForbidden;
+
+    std::string cur = rootWide;
+    for (size_t i = 0; i < segs.size(); ++i) {
+        cur = joinPath(cur, segs[i]);
+        DWORD attr = GetFileAttributesW(utf8ToWide(cur).c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES)
+            return WebStaticNotFound;
+        if (attr & FILE_ATTRIBUTE_REPARSE_POINT)
+            return WebStaticForbidden;
+        bool last = i + 1 == segs.size();
+        if (!last) {
+            if (!(attr & FILE_ATTRIBUTE_DIRECTORY))
+                return WebStaticNotFound;
+        } else {
+            if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+                cur = joinPath(cur, "index.html");
+                attr = GetFileAttributesW(utf8ToWide(cur).c_str());
+                if (attr == INVALID_FILE_ATTRIBUTES)
+                    return WebStaticNotFound;
+                if (attr & FILE_ATTRIBUTE_REPARSE_POINT)
+                    return WebStaticForbidden;
+                if (attr & FILE_ATTRIBUTE_DIRECTORY)
+                    return WebStaticNotFound;
+            } else if (endedSlash && !rootDir) {
+                return WebStaticNotFound; /* "/file/" is not a directory */
+            }
+        }
+    }
+
+    std::string canon = canonicalPathLower(cur);
+    std::string rootCanon = canonicalPathLower(rootWide);
+    if (canon.empty() || rootCanon.empty() || canon.size() <= rootCanon.size() ||
+        canon.compare(0, rootCanon.size(), rootCanon) != 0 ||
+        (canon[rootCanon.size()] != '/' && canon[rootCanon.size()] != '\\'))
+        return WebStaticForbidden;
+
+    HANDLE h = CreateFileW(utf8ToWide(cur).c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return WebStaticNotFound;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(h, &size) || size.QuadPart < 0) {
+        CloseHandle(h);
+        return WebStaticError;
+    }
+    unsigned long long total = (unsigned long long)size.QuadPart;
+    if (total > kWebStaticMaxBytes) {
+        CloseHandle(h);
+        return WebStaticError;
+    }
+    if (wantBody && total > 0) {
+        body->resize((size_t)total);
+        size_t got = 0;
+        while (got < body->size()) {
+            DWORD chunk = 0;
+            DWORD want = (DWORD)((body->size() - got) > 65536 ? 65536 : (body->size() - got));
+            if (!ReadFile(h, &(*body)[got], want, &chunk, NULL) || chunk == 0) {
+                CloseHandle(h);
+                body->clear();
+                return WebStaticError;
+            }
+            got += chunk;
+        }
+    }
+    CloseHandle(h);
+    *length = total;
+    *mime = webMimeTypeForPath(cur);
+    return WebStaticFound;
+}
+
+struct WebOriginSyncStorage {
+    std::vector<std::string> names;
+    std::vector<std::string> values;
+    std::vector<AgaveOriginHeader> headers;
+    std::string body;
+};
+static thread_local WebOriginSyncStorage t_webSync;
+
+static void webFillSyncResponse(AgaveOriginResponse* resp, int status,
+                                const char* statusText,
+                                const std::vector<std::pair<std::string, std::string> >& headers,
+                                const std::string& body)
+{
+    t_webSync.names.clear();
+    t_webSync.values.clear();
+    t_webSync.headers.clear();
+    t_webSync.names.reserve(headers.size());
+    t_webSync.values.reserve(headers.size());
+    for (size_t i = 0; i < headers.size(); ++i) {
+        t_webSync.names.push_back(headers[i].first);
+        t_webSync.values.push_back(headers[i].second);
+    }
+    t_webSync.headers.reserve(headers.size());
+    for (size_t i = 0; i < headers.size(); ++i) {
+        AgaveOriginHeader h;
+        h.name = t_webSync.names[i].c_str();
+        h.value = t_webSync.values[i].c_str();
+        t_webSync.headers.push_back(h);
+    }
+    t_webSync.body = body;
+    resp->status = status;
+    resp->status_text = statusText;
+    resp->headers = t_webSync.headers.empty() ? NULL : &t_webSync.headers[0];
+    resp->header_count = (int)t_webSync.headers.size();
+    resp->body = t_webSync.body.empty()
+        ? NULL : reinterpret_cast<const unsigned char*>(t_webSync.body.data());
+    resp->body_length = (unsigned long long)t_webSync.body.size();
+}
+
+static void webFillTextResponse(AgaveOriginResponse* resp, int status,
+                                const char* statusText, const std::string& text)
+{
+    std::vector<std::pair<std::string, std::string> > headers;
+    headers.push_back(std::make_pair(std::string("Content-Type"),
+                                     std::string("text/plain; charset=utf-8")));
+    char len[32];
+    _snprintf(len, sizeof(len) - 1, "%u", (unsigned)text.size());
+    len[sizeof(len) - 1] = 0;
+    headers.push_back(std::make_pair(std::string("Content-Length"), std::string(len)));
+    headers.push_back(std::make_pair(std::string("Cache-Control"), std::string("no-cache")));
+    webFillSyncResponse(resp, status, statusText, headers, text);
+}
+
+struct WebOriginRequestData {
+    unsigned long long id = 0;
+    std::string method;
+    std::string url;
+    std::string path;
+    std::string query;
+    std::vector<std::pair<std::string, std::string> > headers;
+    std::string body;
+};
+
+/* Engine-thread callback for the registered virtual origin. Static files are
+ * answered synchronously here; everything else is posted to the UI thread so
+ * the App Realm can run a host.web.route handler asynchronously. */
+static int onVirtualOriginRequest(const AgaveOriginRequest* req,
+                                  AgaveOriginResponse* sync, void* user)
+{
+    (void)user;
+    if (!req || !sync || !req->url)
+        return 0;
+
+    std::string method = req->method && req->method[0] ? req->method : "GET";
+    std::string upperMethod = method;
+    for (size_t i = 0; i < upperMethod.size(); ++i)
+        upperMethod[i] = (char)toupper((unsigned char)upperMethod[i]);
+    std::string url(req->url);
+    std::string path, query;
+    if (!parseWebRequestTarget(url, &path, &query)) {
+        webFillTextResponse(sync, 400, "Bad Request", "Bad Request");
+        return 1;
+    }
+
+    if (upperMethod == "GET" || upperMethod == "HEAD") {
+        std::string body, mime;
+        unsigned long long length = 0;
+        WebStaticResult sr = webReadStatic(path, upperMethod == "GET", &body, &mime, &length);
+        if (sr == WebStaticFound) {
+            std::vector<std::pair<std::string, std::string> > headers;
+            headers.push_back(std::make_pair(std::string("Content-Type"), mime));
+            char len[32];
+            _snprintf(len, sizeof(len) - 1, "%llu", length);
+            len[sizeof(len) - 1] = 0;
+            headers.push_back(std::make_pair(std::string("Content-Length"), std::string(len)));
+            headers.push_back(std::make_pair(std::string("Cache-Control"), std::string("no-cache")));
+            webFillSyncResponse(sync, 200, "OK", headers,
+                                upperMethod == "GET" ? body : std::string());
+            return 1;
+        }
+        if (sr == WebStaticForbidden) {
+            webFillTextResponse(sync, 403, "Forbidden", "Forbidden");
+            return 1;
+        }
+        if (sr == WebStaticError) {
+            webFillTextResponse(sync, 500, "Internal Server Error",
+                                "Static resource unavailable");
+            return 1;
+        }
+    }
+
+    if (req->body_length > kWebRouteMaxRequestBytes) {
+        webFillTextResponse(sync, 413, "Payload Too Large", "Payload Too Large");
+        return 1;
+    }
+    if (!g.newStyle || !g.appEngine) {
+        webFillTextResponse(sync, 404, "Not Found", "Not Found");
+        return 1;
+    }
+
+    WebOriginRequestData* data = new WebOriginRequestData();
+    data->id = req->id;
+    data->method = method;
+    data->url = url;
+    data->path = path;
+    data->query = query;
+    if (req->headers) {
+        for (int i = 0; i < req->header_count; ++i) {
+            std::string name = req->headers[i].name ? lowerAsciiString(req->headers[i].name) : "";
+            std::string value = req->headers[i].value ? req->headers[i].value : "";
+            if (!name.empty()) {
+                bool replaced = false;
+                for (size_t k = 0; k < data->headers.size(); ++k) {
+                    if (data->headers[k].first == name) {
+                        data->headers[k].second = value;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced)
+                    data->headers.push_back(std::make_pair(name, value));
+            }
+        }
+    }
+    if (req->body && req->body_length)
+        data->body.assign(reinterpret_cast<const char*>(req->body), (size_t)req->body_length);
+
+    if (!g.uiThreadId ||
+        !PostThreadMessageW(g.uiThreadId, WM_AGAVE_WEB_REQUEST, 0, (LPARAM)data)) {
+        delete data;
+        webFillTextResponse(sync, 500, "Internal Server Error", "Cannot reach app host");
+        return 1;
+    }
+    return 2;
+}
 
 static AppWindow* findWindow(int id)
 {
@@ -1309,6 +1794,11 @@ static void onViewTitle(AgaveWebView* view, const char* title, void* user)
     (void)view;
 
     if (!w || !title || !title[0])
+        return;
+
+    /* Once the app/host has set an explicit window title, a late document-title
+       callback must not clobber it. */
+    if (w->titleExplicit)
         return;
 
     w->title = title;
@@ -1507,7 +1997,14 @@ static int onNewStyleBeforeNavigate(AgaveWebView* view, const char* url,
     AppWindow* w = (AppWindow*)user;
     (void)view;
 
-    if (isUrlInsideAppRoot(url, g.appDir))
+    bool allowed = false;
+    if (g.manifest.hasWeb) {
+        allowed = isUrlOnVirtualOrigin(url) ||
+                  (url && strcmp(url, "about:blank") == 0);
+    } else {
+        allowed = isUrlInsideAppRoot(url, g.appDir);
+    }
+    if (allowed)
         return 1;
 
     appLog("[nav] rejected by host: %s (window=%d redirect=%d)",
@@ -2416,6 +2913,12 @@ static std::string makeHostConfigJson(const std::string& realm, int windowId,
         cfg.set("window", w);
     }
     cfg.set("capabilities", caps.raw);
+    if (g.manifest.hasWeb) {
+        Json web = Json::makeObject();
+        web.set("origin", Json::makeString(g.webOrigin.empty()
+            ? std::string(kVirtualOrigin) : g.webOrigin));
+        cfg.set("web", web);
+    }
     cfg.set("testApi", Json::makeBool(g.hostTestApi));
     return cfg.dump();
 }
@@ -2545,6 +3048,17 @@ static apphost::Json windowStateJson(const AppWindow* w)
     return st;
 }
 
+static apphost::Json windowHandleDescriptor(const AppWindow* w)
+{
+    using apphost::Json;
+    Json d = Json::makeObject();
+    d.set("id", Json::makeNumber(w->id));
+    d.set("windowId", Json::makeNumber(w->id));
+    d.set("title", Json::makeString(w->title));
+    d.set("state", windowStateJson(w));
+    return d;
+}
+
 static void setWindowFullscreen(AppWindow* w, bool enable)
 {
     if (!w || !w->hwnd || w->fullscreen == enable)
@@ -2588,6 +3102,7 @@ static void setWindowTitle(AppWindow* w, const std::string& title)
     if (!w || !w->hwnd)
         return;
     w->title = title;
+    w->titleExplicit = true;
     SetWindowTextW(w->hwnd, utf8ToWide(title).c_str());
     apphost::Json extra = apphost::Json::makeObject();
     extra.set("title", apphost::Json::makeString(title));
@@ -3179,6 +3694,7 @@ static apphost::Json fsHandleDescriptor(const FsHandle& h)
     d.set("kind", Json::makeString(h.kind));
     d.set("path", Json::makeString(h.displayPath));
     d.set("name", Json::makeString(h.name));
+    d.set("readOnly", Json::makeBool(h.readOnly));
     return d;
 }
 
@@ -3876,6 +4392,10 @@ static AppWindow* createHostWindow(const std::string& entryRel,
         scheduleWindowShow(w);
 
     if (!entryRel.empty()) {
+        if (g.manifest.hasWeb && !isEntryInsideWebRoot(entryRel)) {
+            appLog("window %d entry outside web.root rejected: %s", w->id, entryRel.c_str());
+            return w;
+        }
         std::string entryPath = joinPath(g.appDir, entryRel);
         std::wstring wide = utf8ToWide(entryPath);
         DWORD attr = GetFileAttributesW(wide.c_str());
@@ -3883,8 +4403,10 @@ static AppWindow* createHostWindow(const std::string& entryRel,
             appLog("window %d entry not found: %s", w->id, entryPath.c_str());
             return w;
         }
-        std::string url = fileUrlFromPath(entryPath);
-        appLog("window %d loadFile -> %s", w->id, url.c_str());
+        std::string url = g.manifest.hasWeb ? virtualUrlForEntry(entryRel)
+                                            : fileUrlFromPath(entryPath);
+        appLog("window %d load %s -> %s", w->id,
+               g.manifest.hasWeb ? "origin" : "file", url.c_str());
         agave_webview_navigate(w->view, url.c_str());
         if (w->view)
             agave_webview_request_frame(w->view);
@@ -3975,18 +4497,29 @@ static std::string nativeHandle(const std::string& op, const std::string& arg)
             if (!jsonString(arg, "path", &path))
                 return "{\"ok\":false,\"error\":\"missing path\"}";
 
-            std::string url = fileUrlFromPath(path);
+            if (g.manifest.hasWeb) {
+                std::string vurl;
+                if (!virtualUrlForLocalFile(path, &vurl))
+                    return "{\"ok\":false,\"error\":\"file is outside web.root\"}";
+                appLog("loadFile(web) -> %s", vurl.c_str());
+                agave_webview_navigate(w->view, vurl.c_str());
+            } else {
+                std::string url = fileUrlFromPath(path);
 
-            appLog("loadFile -> %s", url.c_str());
-            agave_webview_navigate(w->view, url.c_str());
+                appLog("loadFile -> %s", url.c_str());
+                agave_webview_navigate(w->view, url.c_str());
+            }
         } else {
             std::string url;
 
             if (!jsonString(arg, "url", &url))
                 return "{\"ok\":false,\"error\":\"missing url\"}";
 
-            if (!isHttpUrl(url) && url.compare(0, 7, "file://") != 0)
+            bool fileUrl = url.compare(0, 7, "file://") == 0;
+            if (!isHttpUrl(url) && !fileUrl && url != "about:blank")
                 return "{\"ok\":false,\"error\":\"unsupported url\"}";
+            if (g.manifest.hasWeb && fileUrl)
+                return "{\"ok\":false,\"error\":\"file:// navigation is disabled when web is configured\"}";
 
             appLog("loadURL -> %s", url.c_str());
             agave_webview_navigate(w->view, url.c_str());
@@ -5615,6 +6148,237 @@ static bool deliverHostBroker(bool appRealm, int windowId, const std::string& en
     return true;
 }
 
+/* ------------------------------------------------------------------------- */
+/* virtual app origin: App Realm route bridge (M10)                           */
+/* ------------------------------------------------------------------------- */
+
+static void completeWebOriginRequestRaw(unsigned long long id, int status,
+                                        const std::string& statusText,
+                                        const std::vector<std::pair<std::string, std::string> >& headers,
+                                        const std::string& body)
+{
+    std::vector<AgaveOriginHeader> hs;
+    hs.reserve(headers.size());
+    for (size_t i = 0; i < headers.size(); ++i) {
+        AgaveOriginHeader h;
+        h.name = headers[i].first.c_str();
+        h.value = headers[i].second.c_str();
+        hs.push_back(h);
+    }
+    AgaveOriginResponse resp;
+    resp.status = status;
+    resp.status_text = statusText.empty() ? NULL : statusText.c_str();
+    resp.headers = hs.empty() ? NULL : &hs[0];
+    resp.header_count = (int)hs.size();
+    resp.body = body.empty() ? NULL : reinterpret_cast<const unsigned char*>(body.data());
+    resp.body_length = (unsigned long long)body.size();
+    if (!agave_webview_complete_origin(id, &resp))
+        appLog("[web] response dropped (cancelled/unknown) id=%llu", id);
+}
+
+static void removePendingWebRoute(unsigned long long id)
+{
+    for (size_t i = 0; i < g.pendingWebRoutes.size(); ++i) {
+        if (g.pendingWebRoutes[i].id == id) {
+            g.pendingWebRoutes.erase(g.pendingWebRoutes.begin() + (long)i);
+            return;
+        }
+    }
+}
+
+static void completeWebOriginError(unsigned long long id, int status,
+                                   const std::string& statusText, const std::string& text)
+{
+    std::vector<std::pair<std::string, std::string> > headers;
+    headers.push_back(std::make_pair(std::string("Content-Type"),
+                                     std::string("text/plain; charset=utf-8")));
+    char len[32];
+    _snprintf(len, sizeof(len) - 1, "%u", (unsigned)text.size());
+    len[sizeof(len) - 1] = 0;
+    headers.push_back(std::make_pair(std::string("Content-Length"), std::string(len)));
+    completeWebOriginRequestRaw(id, status, statusText, headers, text);
+    removePendingWebRoute(id);
+}
+
+static void handleWebOriginRequest(WebOriginRequestData* data)
+{
+    using apphost::Json;
+    if (!data)
+        return;
+    unsigned long long id = data->id;
+    if (!g.webEnabled || !g.appEngine || g.quitting) {
+        completeWebOriginError(id, 503, "Service Unavailable", "Service Unavailable");
+        delete data;
+        return;
+    }
+
+    PendingWebRoute pending;
+    pending.id = id;
+    pending.deadline = GetTickCount() + 30000u;
+    g.pendingWebRoutes.push_back(pending);
+
+    Json headers = Json::makeObject();
+    for (size_t i = 0; i < data->headers.size(); ++i)
+        headers.set(data->headers[i].first, Json::makeString(data->headers[i].second));
+
+    Json req = Json::makeObject();
+    req.set("method", Json::makeString(data->method));
+    req.set("url", Json::makeString(data->url));
+    req.set("path", Json::makeString(data->path));
+    req.set("query", Json::makeString(data->query));
+    req.set("headers", headers);
+    std::string b64;
+    if (!data->body.empty())
+        b64 = base64Encode(reinterpret_cast<const unsigned char*>(data->body.data()),
+                           data->body.size());
+    req.set("body", Json::makeString(b64));
+
+    Json env = Json::makeObject();
+    env.set("kind", Json::makeString("webReq"));
+    env.set("id", Json::makeNumber((double)id));
+    env.set("request", req);
+
+    std::string payload = env.dump();
+    delete data;
+    if (!deliverHostBroker(true, 0, payload)) {
+        appLog("[web] cannot deliver route request id=%llu", id);
+        completeWebOriginError(id, 500, "Internal Server Error", "App route delivery failed");
+    }
+}
+
+static void handleWebResponseEnvelope(const apphost::Json& env)
+{
+    using apphost::Json;
+    const Json* idv = env.find("id");
+    if (!idv || !idv->isNumber()) {
+        appLog("[web] webResp missing id");
+        return;
+    }
+    unsigned long long id = (unsigned long long)idv->number;
+    bool pending = false;
+    for (size_t i = 0; i < g.pendingWebRoutes.size(); ++i) {
+        if (g.pendingWebRoutes[i].id == id) { pending = true; break; }
+    }
+    if (!pending) {
+        appLog("[web] late route response ignored id=%llu", id);
+        return;
+    }
+
+    const Json* respv = env.find("response");
+    if (!respv || !respv->isObject()) {
+        appLog("[web] route response %llu is not an object", id);
+        completeWebOriginError(id, 500, "Internal Server Error", "Invalid route response");
+        return;
+    }
+    const Json& r = *respv;
+
+    int status = 200;
+    if (const Json* sv = r.find("status")) {
+        if (!sv->isNumber() || sv->number != (double)(int)sv->number ||
+            (int)sv->number < 100 || (int)sv->number > 599) {
+            appLog("[web] route response %llu has invalid status", id);
+            completeWebOriginError(id, 500, "Internal Server Error", "Invalid route status");
+            return;
+        }
+        status = (int)sv->number;
+    }
+
+    std::string statusText;
+    if (const Json* stv = r.find("statusText")) {
+        if (stv->isString())
+            statusText = stv->string;
+    }
+
+    std::vector<std::pair<std::string, std::string> > headers;
+    if (const Json* hv = r.find("headers")) {
+        if (!hv->isObject()) {
+            appLog("[web] route response %llu headers must be an object", id);
+            completeWebOriginError(id, 500, "Internal Server Error", "Invalid route headers");
+            return;
+        }
+        for (size_t i = 0; i < hv->props.size(); ++i) {
+            const std::string& name = hv->props[i].first;
+            const Json& value = hv->props[i].second;
+            std::string text;
+            if (value.isString()) {
+                text = value.string;
+            } else if (value.isNumber()) {
+                char buf[64];
+                _snprintf(buf, sizeof(buf) - 1, "%g", value.number);
+                buf[sizeof(buf) - 1] = 0;
+                text = buf;
+            } else {
+                appLog("[web] route response %llu header %s has invalid value", id, name.c_str());
+                completeWebOriginError(id, 500, "Internal Server Error", "Invalid route headers");
+                return;
+            }
+            headers.push_back(std::make_pair(name, text));
+        }
+    }
+
+    std::string body;
+    std::string encoding = "utf8";
+    if (const Json* ev = r.find("bodyEncoding")) {
+        if (!ev->isString() || (ev->string != "utf8" && ev->string != "base64")) {
+            appLog("[web] route response %llu has invalid bodyEncoding", id);
+            completeWebOriginError(id, 500, "Internal Server Error", "Invalid route body encoding");
+            return;
+        }
+        encoding = ev->string;
+    }
+    if (const Json* bv = r.find("body")) {
+        if (bv->isString()) {
+            if (encoding == "base64") {
+                std::vector<unsigned char> bytes;
+                if (!bytesFromBase64(bv->string, &bytes)) {
+                    appLog("[web] route response %llu body is not valid base64", id);
+                    completeWebOriginError(id, 500, "Internal Server Error", "Invalid route body");
+                    return;
+                }
+                if (!bytes.empty())
+                    body.assign(reinterpret_cast<const char*>(&bytes[0]), bytes.size());
+            } else {
+                body = bv->string;
+            }
+        } else if (!bv->isNull()) {
+            appLog("[web] route response %llu body must be a string", id);
+            completeWebOriginError(id, 500, "Internal Server Error", "Invalid route body");
+            return;
+        }
+    }
+    if (body.size() > kWebRouteMaxResponseBytes) {
+        appLog("[web] route response %llu exceeds %llu bytes", id, kWebRouteMaxResponseBytes);
+        completeWebOriginError(id, 500, "Internal Server Error", "Response exceeds 8 MiB limit");
+        return;
+    }
+
+    removePendingWebRoute(id);
+    completeWebOriginRequestRaw(id, status, statusText,
+                                status == 204 || status == 304 ? std::vector<std::pair<std::string, std::string> >() : headers,
+                                status == 204 || status == 304 ? std::string() : body);
+}
+
+static void checkWebRouteTimeouts(void)
+{
+    DWORD now = GetTickCount();
+    for (size_t i = 0; i < g.pendingWebRoutes.size();) {
+        if ((LONG)(now - g.pendingWebRoutes[i].deadline) >= 0) {
+            unsigned long long id = g.pendingWebRoutes[i].id;
+            g.pendingWebRoutes.erase(g.pendingWebRoutes.begin() + (long)i);
+            appLog("[web] route handler timeout id=%llu after 30000ms", id);
+            std::vector<std::pair<std::string, std::string> > headers;
+            headers.push_back(std::make_pair(std::string("Content-Type"),
+                                             std::string("text/plain; charset=utf-8")));
+            std::string text = "Gateway Timeout";
+            headers.push_back(std::make_pair(std::string("Content-Length"),
+                                             std::string("15")));
+            completeWebOriginRequestRaw(id, 504, "Gateway Timeout", headers, text);
+        } else {
+            ++i;
+        }
+    }
+}
+
 static bool windowCapabilityAllows(const AppWindow* w, const std::string& module,
                                    const std::string& method)
 {
@@ -6190,7 +6954,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                              "fs.root expects a directory name");
             return;
         }
-        static const char* allowedNames[] = { "data", "cache", "logs", "temp", "resources" };
+        static const char* allowedNames[] = { "data", "cache", "logs", "temp", "resources", "app" };
         bool valid = false;
         for (size_t i = 0; i < sizeof(allowedNames) / sizeof(allowedNames[0]); ++i) {
             if (arg0->string == allowedNames[i]) valid = true;
@@ -6200,12 +6964,18 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
                              "fs.root only exposes declared host.paths directories");
             return;
         }
-        if (!g.pathsReady) {
-            respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
-                             "host.paths is not ready");
-            return;
+        bool isAppRoot = (arg0->string == "app");
+        std::string display;
+        if (isAppRoot) {
+            display = g.appDir;
+        } else {
+            if (!g.pathsReady) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
+                                 "host.paths is not ready");
+                return;
+            }
+            display = appPathFor(arg0->string);
         }
-        std::string display = appPathFor(arg0->string);
         std::string canon;
         if (!fsCanonicalExisting(display, &canon)) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
@@ -6214,6 +6984,7 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         }
         FsHandle* h = fsAddHandle(src.appRealm, src.windowId, "directory", display, canon,
                                   arg0->string);
+        h->readOnly = isAppRoot;
         respondBrokerOk(src.appRealm, src.windowId, id, fsHandleDescriptor(*h));
         return;
     }
@@ -6239,6 +7010,15 @@ static void handleFsRequest(const BrokerInboxItem& src, int id, const std::strin
         (!src.appRealm && h->windowId != src.windowId)) {
         respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
                          "handle is not owned by this realm/window");
+        return;
+    }
+
+    if (h->readOnly && (method == "write" || method == "append" ||
+                        method == "mkdir" || method == "remove" ||
+                        method == "rename" || method == "move" ||
+                        method == "copy")) {
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                         "application package root is read-only");
         return;
     }
 
@@ -7219,6 +7999,30 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
         return;
     }
 
+    /* Virtual-origin routes are registered locally in the App Realm runtime;
+     * the broker path exists only so capability/realm checks stay consistent
+     * for raw calls and cannot widen the View surface. */
+    if (module == "web") {
+        if (!src.appRealm) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "host.web.route is only available in the App Realm");
+            return;
+        }
+        if (!g.manifest.capabilities.allows("web", "route")) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                             "capability not declared: web.route");
+            return;
+        }
+        if (method != "route") {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "unknown web method: " + method);
+            return;
+        }
+        respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                         "host.web.route is a runtime API and must be called from main.js");
+        return;
+    }
+
     /* Basic identity is always available to a manifest app. */
     bool skipCapability = (module == "app" && method == "info");
     if (!skipCapability) {
@@ -7297,6 +8101,11 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
                              "window.open entry rejected: " + why);
             return;
         }
+        if (g.manifest.hasWeb && !isEntryInsideWebRoot(normEntry)) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                             "window.open entry is outside web.root: " + normEntry);
+            return;
+        }
         std::string entryPath = joinPath(g.appDir, normEntry);
         DWORD attr = GetFileAttributesW(utf8ToWide(entryPath).c_str());
         if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -7353,14 +8162,50 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
                              "window creation failed");
             return;
         }
-        Json result = Json::makeObject();
-        result.set("windowId", Json::makeNumber(child->id));
-        result.set("id", Json::makeNumber(child->id));
-        respondBrokerOk(src.appRealm, src.windowId, id, result);
+        respondBrokerOk(src.appRealm, src.windowId, id, windowHandleDescriptor(child));
         return;
     }
 
     if (module == "window") {
+        if (method == "get" || method == "list") {
+            if (!src.appRealm) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_CAPABILITY",
+                                 "window." + method + " is only available in the App Realm");
+                return;
+            }
+            if (method == "list") {
+                Json arr = Json::makeArray();
+                for (size_t i = 0; i < g.windows.size(); ++i) {
+                    AppWindow* w = g.windows[i];
+                    if (w && w->hwnd)
+                        arr.push(windowHandleDescriptor(w));
+                }
+                respondBrokerOk(src.appRealm, src.windowId, id, arr);
+                return;
+            }
+            int wid = 0;
+            if (arg0 && arg0->isNumber())
+                wid = (int)arg0->number;
+            else if (arg0 && arg0->isObject()) {
+                const Json* widv = arg0->find("windowId");
+                if (widv && widv->isNumber())
+                    wid = (int)widv->number;
+            }
+            AppWindow* found = findWindow(wid);
+            if (!found) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
+                                 "target window is not available");
+                return;
+            }
+            if (!found->hwnd) {
+                respondBrokerErr(src.appRealm, src.windowId, id, "E_HANDLE_CLOSED",
+                                 "window handle is closed");
+                return;
+            }
+            respondBrokerOk(src.appRealm, src.windowId, id, windowHandleDescriptor(found));
+            return;
+        }
+
         static const char* methods[] = { "state", "close", "minimize", "maximize", "restore",
                                          "focus", "setTitle", "setFullscreen" };
         bool known = false;
@@ -7390,9 +8235,14 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
             target = findWindow(src.windowId);
             val = arg0;
         }
-        if (!target || !target->hwnd) {
+        if (!target) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_BAD_ARG",
                              "target window is not available");
+            return;
+        }
+        if (!target->hwnd) {
+            respondBrokerErr(src.appRealm, src.windowId, id, "E_HANDLE_CLOSED",
+                             "window handle is closed");
             return;
         }
 
@@ -7462,7 +8312,7 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
     }
 
     if (module == "paths") {
-        static const char* names[] = { "data", "cache", "logs", "temp", "resources" };
+        static const char* names[] = { "data", "cache", "logs", "temp", "resources", "app" };
         bool known = false;
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
             if (method == names[i]) { known = true; break; }
@@ -7472,14 +8322,19 @@ static void handleBrokerRequest(const BrokerInboxItem& src, const apphost::Json&
                              "unknown paths method: " + method);
             return;
         }
-        if (!g.pathsReady) {
-            std::string perr;
-            if (!prepareAppPaths(&perr)) {
-                respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", perr);
-                return;
+        std::string dir;
+        if (method == "app") {
+            dir = g.appDir;
+        } else {
+            if (!g.pathsReady) {
+                std::string perr;
+                if (!prepareAppPaths(&perr)) {
+                    respondBrokerErr(src.appRealm, src.windowId, id, "E_IO", perr);
+                    return;
+                }
             }
+            dir = appPathFor(method);
         }
-        std::string dir = appPathFor(method);
         if (dir.empty()) {
             respondBrokerErr(src.appRealm, src.windowId, id, "E_IO",
                              "app path is unavailable");
@@ -7904,6 +8759,14 @@ static void pumpHostBroker(void)
             handleServiceDispose(env);
             continue;
         }
+        if (kind == "webResp") {
+            if (!src.appRealm) {
+                appLog("[broker] ignored webResp from view window=%d", src.windowId);
+                continue;
+            }
+            handleWebResponseEnvelope(env);
+            continue;
+        }
         if (kind != "req") {
             appLog("[broker] ignored envelope kind=%s", kind.c_str());
             continue;
@@ -7951,6 +8814,7 @@ static void pumpHostBroker(void)
     pumpFsOps();
     pollFsWatchers(now);
     pumpServiceEvents();
+    checkWebRouteTimeouts();
     advanceQuitState();
 }
 
@@ -8310,6 +9174,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     (void)show;
 
     g.instance = instance;
+    g.uiThreadId = GetCurrentThreadId();
     g.exeDir = getExeDir();
     g.resourceDir = findResourceDir();
     g.runtimeDir = joinPath(g.resourceDir, "app_runtime");
@@ -8416,6 +9281,51 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
             }
             initHostLogFile();
             appLog("=== app host log %s ===", g.logPath.c_str());
+            if (g.manifest.hasWeb) {
+                const char* backend = getenv("AGB_VIEW_BACKEND");
+                if (backend && backend[0] && _stricmp(backend, "local") != 0) {
+                    std::string msg = std::string("manifest web.root requires the local view backend (AGB_VIEW_BACKEND=") +
+                                      backend + ")";
+                    appLog("FATAL web backend: %s", msg.c_str());
+                    fprintf(stderr, "agave_app: %s\n", msg.c_str());
+                    fflush(stderr);
+                    if (!getenv("AGAVE_APP_NO_DIALOG"))
+                        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - web", MB_ICONERROR | MB_OK);
+                    if (g_logFile) { fclose(g_logFile); g_logFile = NULL; }
+                    CoUninitialize();
+                    return 1;
+                }
+                std::string webDir = joinPath(g.appDir, g.manifest.webRoot);
+                DWORD webAttr = GetFileAttributesW(utf8ToWide(webDir).c_str());
+                if (webAttr == INVALID_FILE_ATTRIBUTES ||
+                    !(webAttr & FILE_ATTRIBUTE_DIRECTORY) ||
+                    (webAttr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    std::string msg = "manifest web.root is not a real directory:\n" + webDir;
+                    appLog("FATAL web root: %s", msg.c_str());
+                    fprintf(stderr, "agave_app: %s\n", msg.c_str());
+                    fflush(stderr);
+                    if (!getenv("AGAVE_APP_NO_DIALOG"))
+                        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - web", MB_ICONERROR | MB_OK);
+                    if (g_logFile) { fclose(g_logFile); g_logFile = NULL; }
+                    CoUninitialize();
+                    return 1;
+                }
+                if (!agave_webview_register_origin(kVirtualOrigin, onVirtualOriginRequest, NULL)) {
+                    std::string msg = std::string("cannot register virtual origin ") + kVirtualOrigin;
+                    appLog("FATAL web origin: %s", msg.c_str());
+                    fprintf(stderr, "agave_app: %s\n", msg.c_str());
+                    fflush(stderr);
+                    if (!getenv("AGAVE_APP_NO_DIALOG"))
+                        MessageBoxW(NULL, utf8ToWide(msg).c_str(), L"Agave App - web", MB_ICONERROR | MB_OK);
+                    if (g_logFile) { fclose(g_logFile); g_logFile = NULL; }
+                    CoUninitialize();
+                    return 1;
+                }
+                g.webEnabled = true;
+                g.webRootDir = webDir;
+                g.webOrigin = kVirtualOrigin;
+                appLog("web origin=%s root=%s", g.webOrigin.c_str(), g.webRootDir.c_str());
+            }
             if (!setupSingleInstance()) {
                 appLog("second instance forwarded arguments; exiting");
                 cleanupSingleInstance();
@@ -8525,6 +9435,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     MSG msg;
 
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.hwnd == NULL && msg.message == WM_AGAVE_WEB_REQUEST) {
+            handleWebOriginRequest((WebOriginRequestData*)msg.lParam);
+            continue;
+        }
         if (msg.message == WM_TIMER && msg.hwnd == NULL) {
             pumpApp();
             continue;
@@ -8559,6 +9473,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     }
 
     g.windows.clear();
+
+    if (g.webEnabled) {
+        agave_webview_unregister_origin(kVirtualOrigin);
+        g.webEnabled = false;
+    }
+    g.pendingWebRoutes.clear();
 
     if (g.appEngine) {
         antb_engine_destroy(g.appEngine);

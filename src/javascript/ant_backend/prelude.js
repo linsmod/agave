@@ -1807,14 +1807,46 @@
       var opts = init || {};
       var method = String(opts.method || 'GET').toUpperCase();
       var ctype = '';
+      var reqHdrFlat = [];
       if (opts.headers) {
-        if (typeof opts.headers.get === 'function') {
-          ctype = opts.headers.get('content-type') || '';
-        } else {
-          ctype = opts.headers['Content-Type'] || opts.headers['content-type'] || '';
+        var pairs = [];
+        var h = opts.headers;
+        if (typeof h.forEach === 'function') {
+          try { h.forEach(function (v, k) { pairs.push([String(k), String(v)]); }); } catch (e) { }
+        } else if (Object.prototype.toString.call(h) === '[object Array]') {
+          for (var hi = 0; hi < h.length; hi++) {
+            if (h[hi] && h[hi].length >= 2) pairs.push([String(h[hi][0]), String(h[hi][1])]);
+          }
+        } else if (typeof h === 'object') {
+          var hkeys = Object.keys(h);
+          for (var hk = 0; hk < hkeys.length; hk++) pairs.push([String(hkeys[hk]), String(h[hkeys[hk]])]);
+        }
+        for (var pi = 0; pi < pairs.length; pi++) {
+          var hn = pairs[pi][0], hv = pairs[pi][1];
+          if (hn.toLowerCase() === 'content-type') { ctype = hv; continue; }
+          reqHdrFlat.push(hn, hv);
         }
       }
-      var payload = (opts.body === undefined || opts.body === null) ? '' : String(opts.body);
+      var payload = '';
+      var bodyIsB64 = 0;
+      if (opts.body !== undefined && opts.body !== null) {
+        var rawBody = opts.body;
+        if (typeof ArrayBuffer !== 'undefined' && rawBody instanceof ArrayBuffer)
+          rawBody = new Uint8Array(rawBody);
+        else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(rawBody))
+          rawBody = new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+        if (typeof Uint8Array !== 'undefined' && rawBody instanceof Uint8Array) {
+          var bin = '';
+          for (var bi = 0; bi < rawBody.length; bi += 0x8000)
+            bin += String.fromCharCode.apply(null, rawBody.subarray(bi, Math.min(bi + 0x8000, rawBody.length)));
+          var b64Body = '';
+          try { b64Body = btoa(bin); } catch (e) { b64Body = ''; }
+          payload = b64Body;
+          bodyIsB64 = 1;
+        } else {
+          payload = String(rawBody);
+        }
+      }
       var signal = opts.signal;
       return new Promise(function (resolve, reject) {
         var reqId = 0;
@@ -1838,22 +1870,39 @@
           reject(err);
         }
 
-        reqId = __agbHttpRequestEx(url, method, ctype, payload, function (status, b64) {
+        reqId = __agbHttpRequestEx(url, method, ctype, payload, function (status, b64, meta) {
           if (finished) return;
           finished = true;
           cleanup();
           if (!status) { reject(new Error('network error: ' + url)); return; }
           var buffer = g.__agbB64ToBuffer(b64);
+          var headerMap = {};
+          var headerPairs = [];
+          if (meta && meta.headers) {
+            for (var i = 0; i < meta.headers.length; i++) {
+              var name = String(meta.headers[i][0]).toLowerCase();
+              var value = String(meta.headers[i][1]);
+              if (name === 'set-cookie' || name === 'set-cookie2') continue;
+              if (Object.prototype.hasOwnProperty.call(headerMap, name)) headerMap[name] += ', ' + value;
+              else headerMap[name] = value;
+              headerPairs.push([name, value]);
+            }
+          }
           var response = {
             ok: status >= 200 && status < 300,
             status: status,
-            statusText: (status >= 200 && status < 300) ? 'OK' : '',
+            statusText: (meta && meta.statusText) ? meta.statusText : ((status >= 200 && status < 300) ? 'OK' : ''),
             url: url, redirected: false, type: 'basic',
             headers: {
-              get: function () { return null; },
-              has: function () { return false; },
-              forEach: function () {},
-              entries: function () { return []; }
+              get: function (n) {
+                var k = String(n).toLowerCase();
+                return Object.prototype.hasOwnProperty.call(headerMap, k) ? headerMap[k] : null;
+              },
+              has: function (n) { return Object.prototype.hasOwnProperty.call(headerMap, String(n).toLowerCase()); },
+              forEach: function (cb) { for (var j = 0; j < headerPairs.length; j++) cb(headerPairs[j][1], headerPairs[j][0]); },
+              entries: function () { return headerPairs.slice(); },
+              keys: function () { return headerPairs.map(function (p) { return p[0]; }); },
+              values: function () { return headerPairs.map(function (p) { return p[1]; }); }
             },
             arrayBuffer: function () { return Promise.resolve(buffer); },
             blob: function () {
@@ -1864,7 +1913,7 @@
             clone: function () { return response; }
           };
           resolve(response);
-        });
+        }, reqHdrFlat, bodyIsB64);
 
         /* AbortSignal: reject with AbortError and drop the native request, the
          * same way a timeout drops an XHR. An already-aborted signal never

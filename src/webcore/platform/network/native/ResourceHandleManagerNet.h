@@ -58,6 +58,15 @@ private:
         Net::HttpCache::Entry  entry;
     };
     std::vector<CachedDelivery>  m_cached;
+
+    /* Handles waiting for an asynchronous virtual-origin response. The manager
+     * holds one reference until the response is delivered or the handle is
+     * cancelled. */
+    struct VirtualPending {
+        ResourceHandle*      handle;
+        unsigned long long   originId;
+    };
+    std::vector<VirtualPending>  m_virtualPending;
 };
 
 } /* namespace WebCore */

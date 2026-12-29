@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>M9 App Resource Deny</title></head>
+<body>
+<h1>native-m9-app-resource-deny</h1>
+<script>
+(function () {
+  function rep(tag, data) {
+    try { host.__test.report(tag, data || {}); } catch (e) {}
+  }
+  function codeOf(e) { return (e && e.code) ? e.code : String(e); }
+
+  async function run() {
+    var r = {};
+    try {
+      try { await host.paths.app(); r.pathsLocal = 'resolved'; }
+      catch (e) { r.pathsLocal = codeOf(e); }
+      try { await host.__test.rawCall('paths', 'app', []); r.pathsRaw = 'resolved'; }
+      catch (e2) { r.pathsRaw = codeOf(e2); }
+      try { await host.fs.root('app'); r.fsLocal = 'resolved'; }
+      catch (e3) { r.fsLocal = codeOf(e3); }
+      try { await host.__test.rawCall('fs', 'root', ['app']); r.fsRaw = 'resolved'; }
+      catch (e4) { r.fsRaw = codeOf(e4); }
+    } catch (e) {
+      r.fatal = codeOf(e);
+    }
+    rep('m9-app-resource-deny', r);
+    setTimeout(function () { host.app.quit(); }, 200);
+  }
+
+  run();
+})();
+</script>
+</body>
+</html>

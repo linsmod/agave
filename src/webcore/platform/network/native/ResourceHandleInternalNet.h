@@ -30,6 +30,7 @@ public:
         , m_request(request)
         , m_handle(loader)
         , m_requestId(0)
+        , m_originId(0)
         , m_asyncDownload(asyncDownload)
         , m_defersLoading(defersLoading)
         , m_shouldContentSniff(shouldContentSniff)
@@ -56,6 +57,7 @@ public:
     ResourceRequest       m_request;
     ResourceHandle*       m_handle;
     long long             m_requestId;
+    unsigned long long    m_originId;   /* pending virtual-origin request id */
     bool                  m_asyncDownload;
     bool                  m_defersLoading;
     bool                  m_shouldContentSniff;

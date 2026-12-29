@@ -1,0 +1,13 @@
+{
+  "id": "native-m9-window",
+  "name": "Native M9 Window",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "capabilities": {
+    "app": true,
+    "paths": ["data"],
+    "lifecycle": ["before-quit"],
+    "window": ["open", "get", "list", "state", "minimize", "maximize", "restore", "focus", "setTitle", "setFullscreen", "close"]
+  }
+}

@@ -121,6 +121,7 @@ static AgbConstructHookFn g_constructHookFn = NULL;
 #include "FormData.h"
 #include "TextEncoding.h"
 #include "ResourceHandleClient.h"
+#include "Base64.h"
 #include "ResourceError.h"
 #include "ResourceRequest.h"
 #include "ResourceResponse.h"
@@ -1617,6 +1618,7 @@ struct XhrJob : public WebCore::ResourceHandleClient {
         , m_method(method ? method : "GET")
         , m_contentType(contentType ? contentType : "")
         , m_postBody(body ? body : "")
+        , m_hasRawBody(false)
         , m_generation(currentGeneration())
         , m_documentGeneration(currentDocumentGeneration())
         , m_id(nextXhrId())
@@ -1627,6 +1629,21 @@ struct XhrJob : public WebCore::ResourceHandleClient {
     {
         if (m_callback)
             antb_value_release(m_callback);
+    }
+
+    /* Fetch request headers and raw binary bodies (Uint8Array/ArrayBuffer).
+     * The legacy XHR/fetch text path stays untouched when these are empty. */
+    void addRequestHeader(const std::string& name, const std::string& value)
+    {
+        if (!name.empty())
+            m_requestHeaders.push_back(std::make_pair(name, value));
+    }
+
+    void setRawBody(const WTF::Vector<char>& bytes)
+    {
+        if (!bytes.isEmpty())
+            m_rawBody.assign(bytes.data(), bytes.data() + bytes.size());
+        m_hasRawBody = true;
     }
 
     void start(const char* url)
@@ -1645,7 +1662,10 @@ struct XhrJob : public WebCore::ResourceHandleClient {
         if (!m_method.empty() && m_method != "GET")
             request.setHTTPMethod(WebCore::String(m_method.c_str()));
 
-        if (!m_postBody.empty() && m_method != "GET" && m_method != "HEAD") {
+        if (m_hasRawBody && !m_rawBody.empty() && m_method != "GET" && m_method != "HEAD") {
+            request.setHTTPBody(PassRefPtr<WebCore::FormData>(
+                new WebCore::FormData(m_rawBody.data(), m_rawBody.size())));
+        } else if (!m_postBody.empty() && m_method != "GET" && m_method != "HEAD") {
             WebCore::TextEncoding encoding("UTF-8");
 
             if (!encoding.isValid())
@@ -1660,6 +1680,10 @@ struct XhrJob : public WebCore::ResourceHandleClient {
         if (!m_contentType.empty())
             request.addHTTPHeaderField(WebCore::String("Content-Type"),
                                        WebCore::String::fromUTF8(m_contentType.c_str()));
+
+        for (size_t i = 0; i < m_requestHeaders.size(); ++i)
+            request.addHTTPHeaderField(WebCore::String::fromUTF8(m_requestHeaders[i].first.c_str()),
+                                       WebCore::String::fromUTF8(m_requestHeaders[i].second.c_str()));
 
         if (!cookies.empty())
             request.addHTTPHeaderField(WebCore::String("Cookie"),
@@ -1891,6 +1915,9 @@ struct XhrJob : public WebCore::ResourceHandleClient {
     std::string                     m_method;      /* GET/POST/... */
     std::string                     m_contentType;
     std::string                     m_postBody;    /* request body (text) */
+    std::vector<std::pair<std::string, std::string> > m_requestHeaders;
+    std::vector<char>               m_rawBody;     /* binary request body */
+    bool                            m_hasRawBody;
     unsigned long                   m_generation;  /* the realm that started it */
     unsigned long                   m_documentGeneration; /* the document that started it */
     long long                       m_id;          /* the id JS aborts with */
@@ -2101,6 +2128,29 @@ int globalHttpRequestEx(AntbEngine* engine, AntbValue*, AntbValue** args, int ar
         bodyText = antb_to_utf8(args[3]);
 
     job = new XhrJob(engine, args[4], true, methodText, typeText, bodyText);
+
+    /* Optional fetch extensions: args[5] = flat [name, value, ...] header
+     * array; args[6] = truthy when bodyText is base64-encoded raw bytes. */
+    if (argc >= 6 && args[5]) {
+        AntbValue* lenValue = antb_get_prop(engine, args[5], "length");
+        int count = lenValue ? (int)antb_to_number(lenValue) : 0;
+        for (int i = 0; i + 1 < count; i += 2) {
+            AntbValue* nameValue = antb_array_get(args[5], i);
+            AntbValue* valueValue = antb_array_get(args[5], i + 1);
+            char* name = nameValue ? antb_to_utf8(nameValue) : NULL;
+            char* value = valueValue ? antb_to_utf8(valueValue) : NULL;
+            if (name && name[0])
+                job->addRequestHeader(std::string(name), value ? std::string(value) : std::string());
+            if (name) antb_free(name);
+            if (value) antb_free(value);
+        }
+    }
+    if (argc >= 7 && args[6] && antb_to_number(args[6]) != 0 && bodyText) {
+        WTF::Vector<char> decoded;
+        if (WebCore::base64Decode(bodyText, (unsigned)strlen(bodyText), decoded))
+            job->setRawBody(decoded);
+    }
+
     xhrJobs().append(job);
     job->start(urlText);
     assignXhrId(engine, out, job);

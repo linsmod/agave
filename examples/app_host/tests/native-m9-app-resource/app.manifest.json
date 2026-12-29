@@ -1,0 +1,17 @@
+{
+  "id": "native-m9-app-resource",
+  "name": "Native M9 App Resource",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "window": {
+    "entry": "index.html",
+    "title": "M9 App Resource",
+    "size": [560, 380]
+  },
+  "capabilities": {
+    "app": true,
+    "paths": ["data", "app", "resources"],
+    "fs": ["root", "list", "stat", "readText", "readBytes", "watch"]
+  }
+}

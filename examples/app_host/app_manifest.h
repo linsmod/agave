@@ -21,6 +21,8 @@ struct HostManifest {
     std::string name;
     std::string version;
     std::string main;        /* relative path or empty */
+    bool hasWeb = false;     /* manifest "web" object present */
+    std::string webRoot;     /* relative directory hosted at the virtual origin */
     std::string windowEntry; /* relative path */
     std::string windowTitle;
     std::string windowIcon;  /* relative path, png/ico */

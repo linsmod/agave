@@ -12,6 +12,7 @@
 #include "HttpCache.h"
 #include "HTTPParsers.h"
 #include "NetLog.h"
+#include "VirtualOrigin.h"
 
 #include "ResourceError.h"
 #include "ResourceRequest.h"
@@ -449,6 +450,49 @@ void ResourceHandle::loadResourceSynchronously(const ResourceRequest& request,
                                                ResourceResponse& response,
                                                Vector<char>& data)
 {
+    Net::Request req;
+    buildRequest(req, request);
+
+    /* Virtual app origins cover synchronous XHR too. A pending answer is polled
+     * here (the completion map is thread safe) with the same 30 s budget the
+     * host applies to dynamic routes. */
+    {
+        VirtualOriginResponse vresp;
+        std::string vbody;
+        unsigned long long vid = 0;
+        int vrc = dispatchVirtualOrigin(req, &vresp, &vbody, &vid);
+        if (vrc == 2) {
+            const DWORD started = GetTickCount();
+            bool got = false;
+            while (!got) {
+                got = takeVirtualOriginResponse(vid, &vresp);
+                if (!got) {
+                    if ((DWORD)(GetTickCount() - started) >= 30000u) {
+                        cancelVirtualOriginRequest(vid);
+                        error = ResourceError(String("net"), 504, String(request.url().url()),
+                                              String("virtual origin timeout"));
+                        return;
+                    }
+                    Sleep(5);
+                }
+            }
+            if (got) {
+                vbody.swap(vresp.body);
+                vrc = 1;
+            }
+        }
+        if (vrc == 1) {
+            Net::Response nr;
+            nr.status = vresp.status;
+            nr.statusText = vresp.statusText;
+            nr.headers = vresp.headers;
+            fillResponse(response, request.url(), nr);
+            if (!vbody.empty())
+                data.append(vbody.data(), (int)vbody.size());
+            return;
+        }
+    }
+
     Net::Session* session = Net::Session::create();
 
     if (!session) {
@@ -457,9 +501,6 @@ void ResourceHandle::loadResourceSynchronously(const ResourceRequest& request,
     }
 
     {
-        Net::Request req;
-        buildRequest(req, request);
-
         SyncCollector collector(response, error, data);
         long long id = session->start(req, &collector);
 

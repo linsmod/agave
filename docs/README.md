@@ -50,10 +50,12 @@
 | [hist-lessons.md](hist-lessons.md) | R 系列经验库：现象 → 根因 → 修法 → 验证 | 遇到眼熟的 bug、想推翻旧结论 |
 | [plan-roadmap.md](plan-roadmap.md) | 待办与验收标准（P0/P1/P2） | 想知道"接下来做什么" |
 | [plan-argus-app.md](plan-argus-app.md) | **agave 承载 Argus 应用**：薄宿主/运行时链路、已关闭 UI 缺口、剩余项与验收入口 | 继续 Argus 兼容/收尾验收 |
-| [plan-app-host-api.md](plan-app-host-api.md) | **app_host 原生 API 体系改进计划**：新应用走全局 `host` + manifest 能力 + 句柄/服务/任务，Electron 兼容层保留；M0/M0.5 引擎硬关卡 + M1–M8 落地与验收（含 M6a 退出状态机） | 实施/评审 app_host 新接口体系 |
+| [plan-app-host-api.md](plan-app-host-api.md) | **app_host 原生 API 体系改进计划**：新应用走全局 `host` + manifest 能力 + 句柄/服务/任务，Electron 兼容层保留；M0/M0.5 引擎硬关卡 + M1–M8 已落地验收，M9 待实现接口按 dyTest 电脑版需求驱动 | 实施/评审 app_host 新接口体系 |
+| [plan-app-virtual-origin.md](plan-app-virtual-origin.md) | **app_host 应用虚拟源（web origin）设计与实施记录**：`https://appassets.agave.invalid` 内部 HTTPS 源、引擎资源拦截钩子、`web.root` + `host.web.route`、dyTest 去环回/shim 适配（M10 已完成） | 做应用内虚拟源 / 把页面从 file://+环回迁到同源 HTTPS |
 | [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md) | **Electron 应用渐进迁移计划**：逐应用盘点/补契约/新入口验收/切换默认入口/兼容层收敛，含 API 映射表与验收清单 | 存量 Electron 应用升级到新 API |
-| [arch-app-host-api.md](arch-app-host-api.md) | **app_host 原生 API 参考（契约 v1 初版）**：D1–D14、manifest、全局 `host`、错误码/取消、broker 信封、服务清单、退出状态机、Electron 兼容映射表 | 写/评审新 app_host 应用、核对接口契约 |
+| [arch-app-host-api.md](arch-app-host-api.md) | **app_host 原生 API 参考（契约 v1）**：D1–D15（含通用能力/agave 自有风格总纲）、manifest、全局 `host`、错误码/取消、broker 信封、服务清单、退出状态机、Electron 兼容映射表 | 写/评审新 app_host 应用、核对接口契约 |
 | [plan-media-live.md](plan-media-live.md) | **直播/RTSP 媒体支持计划**：通用 live 语义、测试夹具、验收与进度 | 做 PC 端 RTSP 预览/回放，或改 `<video>` 直播能力 |
+| [plan-media-hls.md](plan-media-hls.md) | **HLS/M3U8 媒体支持计划**：`<video>` 原生 HLS（无 MSE）、引擎侧抓取/本地合成播放列表、VOD/live、AES-128/fMP4、夹具与进度 H0–H4 | 做 HLS 播放/排查 m3u8，或改 `<video>` 媒体层 |
 | [plan-realm-document-binding.md](plan-realm-document-binding.md) | **realm document 绑定实施计划 B0–B4**（自包含、断点续做）：文件拆分、步骤、命令、进度表 | 接手/继续 R130 之后的 realm 修复 |
 | [ref-virtpass-browser.md](ref-virtpass-browser.md) | **virtpass_browser v1**（跨仓库接口规格，交付 RVVM 侧）：两跳拓扑、共享控制块、ecall 表、中断/帧搬运、RVVM 侧待实现清单、验收 | 做 S3 B3（RVVM 渲染后端）/ 与 RVVM 侧对接 |
 | [ref-ant-engine.md](ref-ant-engine.md) | ant/桥接**哪份是真的**、改引擎链路、ant 的反直觉 | 碰到 JS 引擎、桥接、worker、wasm |

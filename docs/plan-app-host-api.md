@@ -2,9 +2,9 @@
 
 > 最后核对：2026-12-28。状态：
 >
-> **评审通过，开始执行（M0 → M0.5 硬件门槛）**
+> **M0–M8 已落地并验收（v1 主契约可对外使用）；下一组接口按 dyTest 电脑版需求驱动，见 §4 M9（待实现）。**
 >
-> （已按架构评审修订）。
+> （已按架构评审修订；旧 Electron 兼容层继续保留，Argus 完整迁移样板见迁移计划）。
 > 范围：
 >
 > `agave`
@@ -61,6 +61,7 @@
 | D12 | **路径按应用隔离**：`host.paths` 提供 `data/cache/logs/temp/resources`，全部落在按 app id 隔离的目录下；`temp` 使用应用私有目录，不使用系统 `GetTempPathW`。                                                                                      |
 | D13 | **兼容层建在同一套服务之上，可退役**：旧 Electron 映射表（如 `safeStorage` → 加解密原语、`app.getPath` → `paths.*`）写进文档；兼容层不得反向决定新 API 形状。                                                                                               |
 | D14 | **受信边界在 App Realm，不在 View**：能力授权约束 View / 远程内容与跨 realm 请求；`main.js` 是应用自带受信代码，可 `require` Node 内置模块（`node:http` 等）及随包原生模块（`host.native.load` 是规范入口与生命周期协调，不是防 main 的沙箱）。平台能力的安全边界由 View 注入隔离、句柄权限、宿主来源判定保证。 |
+| D15 | **通用能力、agave 自有风格（总纲）**：app_host 接口按通用能力设计和抽象，命名与分组清晰稳定，由真实应用需求驱动增补；agave 是独立品牌，有自己的 API 风格形态，设计上不得有意拟合 Electron。旧 Electron 兼容层只作为存量应用适配器，不得反向决定新 API 形状。 |
 
 ## 2. 对外契约基线
 
@@ -88,11 +89,17 @@
     "backgroundColor": "#f3f3f3"
   },
   "capabilities": {
-    "window": ["current", "open"],
+    "app": ["info", "quit"],
+    "window": ["state", "minimize", "maximize", "restore", "close", "open"],
+    "paths": ["data", "logs", "temp"],
     "secrets": true,
     "dialog": ["openFile", "openFolder"],
-    "fs": ["user-selected", "$DATA"],
-    "native": ["lanpreview.node"],
+    "fs": ["root", "list", "readText", "write", "mkdir", "rename", "remove"],
+    "native": ["native/lanpreview.node"],
+    "lifecycle": ["before-quit", "second-instance"],
+    "tasks": true,
+    "log": true,
+    "services": true,
     "shell": ["openExternal", "reveal", "getFileIcon"],
     "clipboard": ["writeText"]
   }
@@ -104,9 +111,9 @@
 * `main` 可省略；省略时按 `window` 直接加载页面。
 * `window.minSize`（整数 >=100）、`window.icon`（资源根内 .png/.ico）、`window.backgroundColor`（`#RRGGBB`）可选；新式窗口隐藏创建，导航完成且首帧就绪后显示，1.5s 超时兜底；不暴露 Electron 的 `show`/`ready-to-show`。宿主按 manifest `id` 自动设置 AppUserModelId。
 
-* `capabilities` 按服务 / 方法声明；`true` 表示该服务 v1 全部方法，数组为白名单，未声明即未授权。
+* `capabilities` 按服务 / 方法声明；`true` 表示该服务 v1 全部方法，数组为白名单，未声明即未授权。数组写的是**方法名**（如 `paths: ["data","logs"]`、`fs: ["root","list"]`、`window: ["state","open"]`），不是路径/资源名；`services` 支持 `"*"`、`"service"`、`"service.method"`、`"service.event"`；`native` 必须是相对 `.node` 文件白名单数组，`true` 不授予原生加载权限。
 
-* manifest 解析必须使用真正的递归 JSON 解析器并带错误定位（现有 `main.cpp` 的 `jsonString/jsonNumber` 是扁平 key 扫描，不认识嵌套对象 / 数组，不够解析能力表）。
+* manifest 解析使用递归 JSON 解析器 `app_json.cpp` 并带错误定位，禁止扁平 key 扫描。
 
 * `apiVersion` 是契约版本；运行时拒绝高于自身支持的 `apiVersion` 并给出明确错误。
 
@@ -116,11 +123,11 @@
 
 * **query / command**：Promise；长操作支持 `AbortSignal`。
 
-* **resource handle**：自述方法 + `close()`；关闭后调用返回 `E_HANDLE_CLOSED`。
+* **resource handle**：自带方法 + `close()`；关闭后调用返回 `E_HANDLE_CLOSED`。
 
 * **subscription**：注册返回取消函数；窗口关闭 / 应用退出时自动清理。
 
-* **错误**：`HostError { code, message, detail? }`；至少固定 `E_CAPABILITY`、`E_BAD_ARG`、`E_CANCELLED`、`E_HANDLE_CLOSED`、`E_SERVICE_NOT_FOUND`、`E_NATIVE_DENIED`、`E_SECRET_DECRYPT`、`E_IO`。
+* **错误**：`HostError { code, message, detail? }`；固定错误码见 `arch-app-host-api.md` §4（含 `E_CAPABILITY`、`E_BAD_ARG`、`E_CANCELLED`、`E_HANDLE_CLOSED`、`E_TIMEOUT`、`E_SERVICE_NOT_FOUND`、`E_NATIVE_DENIED`、`E_NATIVE_LOAD`、`E_SECRET_DECRYPT`、`E_IO`、`E_BUSY`、`E_SERVICE`、`E_TASK`）。
 
 * **序列化边界**：跨 App Realm / View Realm 只传 JSON 可表示数据；handle 不跨 realm 传递，跨窗口访问由 main 通过同一授权重新打开或由 service 代办。
 
@@ -130,7 +137,7 @@
 
 ```
 // main.js（可选）
-const addon = host.native.load('lanpreview.node');
+const addon = await host.native.load('native/lanpreview.node');
 const records = host.services.provide('records', {
   query: async ({ date }, { signal }) => addon.queryRecords(date),
   events: ['progress'],
@@ -394,7 +401,7 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 * fs handle：
 
 
-  * 根 handle 来源：dialog 选择结果，或 `host.paths` 的 `$DATA` 等声明目录；
+  * 根 handle 来源：dialog 选择结果，或 `host.fs.root(name)`（`name` 取 `data/cache/logs/temp/resources/app`，对应 `host.paths` 声明目录；`app` 为只读包根句柄）；
 
   * 文件：`readText/readBytes/write/append/stat/close`；目录：`list/stat/watch/close`；
 
@@ -558,6 +565,35 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 * 兼容层收敛：把旧 Electron 映射表登记进 `docs/arch-app-host-api.md`；能由原生服务实现的兼容 API（window/dialog/safeStorage 原语 /clipboard/getPath）逐步改为调用同一 broker，但旧应用外部可见行为与 `require('electron')` 形状不变；Argus 回归仍通过。
 * 存量 Electron 应用的渐进迁移路线（盘点 → 补契约 → 新入口验收 → 切换默认入口 → 兼容层收敛）见 [plan-electron-to-host-api-migration.md](plan-electron-to-host-api-migration.md)；LanPreview 与 file-manager 已作为已完成样板登记在该文档。
 
+### M9 dyTest 电脑版驱动的接口增补（已完成）
+
+> 原则：按 D15 做通用能力抽象与分组；只增补 dyTest 电脑版的真实需求，不把 SQLite/FTS5、爬虫协议、播放 UI、Android 专用能力（方向、震动、返回键等）塞进 app_host。HLS/M3U8 播放属于 agave 媒体层（`<video>`/ffmpeg），不在 app_host 接口清单里。
+
+| 编号 | 接口/分组 | dyTest 实际需求 | 契约要点 | 验收 |
+|---|---|---|---|---|
+| M9.1 | `host.paths.app()` + `host.fs.root('app')` | dyTest 随包携带 `tvboxo.db` 和页面资源；首次启动/重建库需要读取应用包只读目录，当前 `host.paths.resources()` 是 `%LOCALAPPDATA%\<id>\resources` 私有可写目录，不是包目录 | `host.paths.app() -> Promise<string>` 返回应用包根绝对路径（`app.manifest.json`、`web/`、`native/` 所在只读目录），capability `paths.app`；`host.fs.root('app')` 返回只读目录 handle，允许 `list/stat/readText/readBytes/watch`，写/追加/`mkdir/remove/rename/move/copy` 返回 `E_CAPABILITY`；继续拒绝 `..`、盘符、绝对相对路径和重解析点逃逸；`paths.resources()` 语义不变（应用私有可写资源目录） | 夹具 `native-m9-app-resource`：View 可读随包文本/列表；写、删、改名、复制到包根均被拒（本地与 raw broker 双侧）；main.js 可通过 `host.paths.app()` + Node `fs` 读取并复制随包数据库到 `host.paths.data()`；越界/链接逃逸拒绝 |
+| M9.2 | `host.window` 多窗口句柄补齐：`open()` 返回 `WindowHandle`，新增 `get(id)` / `list()`（App Realm），handle 方法统一携带目标窗口 id | dyTest 若把播放器做成独立窗口，main.js 需要在 App Realm 编排子窗口（改标题、最小化/全屏、关闭、监听事件）；现状 `host.window.open()` 只返回 `{id, windowId}`，App Realm `host.window.current` 为 `null`，且 handle 方法没有给 broker 传 `windowId`，App Realm 无法控制子窗口 | `host.window.open(opts)` resolve 为 `WindowHandle`（保留 `id` 与 `windowId` 兼容字段）；handle 提供 `getState/minimize/maximize/restore/focus/setTitle/setFullscreen/close/on`，方法内部自动带自身窗口 id，关闭后返回 `E_HANDLE_CLOSED`；`host.window.get(id)` / `list()` 仅 App Realm 可用，View 仍只能操作自己的 `current`（和显式授权下打开的窗口）；子窗口 `capabilities` 仍是 manifest 子集，未声明/越权仍 `E_CAPABILITY` | 夹具 `native-m9-window`：main 打开子窗并拿到 handle，完成 `setTitle/state/minimize/maximize/restore/setFullscreen/close` 与事件归属；子窗关闭后 handle 调用 `E_HANDLE_CLOSED`；View 调 `get/list` 被拒；子窗能力越权拒绝；现有 `native-main-m2` 回归通过 |
+
+实施顺序：先做 M9.1（dyTest 首启读包内数据库是阻塞项），再做 M9.2（可先在 dyTest 单窗口方案下并行推进，若播放器采用独立窗口则必须完成）。
+
+> **进展（2026-12-28）**：M9.1 已落地并通过全量测试（137 项，0 失败）：`host.paths.app()` 返回 `app.manifest.json` 所在包根绝对路径（capability `paths.app`）；`host.fs.root('app')` 返回只读目录句柄，仅放行 `list/stat/readText/readBytes/watch`，`write/append/mkdir/remove/rename/move/copy` 在本地与 raw broker 双侧均返回 `E_CAPABILITY`；`..`/盘符/绝对路径/junction 重解析点逃逸仍被拒；`paths.resources()` 私有可写语义不变。夹具 `native-m9-app-resource` 与 `native-m9-app-resource-deny` 覆盖 View/App Realm 读取、随包二进制复制、变更拒绝与未声明能力拒绝。
+
+> **进展（2026-12-29）**：M9.2 已落地并通过全量测试（145 项，0 失败）：`host.window.open(opts)` resolve 为 `WindowHandle`（`id`/`windowId` 为同值兼容字段，附初始 `title`/`state`）；handle 提供 `getState/minimize/maximize/restore/focus/setTitle/setFullscreen/close/on`，App Realm 调用由句柄自动携带自身窗口 id；窗口销毁后再调用句柄方法，本地守卫与 broker 双侧返回 `E_HANDLE_CLOSED`。`host.window.get(id)` / `list()` 仅 App Realm 可用，View 调用在本地与 broker 双侧返回 `E_CAPABILITY`；View 仍只能操作自己的 `current`（及显式授权打开的子窗）。子窗口 `capabilities` 仍是 manifest 子集，未声明/越权返回 `E_CAPABILITY`；handle 的 `on` 按 `payload.windowId` 过滤，只收本窗事件、不串窗。夹具 `native-m9-window` 覆盖子窗控制序列（标题/状态/最小化/还原/最大化/还原/全屏/focus）、事件归属、关闭后 `E_HANDLE_CLOSED`、View 禁 `get/list` 与越权拒绝；既有 `native-main-m2`/`native-m2` 等窗口用例回归通过。无遗留缺口：`focus`/`setFullscreen` 在现有 broker 已有实现，链路随夹具一并验证。
+
+> **进展（2026-12-29，M10 应用虚拟源）**：计划与实施记录见 [plan-app-virtual-origin.md](plan-app-virtual-origin.md)。已落地 `manifest.web.root`、固定虚拟源 `https://appassets.agave.invalid` 静态托管、`host.web.route` 同源路由（capability `web.route`，仅 App Realm）、引擎 `agave_webview_register_origin/complete_origin` 资源级拦截及 `fetch` 响应头/请求头/二进制体支持；夹具 `native-m10-web-origin`、`native-m10-web-deny` 覆盖静态/路由/越界/能力/启动后端守卫。`run_app_host_api_tests.ps1` 全量 **168 passed / 0 failed**（原基线 145，新增 16 项虚拟源用例，另含 file-manager/Argus 回归）；dyTest 电脑版已从 `file:// + 127.0.0.1:17901 + pc-bridge.js` 迁到虚拟源并通过 `run_demo.ps1`（`DYTEST-PC-DEMO=PASS`），发布目录 `E:\dytest_INSTALLED` 已更新。
+
+关联但非 app_host 接口的前置项：
+- 在 App Realm 实测 `node:http`/`node:https` 的 HTTPS、重定向、超时和编码处理（Ant 内置 bundle 已包含模块；若运行期有缺口按运行时能力修复，不新增 `host.http`）。
+- 大体积 `tvboxo.db` 的读取/复制走 App Realm + native addon/Node `fs`，不走 View 的 `fs.readBytes()` JSON/base64。
+- HLS/M3U8 播放由 agave 媒体层专项补齐，不列入 app_host 平台 API；媒体层独立计划见 [plan-media-hls.md](plan-media-hls.md)。
+
+> **实测记录（2026-12-29，dyTest 电脑版前置探针，`build-zig-native\agave_app.exe`）**：
+> - App Realm 是 Node 兼容环境（`node` 26.8.1、napi 10、boringssl、uv 1.53，`require` 可用）；`node:http/https/fs/net/dns/url/crypto/os/path/zlib/stream/buffer` 均可 `require`；**`node:sqlite` 与 `sqlite3` 不存在**（Cannot resolve module）→ App Realm 侧数据库走 N-API addon（或 wasm），不新增 `host.sqlite`。
+> - `node:http` 可在 App Realm 内 `listen(127.0.0.1:<port>)`；`file:///` 应用包内页面（`location.protocol=file:`）对该环回地址做 `fetch` 与 `XMLHttpRequest` 均 200（服务端需带 `Access-Control-Allow-Origin`）。
+> - 顶层导航策略不变：View 内 `location.href='http://127.0.0.1:<port>/'` 被宿主拒绝（`[nav] rejected by host`）；`host.window.open()` 只接受包根内相对 entry 路径。页面须留在 `file:///` 包根内，由页面侧 shim 把接口请求改写到环回服务，或在 App Realm 侧经 `host.services` 暴露。
+> - HTTPS 在 App Realm（`node:https` 与全局 `fetch`）报 `software caused connection abort`，但同机 Medium 完整性进程访问 `https://example.com` 正常、仅当 exe 带 Low Mandatory Level 标签时复现 → 归因于 **Low 完整性运行环境**（出网受限），不是运行时缺陷；正式发布（Medium）应无此问题，待 Medium 环境复验重定向/超时/编码/429 退避。
+> - N-API 插件路线可行：msys64 gcc + `3rdparty\ant\lib\antjsb.dll.a`，SQLite 3.49.1 amalgamation（`-DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION=1`）约 14s 出 1.3MB `.node`；manifest `capabilities.native` 声明后 `host.native.load()` 成功，FTS5 查询正常（需打开可写目录内副本，只读包内库用 `SQLITE_OPEN_READWRITE` 打开会失败）。
+
 ## 5. 测试与验收矩阵
 
 
@@ -573,6 +609,8 @@ const off = host.services.records.on('progress', (p) => { /* ... */ });
 | fs              | 目录读写、越界 `..`、符号链接 / 重解析点、关闭句柄                                                         | 越界拒绝；关闭后 `E_HANDLE_CLOSED`                          |
 | window/closing  | 关闭拦截、异步延迟确认、阻止关闭、多窗口事件归属                                                              | `closing` 生效；多窗口事件不串窗                               |
 | tasks/lifecycle | 退出等待、超时、阻止退出、second-instance、无 main 退出                                                | 按 §2.4 与 M6a 状态机；日志有记录                              |
+| 包资源根（M9.1） | `host.paths.app()` / `host.fs.root('app')` 读随包文件、写删改名拒绝、重解析点拒绝 | 只读根可读可列；变更操作 `E_CAPABILITY`；无越界写入 |
+| 窗口句柄（M9.2） | App Realm `open()` 拿 handle、`get/list`、子窗控制与关闭、事件归属、View 禁 `get/list`、子窗能力子集 | 已验证：handle 控制有效且串窗为 0；关闭后 `E_HANDLE_CLOSED`；越权 `E_CAPABILITY` |
 | 兼容回归            | Argus 启动与基本交互、旧 file-manager                                                          | 行为不变；兼容层映射文档完整                                      |
 
 ## 6. 风险与缓解

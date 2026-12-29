@@ -15,6 +15,8 @@
 #include "ResourceHandle.h"
 #include "ResourceHandleInternal.h"
 #include "DeprecatedString.h"
+#include "FormData.h"
+#include "VirtualOrigin.h"
 
 /* The one diagnostics sink (src/webview/AgbLog.h, header-only). */
 #include "../../../../webview/AgbLog.h"
@@ -291,6 +293,66 @@ void ResourceHandleManager::add(ResourceHandle* job)
         return;
     }
 
+    /* Virtual app origins: give the registered handler (main document,
+     * subresources, fetch/XHR and sync XHR all funnel through the manager)
+     * a chance before any network state is touched. */
+    {
+        Net::Request vreq;
+        DeprecatedString u = d->m_request.url().url();
+        vreq.url = std::string(u.ascii());
+        vreq.method = std::string(d->m_request.httpMethod().utf8().data());
+        if (vreq.method.empty())
+            vreq.method = "GET";
+        const HTTPHeaderMap& headers = d->m_request.httpHeaderFields();
+        HTTPHeaderMap::const_iterator hit = headers.begin();
+        for (; hit != headers.end(); ++hit) {
+            vreq.headers.push_back(std::make_pair(std::string(hit->first.utf8().data()),
+                                                  std::string(hit->second.utf8().data())));
+        }
+        if (FormData* form = d->m_request.httpBody()) {
+            Vector<char> flat;
+            form->flatten(flat);
+            if (!flat.isEmpty())
+                vreq.body.assign(flat.data(), (size_t)flat.size());
+        }
+
+        VirtualOriginResponse vresp;
+        std::string vbody;
+        unsigned long long vid = 0;
+        int vrc = dispatchVirtualOrigin(vreq, &vresp, &vbody, &vid);
+        if (vrc == 1) {
+            if (netLogOn())
+                fprintf(stderr, "[netmgr] virtual origin sync status=%d bytes=%u url=%s\n",
+                        vresp.status, (unsigned)vbody.size(), vreq.url.c_str());
+            Net::HttpCache::Entry entry;
+            entry.response.status = vresp.status;
+            entry.response.statusText = vresp.statusText;
+            entry.response.headers = vresp.headers;
+            entry.body.swap(vbody);
+
+            job->ref();
+            CachedDelivery delivery;
+            delivery.handle = job;
+            delivery.entry = entry;
+            m_cached.push_back(delivery);
+            ensureDownloadTimerArmed();
+            return;
+        }
+        if (vrc == 2) {
+            if (netLogOn())
+                fprintf(stderr, "[netmgr] virtual origin pending id=%llu url=%s\n",
+                        vid, vreq.url.c_str());
+            d->m_originId = vid;
+            job->ref();
+            VirtualPending pending;
+            pending.handle = job;
+            pending.originId = vid;
+            m_virtualPending.push_back(pending);
+            ensureDownloadTimerArmed();
+            return;
+        }
+    }
+
     /* Blocklist: drop the request before it reaches the network. The failure is
      * reported from the timer so the caller sees it asynchronously, like a real
      * network error. */
@@ -443,6 +505,24 @@ void ResourceHandleManager::cancel(ResourceHandle* job)
 
     d->m_cancelled = true;
 
+    /* Drop a pending virtual-origin request and release the manager's
+     * reference. The id is cleared first so a destructor invoked by deref()
+     * re-entering cancel() does not take the same entry twice. */
+    if (d->m_originId) {
+        unsigned long long id = d->m_originId;
+        d->m_originId = 0;
+        cancelVirtualOriginRequest(id);
+        for (size_t i = 0; i < m_virtualPending.size(); ++i) {
+            if (m_virtualPending[i].originId == id) {
+                ResourceHandle* h = m_virtualPending[i].handle;
+                m_virtualPending.erase(m_virtualPending.begin() + (long)i);
+                if (h)
+                    h->deref();
+                break;
+            }
+        }
+    }
+
     if (m_session && d->m_requestId)
         m_session->cancel(d->m_requestId);
 
@@ -486,6 +566,13 @@ void ResourceHandleManager::releaseAllResourceJobs()
     /* every live handle cancels itself; force the session to drop what is left */
     if (manager->m_session)
         manager->m_session->shutdown();
+    while (!manager->m_virtualPending.empty()) {
+        VirtualPending pending = manager->m_virtualPending.back();
+        manager->m_virtualPending.pop_back();
+        cancelVirtualOriginRequest(pending.originId);
+        if (pending.handle)
+            pending.handle->deref();
+    }
 }
 
 void ResourceHandleManager::pump()
@@ -524,6 +611,36 @@ void ResourceHandleManager::downloadTimerCallback(Timer<ResourceHandleManager>*)
         }
     }
 
+    /* Asynchronous virtual-origin answers completed by the host. */
+    if (!m_virtualPending.empty()) {
+        for (size_t i = 0; i < m_virtualPending.size();) {
+            VirtualPending pending = m_virtualPending[i];
+            VirtualOriginResponse vresp;
+            if (!takeVirtualOriginResponse(pending.originId, &vresp)) {
+                ++i;
+                continue;
+            }
+            m_virtualPending.erase(m_virtualPending.begin() + (long)i);
+            ResourceHandleInternal* d = pending.handle ? pending.handle->getInternal() : 0;
+            if (d) {
+                if (d->m_originId == pending.originId)
+                    d->m_originId = 0;
+                if (!d->m_cancelled) {
+                    Net::Response nr;
+                    nr.status = vresp.status;
+                    nr.statusText = vresp.statusText;
+                    nr.headers = vresp.headers;
+                    d->onResponse(nr);
+                    if (!vresp.body.empty())
+                        d->onData(vresp.body.data(), (unsigned int)vresp.body.size());
+                    d->onComplete();
+                }
+            }
+            if (pending.handle)
+                pending.handle->deref();
+        }
+    }
+
     /* Fail blocklisted requests first, then pump the real session. */
     if (!m_skipped.isEmpty()) {
         Vector<ResourceHandle*> failed;
@@ -559,7 +676,8 @@ void ResourceHandleManager::downloadTimerCallback(Timer<ResourceHandleManager>*)
      * so stopping the timer here would strand them with no pump left to
      * deliver them and the resource would stay pending forever (a font stuck
      * in "loading" forever is what that looked like). */
-    if ((!m_session || m_session->pending() == 0) && m_cached.empty() && m_skipped.isEmpty())
+    if ((!m_session || m_session->pending() == 0) && m_cached.empty() &&
+        m_skipped.isEmpty() && m_virtualPending.empty())
         m_downloadTimer.stop();
 }
 

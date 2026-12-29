@@ -111,10 +111,12 @@ if (OPT_SHELL AND WIN32)
     # MaCross engine API and the agave_webview_* control API.
     target_sources(${LIB_NAME} PRIVATE
         ${PROJ_ROOT}/src/webview_control/AgaveWebView.c
+        ${PROJ_ROOT}/src/webview_control/AgaveWebViewOrigin.cpp
         ${PROJ_ROOT}/src/webview_control/AgwViewBackend.c
         ${PROJ_ROOT}/src/webview_control/AgwViewBackendProcess.c)
     set_source_files_properties(
         ${PROJ_ROOT}/src/webview_control/AgaveWebView.c
+        ${PROJ_ROOT}/src/webview_control/AgaveWebViewOrigin.cpp
         PROPERTIES COMPILE_DEFINITIONS AGW_BUILD_DLL)
     target_link_libraries(${LIB_NAME} PRIVATE user32 gdi32)
     add_library(agave_webview ALIAS ${LIB_NAME})

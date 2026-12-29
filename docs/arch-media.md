@@ -217,7 +217,7 @@ paused:       true --play()--> false --pause()--> true
 |---|---|
 | `video/mp4`、`video/webm`、`audio/mp4`、`audio/mpeg`、`audio/ogg`、`audio/wav` | `"probably"` |
 | `video/ogg`、`video/x-matroska`、`audio/flac` | `"maybe"` |
-| `application/x-mpegURL`（HLS）、`video/mp2t` | `"maybe"`（真的播放不了，但别让站点走 `''` 分支禁用播放器） |
+| `application/x-mpegURL`（HLS）、`video/mp2t` | `"maybe"`（真的播放不了，但别让站点走 `''` 分支禁用播放器；计划见 [plan-media-hls.md](plan-media-hls.md)） |
 | 空串 / 未知 | `""` |
 
 `canPlayType('')` 返回 `""`（Chrome 亦然）。这是**能力声明**，与 §7 的真实解码能力解耦：
@@ -351,7 +351,7 @@ FNV-1a 哈希 + 原扩展名，完成后旁边多一个 `<名>.complete` 标记�
 - `overflow: clip` 用 `hidden` 近似（2008 没有 clip 关键字）；replaced 元素没有可滚动内容，
   实践中等价。
 - `MediaSource` / `WebMediaPlayer` / EME / WebAudio 未实现；用它们的站点（hls.js、dash.js、
-  直播）走"不支持"分支。
+  直播）走"不支持"分支。原生 HLS（不经 MSE）的实现计划见 [plan-media-hls.md](plan-media-hls.md)。
 - 字幕不绘制，只有 API 与 cue 事件（`cues`/`activeCues` 是快照数组）。
 - `requestVideoFrameCallback` 不存在。
 - `currentTime` 的精度受 50ms 定时器限制；`seeked` 同步派发（Chrome 是异步任务）。

@@ -506,7 +506,9 @@ function Invoke-BadManifestTest {
 # ---------------------------------------------------------------------------
 function Test-SamePath([string]$actual, [string]$expected) {
     if (-not $actual -or -not $expected) { return $false }
-    return ($actual.TrimEnd('\') -ieq $expected.TrimEnd('\'))
+    $a = $actual.Replace('/', '\').TrimEnd('\')
+    $b = $expected.Replace('/', '\').TrimEnd('\')
+    return ($a -ieq $b)
 }
 
 function Invoke-NativeM2Test {
@@ -1751,6 +1753,440 @@ function Invoke-NativeM7Test {
     }
 }
 
+function Invoke-NativeM9AppResourceTest {
+    $saved = @{}
+    $proc = $null
+    try {
+        # 1) allow fixture: staged copy with a generated bundled db + junction escape
+        $src = Join-Path $root 'examples\app_host\tests\native-m9-app-resource'
+        $runDir = New-RunDir 'native-m9-app-resource'
+        $appDir = Join-Path $runDir 'app'
+        $outside = Join-Path $runDir 'outside'
+        New-Item -ItemType Directory -Force -Path $appDir, $outside | Out-Null
+        Copy-Item -Path (Join-Path $src '*') -Destination $appDir -Recurse -Force
+        New-Item -ItemType Directory -Force -Path (Join-Path $appDir 'assets\db') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $outside 'secret.txt'), 'outside-secret', [Text.UTF8Encoding]::new($false))
+        New-Item -ItemType Junction -Path (Join-Path $appDir 'assets\link') -Target $outside | Out-Null
+
+        $dbPath = Join-Path $appDir 'assets\db\tvboxo.db'
+        $dbSize = 3 * 1024 * 1024
+        $pattern = New-Object byte[] 256
+        for ($j = 0; $j -lt 256; $j++) { $pattern[$j] = ($j * 31 + 7) % 256 }
+        $dbBytes = New-Object byte[] $dbSize
+        $dbSum = 0L
+        for ($i = 0; $i -lt $dbSize; $i++) {
+            $b = $pattern[$i -band 255]
+            $dbBytes[$i] = $b
+            $dbSum += $b
+        }
+        [IO.File]::WriteAllBytes($dbPath, $dbBytes)
+
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $appDir /setintegritylevel '(OI)(CI)Low' | Out-Null
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $appDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 12
+        $lines = @(Read-JsonLines $report)
+        $view = $lines | Where-Object { $_.tag -eq 'm9-app-resource' } | Select-Object -First 1
+        $main = $lines | Where-Object { $_.tag -eq 'm9-app-resource-main' } | Select-Object -First 1
+
+        if (-not $view) {
+            Write-Fail 'native-m9 app resource report' "missing view report (exited=$($proc.HasExited) code=$($proc.ExitCode))"
+        } else {
+            $s = $view.data.steps
+            $names = @($s.listNames)
+            $readOk = (Test-SamePath $s.appPath $appDir) -and ($s.rootKind -eq 'directory') -and
+                ($s.rootName -eq 'app') -and ($s.rootReadOnly -eq $true) -and
+                ($names -contains 'app.manifest.json') -and ($names -contains 'assets') -and
+                ($names -contains 'index.html') -and ($names -contains 'main.js') -and
+                ($s.helloText.Trim() -eq 'm9-hello-package-resource') -and
+                ($s.dbSize -eq $dbSize) -and ($s.dbSum -eq $dbSum) -and
+                ($s.helloStatKind -eq 'file')
+            if ($readOk) { Write-Pass 'native-m9 app root readable: list/readText/readBytes/stat + descriptor' }
+            else { Write-Fail 'native-m9 app root read' ($s | ConvertTo-Json -Depth 6 -Compress) }
+
+            $mutCodes = @('writeCode', 'appendCode', 'mkdirCode', 'removeCode', 'renameCode', 'moveCode', 'copyCode',
+                'rawWriteCode', 'rawMkdirCode', 'rawRemoveCode', 'rawRenameCode', 'rawMoveCode', 'rawCopyCode')
+            $badMut = @($mutCodes | Where-Object { $s.$_ -ne 'E_CAPABILITY' })
+            if ($badMut.Count -eq 0) { Write-Pass 'native-m9 app root mutations rejected on local and raw broker paths' }
+            else { Write-Fail 'native-m9 app root mutations' (($badMut | ForEach-Object { "$_=$($s.$_)" }) -join ';') }
+
+            $escapeCodes = @('dotDotCode', 'driveCode', 'absoluteCode', 'junctionCode')
+            $badEscape = @($escapeCodes | Where-Object { $s.$_ -ne 'E_CAPABILITY' })
+            $finalNames = @($s.finalNames)
+            $leaked = @('evil.txt', 'evil-dir', 'evil-dir2', 'renamed.txt', 'moved.txt', 'copied.txt',
+                'renamed2.txt', 'moved2.txt', 'copied2.txt') | Where-Object { $finalNames -contains $_ }
+            if ($badEscape.Count -eq 0 -and $leaked.Count -eq 0) {
+                Write-Pass 'native-m9 app root rejects .. / drive / absolute / junction escape, no leaked entries'
+            } else { Write-Fail 'native-m9 app root escape' ("escape={0} leaked={1}" -f ($badEscape -join ','), ($leaked -join ',')) }
+
+            $resExpected = Join-Path $pathsRoot 'native-m9-app-resource\resources'
+            $resOk = Test-SamePath $s.resources $resExpected
+            if ($resOk) { Write-Pass 'native-m9 host.paths.resources() still private writable resources dir' }
+            else { Write-Fail 'native-m9 resources regression' "resources=$($s.resources) expected=$resExpected" }
+
+            $diskOutside = (Test-Path -LiteralPath (Join-Path $outside 'secret.txt')) -and
+                ([IO.File]::ReadAllText((Join-Path $outside 'secret.txt')) -eq 'outside-secret')
+            $diskLeak = @('evil.txt', 'evil-dir', 'evil-dir2', 'renamed.txt', 'moved.txt', 'copied.txt',
+                'renamed2.txt', 'moved2.txt', 'copied2.txt') |
+                Where-Object { Test-Path -LiteralPath (Join-Path $appDir "assets\$_") }
+            if ($diskOutside -and $diskLeak.Count -eq 0) { Write-Pass 'native-m9 on-disk: outside untouched, no mutation artifacts in package root' }
+            else { Write-Fail 'native-m9 disk state' ("outside={0} leak={1}" -f $diskOutside, ($diskLeak -join ',')) }
+        }
+
+        if (-not $main) {
+            Write-Fail 'native-m9 app realm report' "missing main report (exited=$($proc.HasExited))"
+        } else {
+            $m = $main.data
+            $mainOk = (Test-SamePath $m.appPath $appDir) -and ($m.srcSize -eq $dbSize) -and ($m.dstSize -eq $dbSize) -and
+                ($m.sizeMatch -eq $true) -and ($m.byteMatch -eq $true) -and
+                (Test-SamePath $m.resources (Join-Path $pathsRoot 'native-m9-app-resource\resources'))
+            if ($mainOk) { Write-Pass 'native-m9 main.js reads package root and copies bundled db to data dir with matching bytes' }
+            else { Write-Fail 'native-m9 main.js copy' ($m | ConvertTo-Json -Depth 6 -Compress) }
+            $dstDb = Join-Path $pathsRoot 'native-m9-app-resource\data\tvboxo.db'
+            if ((Test-Path -LiteralPath $dstDb) -and ((Get-Item -LiteralPath $dstDb).Length -eq $dbSize)) {
+                Write-Pass 'native-m9 copied db lands in private data dir'
+            } else { Write-Fail 'native-m9 copied db on disk' "path=$dstDb" }
+        }
+
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m9 app-resource fixture exits cleanly' }
+        else { Write-Fail 'native-m9 app-resource exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 2) deny fixture: paths.app / fs.root('app') require explicit capability
+        $denySrc = Join-Path $root 'examples\app_host\tests\native-m9-app-resource-deny'
+        $runDir2 = New-RunDir 'native-m9-app-resource-deny'
+        $pathsRoot2 = Join-Path $runDir2 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot2 | Out-Null
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot2
+        } $saved
+        $report2 = Join-Path $runDir2 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $denySrc $report2 (Join-Path $runDir2 'out.txt') (Join-Path $runDir2 'err.txt')
+        $exited2 = Wait-ProcessExit $proc 8
+        $deny = @(Read-JsonLines $report2) | Where-Object { $_.tag -eq 'm9-app-resource-deny' } | Select-Object -First 1
+        $okDeny = [bool]$deny -and ($deny.data.pathsLocal -eq 'E_CAPABILITY') -and ($deny.data.pathsRaw -eq 'E_CAPABILITY') -and
+            ($deny.data.fsLocal -eq 'E_CAPABILITY') -and ($deny.data.fsRaw -eq 'E_CAPABILITY')
+        if ($okDeny) { Write-Pass 'native-m9 paths.app / fs.root(app) require explicit capability on local and raw broker paths' }
+        else { Write-Fail 'native-m9 deny' ($deny | ConvertTo-Json -Depth 5 -Compress) }
+        if ($exited2 -and $proc.ExitCode -eq 0) { Write-Pass 'native-m9 app-resource-deny fixture exits cleanly' }
+        else { Write-Fail 'native-m9 deny exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+function Invoke-NativeM9WindowTest {
+    $appDir = Join-Path $root 'examples\app_host\tests\native-m9-window'
+    $runDir = New-RunDir 'native-m9-window'
+    $pathsRoot = Join-Path $runDir 'paths'
+    New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+    $report = Join-Path $runDir 'report.jsonl'
+    $stdout = Join-Path $runDir 'out.txt'
+    $stderr = Join-Path $runDir 'err.txt'
+    $saved = @{}
+    $proc = $null
+    try {
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_HOST_TEST_REPORT = $report
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $proc = Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f $appDir)) `
+            -WorkingDirectory $root -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            $cur = @(Read-JsonLines $report)
+            if (($cur | Where-Object { $_.tag -eq 'm9-after-close' }).Count -gt 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
+        $lines = @(Read-JsonLines $report)
+        function Pick([string]$tag) { return ($lines | Where-Object { $_.tag -eq $tag } | Select-Object -First 1) }
+        $handle = Pick 'm9-handle'
+        $child = Pick 'm9-child-checks'
+        $controls = Pick 'm9-controls'
+        $after = Pick 'm9-after-close'
+
+        if (-not ($handle -and $child -and $controls -and $after)) {
+            Write-Fail 'native-m9 window reports' ("handle={0} child={1} controls={2} after={3} exited={4} code={5}" -f `
+                [bool]$handle, [bool]$child, [bool]$controls, [bool]$after, $proc.HasExited, $proc.ExitCode)
+            return
+        }
+
+        $hd = $handle.data
+        $okHandle = ($hd.host -eq $true) -and ($hd.realm -eq 'app') -and ($hd.currentIsNull -eq $true) -and
+            ($hd.handle.id -gt 0) -and ($hd.handle.idMatch -eq $true) -and
+            ($hd.handle.windowId -eq $hd.handle.id) -and ($hd.handle.title.Length -gt 0) -and
+            ($hd.handle.state.closed -eq $false)
+        if ($okHandle) { Write-Pass 'native-m9 window open returns WindowHandle with id/windowId and initial state' }
+        else { Write-Fail 'native-m9 window handle' ($handle | ConvertTo-Json -Depth 6 -Compress) }
+
+        $cd = $child.data
+        $childOk = ($cd.realm -eq 'view') -and ($cd.currentId -eq $hd.handle.id) -and
+            ($cd.state.id -eq $cd.currentId) -and ($cd.titleCode -eq 'resolved') -and
+            ($cd.getCode -eq 'E_CAPABILITY') -and ($cd.listCode -eq 'E_CAPABILITY') -and
+            ($cd.minimizeCode -eq 'E_CAPABILITY') -and ($cd.openCode -eq 'E_CAPABILITY')
+        if ($childOk) { Write-Pass 'native-m9 View: get/list/over-privilege controls rejected, own current usable' }
+        else { Write-Fail 'native-m9 child checks' ($child | ConvertTo-Json -Depth 6 -Compress) }
+
+        $st = $controls.data.steps
+        $cid = $controls.data.childId
+        $stateMachineOk = ($st.stateOpen.id -eq $cid) -and ($st.stateOpen.closed -eq $false) -and
+            ($st.titleAfter.title -eq 'M9 Child Renamed') -and
+            ($st.minimized.minimized -eq $true) -and ($st.maximized.maximized -eq $true) -and
+            ($st.fullscreen.fullscreen -eq $true)
+        if ($stateMachineOk) { Write-Pass 'native-m9 handle title/state/minimize/maximize/restore/focus/fullscreen state machine' }
+        else { Write-Fail 'native-m9 handle state machine' ($controls | ConvertTo-Json -Depth 6 -Compress) }
+
+        $browseOk = ($st.got.id -eq $cid) -and ($st.got.idMatch -eq $true) -and
+            (@($st.listIds) -contains $cid) -and ($st.getBadCode -eq 'E_BAD_ARG')
+        if ($browseOk) { Write-Pass 'native-m9 App Realm get(id)/list() returns handles, unknown id E_BAD_ARG' }
+        else { Write-Fail 'native-m9 get/list' ($controls | ConvertTo-Json -Depth 6 -Compress) }
+
+        $ad = $after.data
+        $handleOwned = @($ad.handleEvents | Where-Object { $_.windowId -ne $cid })
+        $closedEvt = @($ad.handleEvents | Where-Object { $_.name -eq 'closed' -and $_.windowId -eq $cid })
+        $globalClosed = @($ad.globalEvents | Where-Object { $_.name -eq 'closed' -and $_.windowId -eq $cid })
+        $closedErrOk = ($ad.stateClosed -eq 'E_HANDLE_CLOSED') -and ($ad.titleClosed -eq 'E_HANDLE_CLOSED') -and
+            ($ad.closeClosed -eq 'E_HANDLE_CLOSED') -and ($ad.getClosed -eq 'E_HANDLE_CLOSED')
+        if ($closedErrOk) { Write-Pass 'native-m9 closed handle calls return E_HANDLE_CLOSED' }
+        else { Write-Fail 'native-m9 closed handle errors' ($after | ConvertTo-Json -Depth 6 -Compress) }
+
+        $attribOk = ($handleOwned.Count -eq 0) -and ($closedEvt.Count -ge 1) -and ($globalClosed.Count -ge 1)
+        if ($attribOk) { Write-Pass 'native-m9 handle events stay attributed to their own window' }
+        else { Write-Fail 'native-m9 event attribution' ($after | ConvertTo-Json -Depth 6 -Compress) }
+
+        if (@($ad.listIds) -notcontains $cid) { Write-Pass 'native-m9 list() drops the closed window' }
+        else { Write-Fail 'native-m9 list after close' ($after | ConvertTo-Json -Depth 6 -Compress) }
+
+        $exited = Wait-ProcessExit $proc 8
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m9 window fixture exits cleanly' }
+        else { Write-Fail 'native-m9 window exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
+function Invoke-NativeM10WebOriginTest {
+    $saved = @{}
+    $proc = $null
+    $constOrigin = 'https://appassets.agave.invalid'
+    try {
+        # 1) origin fixture: static hosting + host.web.route + View/App boundaries
+        $src = Join-Path $root 'examples\app_host\tests\native-m10-web-origin'
+        $runDir = New-RunDir 'native-m10-web-origin'
+        $appDir = Join-Path $runDir 'app'
+        $outside = Join-Path $runDir 'outside'
+        New-Item -ItemType Directory -Force -Path $appDir, $outside | Out-Null
+        Copy-Item -Path (Join-Path $src '*') -Destination $appDir -Recurse -Force
+        [IO.File]::WriteAllText((Join-Path $outside 'secret.txt'), 'outside-secret', [Text.UTF8Encoding]::new($false))
+        New-Item -ItemType Junction -Path (Join-Path $appDir 'web\linkout') -Target $outside | Out-Null
+        $bigPath = Join-Path $appDir 'web\big.bin'
+        $fs = [IO.File]::Open($bigPath, 'Create', 'Write')
+        $fs.SetLength(64MB + 1)
+        $fs.Close()
+        if ($script:lowIntegrity) {
+            & $icacls $appDir /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        $pathsRoot = Join-Path $runDir 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot | Out-Null
+        if ($script:lowIntegrity) {
+            & $icacls $pathsRoot /setintegritylevel '(OI)(CI)Low' | Out-Null
+        }
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot
+        } $saved
+        $report = Join-Path $runDir 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $appDir $report (Join-Path $runDir 'out.txt') (Join-Path $runDir 'err.txt')
+        $exited = Wait-ProcessExit $proc 25
+        $lines = @(Read-JsonLines $report)
+        $main = $lines | Where-Object { $_.tag -eq 'm10-web-main' } | Select-Object -First 1
+        $view = $lines | Where-Object { $_.tag -eq 'm10-web-view' } | Select-Object -First 1
+
+        if (-not $main) {
+            Write-Fail 'native-m10 main report' "missing m10-web-main report (exited=$($proc.HasExited) code=$($proc.ExitCode))"
+        } else {
+            $m = $main.data
+            $mainOk = ($m.realm -eq 'app') -and ($m.origin -eq $constOrigin) -and ($m.hasRoute -eq 'function') -and
+                ($m.unsubscribed -eq $true) -and ($m.routeAfterUnsub -eq 'resolved')
+            if ($mainOk) { Write-Pass 'native-m10 App Realm: host.web.origin fixed, route register/unsubscribe usable' }
+            else { Write-Fail 'native-m10 main basics' ($main | ConvertTo-Json -Depth 6 -Compress) }
+            $err = $m.errors
+            $regOk = ($null -eq $err.index) -and ($null -eq $err.api) -and ($null -eq $err.exact) -and ($null -eq $err.temp) -and
+                ($err.duplicate -eq 'E_BUSY') -and ($err.badPattern -eq 'E_BAD_ARG') -and
+                ($err.badWildcard -eq 'E_BAD_ARG') -and ($err.badHandler -eq 'E_BAD_ARG') -and
+                ($err.badQueryPattern -eq 'E_BAD_ARG')
+            if ($regOk) { Write-Pass 'native-m10 host.web.route validates patterns/handlers, duplicate E_BUSY' }
+            else { Write-Fail 'native-m10 route validation' ($m.errors | ConvertTo-Json -Depth 5 -Compress) }
+        }
+
+        if (-not $view) {
+            Write-Fail 'native-m10 view report' ("missing m10-web-view report (exited={0} code={1})" -f $proc.HasExited, $proc.ExitCode)
+        } else {
+            $v = $view.data
+            $t = $v.tests
+            $locOk = ($v.realm -eq 'view') -and ($v.origin -eq $constOrigin) -and ($v.hostWebOrigin -eq $constOrigin) -and
+                ($v.protocol -eq 'https:') -and ($v.host -eq 'appassets.agave.invalid') -and
+                ($v.staticSub -eq 'sub-ok') -and ($v.href -like "$constOrigin/*index.html*")
+            if ($locOk) { Write-Pass 'native-m10 View loads at https://appassets.agave.invalid with static subresource' }
+            else { Write-Fail 'native-m10 View location' ($v | Select-Object realm,host,protocol,origin,href,hostWebOrigin,staticSub | ConvertTo-Json -Depth 5 -Compress) }
+
+            $viewDenyOk = ($t.viewRouteDenied.realm -eq 'view') -and ($t.viewRouteDenied.origin -eq $constOrigin) -and
+                ($t.viewRouteDenied.routeCode -eq 'E_CAPABILITY')
+            if ($viewDenyOk) { Write-Pass 'native-m10 View cannot register web routes (E_CAPABILITY)' }
+            else { Write-Fail 'native-m10 View route denied' ($t.viewRouteDenied | ConvertTo-Json -Depth 5 -Compress) }
+
+            $idx = $t.staticIndex
+            $staticGetOk = ($idx.status -eq 200) -and ($idx.contentType -like 'text/html*') -and
+                ($idx.cacheControl -eq 'no-cache') -and ($idx.text -like '*m10-web-origin-page*') -and
+                ($idx.text -notlike '*route-shadow*')
+            if ($staticGetOk) { Write-Pass 'native-m10 static GET: origin serves web.root, route for /index.html shadowed' }
+            else { Write-Fail 'native-m10 static GET' ($idx | ConvertTo-Json -Depth 5 -Compress) }
+
+            $hd = $t.staticHead
+            $headOk = ($hd.status -eq 200) -and ($hd.text -eq '') -and ($hd.contentType -like 'text/html*') -and
+                ($hd.cacheControl -eq 'no-cache') -and ($hd.contentLength -match '^\d+$') -and
+                ([int64]$hd.contentLength -eq [int64]$hd.getLength) -and ([int64]$hd.contentLength -gt 0)
+            if ($headOk) { Write-Pass 'native-m10 static HEAD: Content-Length set, no body, no-cache' }
+            else { Write-Fail 'native-m10 static HEAD' ($hd | ConvertTo-Json -Depth 5 -Compress) }
+
+            $subOk = ($t.staticSubDir.status -eq 200) -and ($t.staticSubDir.text -like '*m10-sub-index-marker*')
+            if ($subOk) { Write-Pass 'native-m10 static directory maps to index.html' }
+            else { Write-Fail 'native-m10 static dir index' ($t.staticSubDir | ConvertTo-Json -Depth 5 -Compress) }
+
+            $missingOk = ($t.staticMissing.status -eq 404)
+            if ($missingOk) { Write-Pass 'native-m10 static missing file returns 404' }
+            else { Write-Fail 'native-m10 static 404' ($t.staticMissing | ConvertTo-Json -Depth 5 -Compress) }
+
+            $guardOk = ($t.staticForbiddenBackslash.status -eq 403) -and ($t.staticForbiddenColon.status -eq 403) -and
+                ($t.staticReparse.status -eq 403) -and ($t.staticTooLarge.status -eq 500)
+            if ($guardOk) { Write-Pass 'native-m10 static rejects backslash/colon/junction escape (403) and >64MiB (500)' }
+            else { Write-Fail 'native-m10 static guards' (($t | Select-Object staticForbiddenBackslash,staticForbiddenColon,staticReparse,staticTooLarge | ConvertTo-Json -Depth 5 -Compress)) }
+
+            $exact = $t.exactPrecedence
+            $exactOk = ($exact.status -eq 200) -and ($exact.json.route -eq 'exact')
+            if ($exactOk) { Write-Pass 'native-m10 route matching: exact route beats /* prefix' }
+            else { Write-Fail 'native-m10 exact precedence' ($exact | ConvertTo-Json -Depth 5 -Compress) }
+
+            $echo = $t.echoPost
+            $echoOk = ($echo.status -eq 201) -and ($echo.xRoute -eq 'echo') -and ($echo.xCustom -eq 'm10') -and
+                ($echo.json.method -eq 'POST') -and ($echo.json.path -eq '/api/echo') -and
+                ($echo.json.url -like '*x=1&x=2&k=v*') -and ($echo.json.query.x -eq '2') -and
+                ($echo.json.query.k -eq 'v') -and ($echo.json.headers.'x-test' -eq 'AbC') -and
+                ($echo.json.bodyIsBuffer -eq $true) -and ($echo.json.bodyText -eq 'hello-body') -and
+                ($echo.json.bodyLen -eq 10)
+            if ($echoOk) { Write-Pass 'native-m10 POST route: query merge, lower headers, Buffer body, status/headers passthrough' }
+            else { Write-Fail 'native-m10 echo route' ($echo | ConvertTo-Json -Depth 6 -Compress) }
+
+            $dec = $t.queryDecode
+            $decOk = ($dec.status -eq 201) -and ($dec.json.query.q -eq 'a b') -and ($dec.json.query.enc -eq '爱')
+            if ($decOk) { Write-Pass 'native-m10 request query decoding (+ as space, percent UTF-8)' }
+            else { Write-Fail 'native-m10 query decode' ($dec | ConvertTo-Json -Depth 6 -Compress) }
+
+            $bin = $t.binary
+            $binOk = ($bin.status -eq 200) -and ($bin.contentType -eq 'application/octet-stream') -and
+                ($bin.xBin -eq '1') -and (($bin.bytes -join ',') -eq '0,1,2,254,255')
+            if ($binOk) { Write-Pass 'native-m10 binary route body (Uint8Array -> raw bytes) and custom headers' }
+            else { Write-Fail 'native-m10 binary route' ($bin | ConvertTo-Json -Depth 6 -Compress) }
+
+            $async = $t.asyncDelay
+            $asyncOk = ($async.status -eq 200) -and ($async.json.delayed -eq $true) -and ($async.delta -ge 100)
+            if ($asyncOk) { Write-Pass 'native-m10 async Promise handler response returns after delay' }
+            else { Write-Fail 'native-m10 async route' ($async | ConvertTo-Json -Depth 6 -Compress) }
+
+            $sync = $t.syncXhr
+            $syncOk = ($sync.status -eq 200) -and ($sync.text -like '*"sync":true*')
+            if ($syncOk) { Write-Pass 'native-m10 synchronous XHR to async virtual route completes' }
+            else { Write-Fail 'native-m10 sync XHR' ($sync | ConvertTo-Json -Depth 5 -Compress) }
+
+            $route404 = $t.route404
+            $route404Ok = ($route404.apiMissing.status -eq 404) -and ($route404.unsubscribed.status -eq 404)
+            if ($route404Ok) { Write-Pass 'native-m10 unmatched/route-404 and unsubscribed route return 404' }
+            else { Write-Fail 'native-m10 route 404' ($route404 | ConvertTo-Json -Depth 6 -Compress) }
+
+            $bad = $t.badStatus
+            $badOk = ($bad.status -eq 500)
+            if ($badOk) { Write-Pass 'native-m10 invalid route response status becomes 500' }
+            else { Write-Fail 'native-m10 invalid route status' ($bad | ConvertTo-Json -Depth 5 -Compress) }
+
+            $big = $t.requestTooLarge
+            $bigOk = ($big.status -eq 413)
+            if ($bigOk) { Write-Pass 'native-m10 route request body >1MiB rejected with 413' }
+            else { Write-Fail 'native-m10 request limit' ($big | ConvertTo-Json -Depth 5 -Compress) }
+
+            $st = $t.status
+            $stOk = ($st.status -eq 200) -and ($st.json.shadowHit -eq 0) -and ($st.json.origin -eq $constOrigin)
+            if ($stOk) { Write-Pass 'native-m10 static handler took priority over /index.html route (shadowHit=0)' }
+            else { Write-Fail 'native-m10 static shadow status' ($st | ConvertTo-Json -Depth 5 -Compress) }
+        }
+        if ($exited -and $proc.ExitCode -eq 0) { Write-Pass 'native-m10 web-origin fixture exits cleanly' }
+        else { Write-Fail 'native-m10 web-origin exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 2) deny fixture: missing web.route capability fails closed on local + raw broker paths
+        $denySrc = Join-Path $root 'examples\app_host\tests\native-m10-web-deny'
+        $runDir2 = New-RunDir 'native-m10-web-deny'
+        $pathsRoot2 = Join-Path $runDir2 'paths'
+        New-Item -ItemType Directory -Force -Path $pathsRoot2 | Out-Null
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGAVE_HOST_PATHS_ROOT = $pathsRoot2
+        } $saved
+        $report2 = Join-Path $runDir2 'report.jsonl'
+        $proc = Start-NativeFixtureProcess $denySrc $report2 (Join-Path $runDir2 'out.txt') (Join-Path $runDir2 'err.txt')
+        $exited2 = Wait-ProcessExit $proc 15
+        $lines2 = @(Read-JsonLines $report2)
+        $dm = $lines2 | Where-Object { $_.tag -eq 'm10-web-deny' } | Select-Object -First 1
+        $dv = $lines2 | Where-Object { $_.tag -eq 'm10-web-deny-view' } | Select-Object -First 1
+        $denyOk = [bool]$dm -and [bool]$dv -and ($dm.data.origin -eq $constOrigin) -and
+            ($dm.data.routeType -eq 'function') -and ($dm.data.localCode -eq 'E_CAPABILITY') -and
+            ($dm.data.rawCode -eq 'E_CAPABILITY') -and ($dv.data.realm -eq 'view') -and
+            ($dv.data.origin -eq $constOrigin) -and ($dv.data.host -eq 'appassets.agave.invalid') -and
+            ($dv.data.localCode -eq 'E_CAPABILITY') -and ($dv.data.rawCode -eq 'E_CAPABILITY')
+        if ($denyOk) { Write-Pass 'native-m10 web route requires explicit capability + App Realm on local/raw broker paths' }
+        else { Write-Fail 'native-m10 web deny' ("main={0} view={1}" -f ($dm | ConvertTo-Json -Depth 5 -Compress), ($dv | ConvertTo-Json -Depth 5 -Compress)) }
+        if ($exited2 -and $proc.ExitCode -eq 0) { Write-Pass 'native-m10 web-deny fixture exits cleanly' }
+        else { Write-Fail 'native-m10 web-deny exit' "exited=$($proc.HasExited) code=$($proc.ExitCode)"; Stop-TestProcess $proc }
+
+        # 3) startup guard: web.root requires local view backend
+        $runDir3 = New-RunDir 'native-m10-web-backend'
+        $report3 = Join-Path $runDir3 'report.jsonl'
+        Set-TestEnv @{
+            AGAVE_HOST_TEST_API = '1'
+            AGAVE_APP_NO_DIALOG = '1'
+            AGB_VIEW_BACKEND = 'process'
+            AGAVE_HOST_PATHS_ROOT = (Join-Path $runDir3 'paths')
+        } $saved
+        $err3 = Join-Path $runDir3 'err.txt'
+        $out3 = Join-Path $runDir3 'out.txt'
+        $p3 = Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f (Join-Path $root 'examples\app_host\tests\native-m10-web-origin'))) `
+            -WorkingDirectory $root -PassThru -RedirectStandardOutput $out3 -RedirectStandardError $err3
+        $exited3 = Wait-ProcessExit $p3 8
+        $err3Text = if (Test-Path -LiteralPath $err3) { Get-Content -LiteralPath $err3 -Raw -Encoding utf8 } else { '' }
+        $guardBackendOk = $exited3 -and ($p3.ExitCode -ne 0) -and ($err3Text -like '*manifest web.root requires the local view backend*')
+        if ($guardBackendOk) { Write-Pass 'native-m10 startup rejects AGB_VIEW_BACKEND=process when web.root is configured' }
+        else { Write-Fail 'native-m10 startup backend guard' ("exited={0} code={1} err={2}" -f $p3.HasExited, $p3.ExitCode, $err3Text); Stop-TestProcess $p3 }
+    } finally {
+        Stop-TestProcess $proc
+        Restore-TestEnv $saved
+    }
+}
+
 function Invoke-NativeM7ShellTest {
     $saved = @{}
     $proc = $null
@@ -2012,6 +2448,9 @@ if ($EngineGateOnly) {
         Invoke-NativeM6bTest
         Invoke-NativeM7Test
         Invoke-NativeM7ShellTest
+        Invoke-NativeM9AppResourceTest
+        Invoke-NativeM9WindowTest
+        Invoke-NativeM10WebOriginTest
     }
     if ($true) {
         if (-not $SkipFileManager) { Invoke-FileManagerRegression; Invoke-FileManagerNativeTest }

@@ -26,6 +26,7 @@
   var pending = Object.create(null);
   var serviceRegistry = Object.create(null);
   var pendingServiceCalls = Object.create(null);
+  var webRoutes = [];
 
   function HostError(code, message, detail) {
     this.name = 'HostError';
@@ -323,6 +324,188 @@
     }).then(finish, finish);
   }
 
+  var WEB_MAX_REQUEST_BYTES = 1048576;
+  var WEB_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+  function webLog(message) {
+    try {
+      if (!capabilityAllows('log', 'warn'))
+        return;
+      var p = req('log', 'warn', [String(message)]);
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function webDecodeComponent(text) {
+    var s = String(text).replace(/\+/g, ' ');
+    try { return decodeURIComponent(s); } catch (e) { return s; }
+  }
+
+  function parseWebQuery(queryText) {
+    var out = {};
+    var q = String(queryText || '');
+    if (!q)
+      return out;
+    var parts = q.split('&');
+    for (var i = 0; i < parts.length; ++i) {
+      if (!parts[i])
+        continue;
+      var eq = parts[i].indexOf('=');
+      var rawKey = eq === -1 ? parts[i] : parts[i].slice(0, eq);
+      var rawVal = eq === -1 ? '' : parts[i].slice(eq + 1);
+      out[webDecodeComponent(rawKey)] = webDecodeComponent(rawVal);
+    }
+    return out;
+  }
+
+  function matchWebRoute(path) {
+    var i;
+    for (i = 0; i < webRoutes.length; ++i) {
+      var r = webRoutes[i];
+      if (r.active && r.kind === 'exact' && path === r.exact)
+        return r;
+    }
+    var best = null;
+    for (i = 0; i < webRoutes.length; ++i) {
+      var p = webRoutes[i];
+      if (!p.active || p.kind !== 'prefix')
+        continue;
+      if (path.indexOf(p.prefix) === 0 && (!best || p.prefix.length > best.prefix.length))
+        best = p;
+    }
+    return best;
+  }
+
+  function normalizeWebResponse(result) {
+    if (!result || typeof result !== 'object' || Array.isArray(result))
+      throw new HostError('E_BAD_ARG', 'route handler must resolve to a response object');
+    var status = result.status === undefined ? 200 : result.status;
+    if (typeof status !== 'number' || !isFinite(status) ||
+        Math.floor(status) !== status || status < 100 || status > 599)
+      throw new HostError('E_BAD_ARG', 'route response status must be an integer in 100..599');
+    var headers = {};
+    if (result.headers !== undefined && result.headers !== null) {
+      if (typeof result.headers !== 'object' || Array.isArray(result.headers))
+        throw new HostError('E_BAD_ARG', 'route response headers must be an object');
+      var keys = Object.keys(result.headers);
+      for (var i = 0; i < keys.length; ++i) {
+        var v = result.headers[keys[i]];
+        if (typeof v === 'string') headers[keys[i]] = v;
+        else if (typeof v === 'number' && isFinite(v)) headers[keys[i]] = String(v);
+        else throw new HostError('E_BAD_ARG', 'route response header values must be strings or numbers');
+      }
+    }
+    var out = { status: status, headers: headers };
+    if (result.statusText !== undefined && result.statusText !== null) {
+      if (typeof result.statusText !== 'string')
+        throw new HostError('E_BAD_ARG', 'route response statusText must be a string');
+      out.statusText = result.statusText;
+    }
+    var body = result.body;
+    if (body === undefined || body === null) {
+      out.body = '';
+      out.bodyEncoding = 'utf8';
+      return out;
+    }
+    if (typeof body === 'string') {
+      out.body = body;
+      out.bodyEncoding = 'utf8';
+      return out;
+    }
+    var bytes = null;
+    if (typeof Buffer !== 'undefined' && Buffer.isBuffer && Buffer.isBuffer(body)) {
+      bytes = new Uint8Array(body.buffer, body.byteOffset || 0, body.byteLength);
+    } else if (body instanceof Uint8Array) {
+      bytes = body;
+    } else if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer) {
+      bytes = new Uint8Array(body);
+    } else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(body)) {
+      bytes = new Uint8Array(body.buffer, body.byteOffset || 0, body.byteLength);
+    }
+    if (!bytes)
+      throw new HostError('E_BAD_ARG', 'route response body must be a string, Buffer or Uint8Array');
+    if (bytes.length > WEB_MAX_RESPONSE_BYTES)
+      throw new HostError('E_TOO_LARGE', 'route response exceeds 8 MiB limit');
+    out.body = bytesToBase64(bytes);
+    out.bodyEncoding = 'base64';
+    return out;
+  }
+
+  function handleWebRequest(msg) {
+    var id = msg.id;
+    var payload = msg.request || {};
+    function respond(resp) {
+      try {
+        sendEnvelope({ kind: 'webResp', id: id, response: resp });
+      } catch (e) {
+        webLog('web route response send failed: ' + (e && e.message ? e.message : e));
+      }
+    }
+    function fail500(why) {
+      webLog('web route handler failed: ' + why);
+      respond({
+        status: 500,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        body: 'Internal Server Error'
+      });
+    }
+    var rawBody;
+    try {
+      rawBody = base64ToBytes(String(payload.body || ''));
+    } catch (e) {
+      respond({ status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Bad Request' });
+      return;
+    }
+    if (rawBody.length > WEB_MAX_REQUEST_BYTES) {
+      respond({ status: 413, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Payload Too Large' });
+      return;
+    }
+    var body;
+    try {
+      body = (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function')
+        ? Buffer.from(rawBody) : rawBody;
+    } catch (e) {
+      body = rawBody;
+    }
+    var headers = {};
+    var rawHeaders = (payload.headers && typeof payload.headers === 'object') ? payload.headers : {};
+    var hkeys = Object.keys(rawHeaders);
+    for (var i = 0; i < hkeys.length; ++i)
+      headers[String(hkeys[i]).toLowerCase()] = String(rawHeaders[hkeys[i]]);
+    var reqObj = {
+      method: String(payload.method || 'GET'),
+      url: String(payload.url || ''),
+      path: String(payload.path || '/'),
+      query: parseWebQuery(payload.query),
+      headers: headers,
+      body: body
+    };
+    var route = matchWebRoute(reqObj.path);
+    if (!route) {
+      respond({ status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Not Found' });
+      return;
+    }
+    var result;
+    try {
+      result = route.handler(reqObj);
+    } catch (e) {
+      fail500(e && e.stack ? e.stack : String(e));
+      return;
+    }
+    Promise.resolve(result).then(function (value) {
+      var resp;
+      try {
+        resp = normalizeWebResponse(value);
+      } catch (e) {
+        fail500(e && e.message ? e.message : String(e));
+        return;
+      }
+      respond(resp);
+    }, function (err) {
+      fail500(err && err.stack ? err.stack : String(err));
+    });
+  }
+
   function deliver(raw) {
     var msg;
 
@@ -334,6 +517,11 @@
 
     if (!msg || typeof msg !== 'object')
       return;
+
+    if (msg.kind === 'webReq') {
+      handleWebRequest(msg);
+      return;
+    }
 
     if (msg.kind === 'serviceCall') {
       handleIncomingServiceCall(msg);
@@ -400,55 +588,110 @@
     }
   };
 
+  function applyWindowState(handle, st) {
+    if (!st || typeof st !== 'object') return;
+    if (typeof st.title === 'string') handle.title = st.title;
+    if (typeof st.width === 'number') handle.state.width = st.width;
+    if (typeof st.height === 'number') handle.state.height = st.height;
+    handle.state.minimized = st.minimized === true;
+    handle.state.maximized = st.maximized === true;
+    handle.state.fullscreen = st.fullscreen === true;
+    handle.state.focused = st.focused === true;
+    handle.state.visible = st.visible === true;
+    handle.state.closed = st.closed === true;
+  }
+
   function makeWindowHandle(info) {
+    info = info || {};
+    var handleId = typeof info.id === 'number' ? info.id
+      : (typeof info.windowId === 'number' ? info.windowId : 0);
+    var closed = false;
+    var offs = [];
     var handle = {
-      id: info.id,
+      id: handleId,
+      windowId: handleId,
       title: typeof info.title === 'string' ? info.title : '',
       state: normalizeWindowState(info.state)
     };
+    if (typeof info.state === 'object' && info.state) {
+      if (typeof info.state.width === 'number') handle.state.width = info.state.width;
+      if (typeof info.state.height === 'number') handle.state.height = info.state.height;
+    }
+    if (handle.state.closed)
+      closed = true;
+
+    function guard() {
+      if (closed)
+        return Promise.reject(new HostError('E_HANDLE_CLOSED', 'window handle is closed'));
+      return null;
+    }
+    function call(method, args) {
+      var g = guard();
+      if (g) return g;
+      /* App Realm controls target windows by id; the View realm can only reach
+         its own current window, so the broker there reads the method arg from
+         arg0 and must not see a leading windowId. */
+      var full = (host.realm === 'app') ? [handleId].concat(args || []) : (args || []);
+      return req('window', method, full);
+    }
+
     handle.on = function (name, fn) {
-      return addListener('window.' + String(name), function (payload) {
-        if (payload && typeof payload.windowId === 'number' && payload.windowId !== handle.id)
+      var off = addListener('window.' + String(name), function (payload) {
+        if (payload && typeof payload.windowId === 'number' && payload.windowId !== handleId)
           return undefined;
         return fn(payload);
       });
+      offs.push(off);
+      return off;
     };
+
+    /* The handle becomes closed only when the host confirms the window is
+       destroyed; a close that the closing listener prevents must not mark it. */
+    addListener('window.closed', function (payload) {
+      if (payload && payload.windowId === handleId) {
+        closed = true;
+        handle.state.closed = true;
+      }
+    });
+
     handle.getState = function () {
-      return req('window', 'state', []).then(function (s) {
-        if (s && typeof s === 'object') {
-          if (typeof s.title === 'string') handle.title = s.title;
-          if (typeof s.width === 'number') handle.state.width = s.width;
-          if (typeof s.height === 'number') handle.state.height = s.height;
-          if (typeof s.minimized === 'boolean') handle.state.minimized = s.minimized;
-          if (typeof s.maximized === 'boolean') handle.state.maximized = s.maximized;
-          if (typeof s.fullscreen === 'boolean') handle.state.fullscreen = s.fullscreen;
-          if (typeof s.focused === 'boolean') handle.state.focused = s.focused;
-          if (typeof s.visible === 'boolean') handle.state.visible = s.visible;
-          if (typeof s.closed === 'boolean') handle.state.closed = s.closed;
-        }
+      return call('state').then(function (s) {
+        applyWindowState(handle, s);
         return s;
       });
     };
-    handle.close = function () { return req('window', 'close', []); };
-    handle.minimize = function () { return req('window', 'minimize', []); };
-    handle.maximize = function () { return req('window', 'maximize', []); };
-    handle.restore = function () { return req('window', 'restore', []); };
-    handle.focus = function () { return req('window', 'focus', []); };
+    handle.close = function () {
+      var g = guard();
+      if (g) return g;
+      return call('close').then(function () { return true; });
+    };
+    handle.minimize = function () { return call('minimize'); };
+    handle.maximize = function () { return call('maximize'); };
+    handle.restore = function () { return call('restore'); };
+    handle.focus = function () { return call('focus'); };
     handle.setTitle = function (title) {
       title = String(title);
-      return req('window', 'setTitle', [title]).then(function () {
+      return call('setTitle', [title]).then(function () {
         handle.title = title;
         return true;
       });
     };
-    handle.setFullscreen = function (enabled) {
-      return req('window', 'setFullscreen', [!!enabled]);
-    };
+    handle.setFullscreen = function (enabled) { return call('setFullscreen', [!!enabled]); };
     return handle;
   }
 
   host.window = {
-    open: function (options) { return req('window', 'open', [options || {}]); },
+    open: function (options) {
+      return req('window', 'open', [options || {}]).then(makeWindowHandle);
+    },
+    get: function (id) {
+      return req('window', 'get', [id]).then(makeWindowHandle);
+    },
+    list: function () {
+      return req('window', 'list', []).then(function (arr) {
+        return (Array.isArray(arr) ? arr : []).map(makeWindowHandle);
+      });
+    },
     on: function (name, fn) { return addListener('window.' + String(name), fn); }
   };
 
@@ -466,7 +709,8 @@
     cache: function () { return req('paths', 'cache', []); },
     logs: function () { return req('paths', 'logs', []); },
     temp: function () { return req('paths', 'temp', []); },
-    resources: function () { return req('paths', 'resources', []); }
+    resources: function () { return req('paths', 'resources', []); },
+    app: function () { return req('paths', 'app', []); }
   };
 
   host.secrets = {
@@ -541,6 +785,7 @@
     info = info || {};
     var handleId = info.id;
     var kind = info.kind || 'file';
+    var readOnly = !!info.readOnly;
     var closed = false;
     var watchListeners = [];
     var serverWatching = false;
@@ -550,6 +795,11 @@
         return Promise.reject(new HostError('E_HANDLE_CLOSED', 'handle is closed'));
       opts = opts || {};
       return req('fs', method, args, { signal: opts.signal || null });
+    }
+    function mutateBlocked() {
+      if (readOnly)
+        return Promise.reject(new HostError('E_CAPABILITY', 'application package root is read-only'));
+      return null;
     }
     function relArg(relPath) {
       return (relPath === undefined || relPath === null) ? null : String(relPath);
@@ -574,6 +824,10 @@
     });
     Object.defineProperty(handle, 'name', {
       value: typeof info.name === 'string' ? info.name : '',
+      enumerable: true
+    });
+    Object.defineProperty(handle, 'readOnly', {
+      value: readOnly,
       enumerable: true
     });
     handle.close = closeHandle;
@@ -616,6 +870,8 @@
         return fsCall('readBytes', [handleId, relPath], opts).then(base64ToBytes);
       };
       handle.write = function (relPath, data, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
         var encoded;
         if (typeof relPath !== 'string' || !relPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle write expects a relative path'));
@@ -623,6 +879,8 @@
         return fsCall('write', [handleId, relPath, encoded], opts);
       };
       handle.append = function (relPath, data, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
         var encoded;
         if (typeof relPath !== 'string' || !relPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle append expects a relative path'));
@@ -630,28 +888,38 @@
         return fsCall('append', [handleId, relPath, encoded], opts);
       };
       handle.mkdir = function (relPath, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
         if (typeof relPath !== 'string' || !relPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle mkdir expects a relative path'));
         return fsCall('mkdir', [handleId, relPath], opts);
       };
       handle.remove = function (relPath, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
         if (typeof relPath !== 'string' || !relPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle remove expects a relative path'));
         return fsCall('remove', [handleId, relPath], opts);
       };
       handle.rename = function (relPath, newRelPath, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
         if (typeof relPath !== 'string' || !relPath ||
             typeof newRelPath !== 'string' || !newRelPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle rename expects two relative paths'));
         return fsCall('rename', [handleId, relPath, newRelPath], opts);
       };
       handle.move = function (relPath, newRelPath, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
         if (typeof relPath !== 'string' || !relPath ||
             typeof newRelPath !== 'string' || !newRelPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle move expects two relative paths'));
         return fsCall('move', [handleId, relPath, newRelPath], opts);
       };
       handle.copy = function (relPath, newRelPath, opts) {
+        var blocked = mutateBlocked();
+        if (blocked) return blocked;
         if (typeof relPath !== 'string' || !relPath ||
             typeof newRelPath !== 'string' || !newRelPath)
           return Promise.reject(new HostError('E_BAD_ARG', 'directory handle copy expects two relative paths'));
@@ -1280,6 +1548,69 @@
                                          : 'lifecycle.' + nm;
       return addListener(key, fn);
     }
+  };
+
+  host.web = {};
+  Object.defineProperty(host.web, 'origin', {
+    value: (CFG.web && typeof CFG.web.origin === 'string') ? CFG.web.origin : null,
+    enumerable: true,
+    configurable: false,
+    writable: false
+  });
+  host.web.route = function (pattern, handler) {
+    if (CFG.realm !== 'app') {
+      throw new HostError('E_CAPABILITY',
+        'host.web.route is only available in the App Realm');
+    }
+    if (!capabilityAllows('web', 'route')) {
+      throw new HostError('E_CAPABILITY',
+        'capability not declared: web.route');
+    }
+    if (typeof pattern !== 'string' || pattern.length === 0 || pattern[0] !== '/' ||
+        pattern.indexOf('?') !== -1 || pattern.indexOf('#') !== -1 ||
+        pattern.indexOf('\0') !== -1) {
+      throw new HostError('E_BAD_ARG',
+        'route pattern must be a path starting with /');
+    }
+    if (typeof handler !== 'function')
+      throw new HostError('E_BAD_ARG', 'host.web.route expects a handler function');
+    var kind = 'exact';
+    var exact = pattern;
+    var prefix = null;
+    if (pattern === '/*') {
+      kind = 'prefix';
+      prefix = '/';
+      exact = null;
+    } else if (pattern.length > 2 && pattern.slice(-2) === '/*') {
+      kind = 'prefix';
+      prefix = pattern.slice(0, -1);
+      exact = null;
+    } else if (pattern.indexOf('*') !== -1) {
+      throw new HostError('E_BAD_ARG',
+        'route pattern supports only exact paths or a trailing /* prefix');
+    }
+    for (var i = 0; i < webRoutes.length; ++i) {
+      if (webRoutes[i].active && webRoutes[i].pattern === pattern) {
+        throw new HostError('E_BUSY', 'route already registered: ' + pattern);
+      }
+    }
+    var route = {
+      pattern: pattern,
+      kind: kind,
+      exact: exact,
+      prefix: prefix,
+      handler: handler,
+      active: true
+    };
+    webRoutes.push(route);
+    return function unsubscribe() {
+      if (!route.active)
+        return;
+      route.active = false;
+      var idx = webRoutes.indexOf(route);
+      if (idx !== -1)
+        webRoutes.splice(idx, 1);
+    };
   };
 
   host.services = (CFG.realm === 'app')

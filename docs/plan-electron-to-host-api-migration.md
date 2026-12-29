@@ -150,7 +150,7 @@
 | 普通 HTTP 请求 | View 用 `fetch`；App Realm 用 `node:http/https` | 明确不提供 `host.http` |
 
 当前尚未列入 v1、遇到时按阶段 0/1 登记决定是否新增的服务（示例，不是必做清单）：
-`clipboard`、`notification`、`system`（主题/外观/网络/电源）、`menu`/`tray`、自定义协议登记/拦截、
+`clipboard.readText` 等剪贴板其他数据格式、`notification`、`system`（主题/外观/网络/电源）、`menu`/`tray`、自定义协议登记/拦截、
 更复杂的多窗口编排与 Electron `webContents`/`session` 等价语义。
 
 ## 6. 单应用迁移验收清单
