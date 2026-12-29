@@ -22,6 +22,9 @@
 #   clip_spans     AGB_CLIP_SPANS=1 and =0 must render identical pixels for a
 #                  rounded-rect card clip (span-batched path clipping vs legacy
 #                  per-pixel hit testing).
+#   blend_fast     AGB_BLEND_FAST=1 and =0 must render identical pixels for the
+#                  cached shadow layer (inline src-over blend vs generic table
+#                  dispatch).
 #
 # Usage:
 #   pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf
@@ -177,6 +180,18 @@ if ((Test-Path $cs1.Shot) -and (Test-Path $cs0.Shot)) {
     $h1 = (Get-FileHash $cs1.Shot -Algorithm SHA256).Hash
     $h0 = (Get-FileHash $cs0.Shot -Algorithm SHA256).Hash
     Check 'clip_spans: span-clipped pixels == per-pixel-clipped pixels' ($h1 -eq $h0) "hashes differ"
+}
+
+# --- blend_fast ---------------------------------------------------------------
+# Cached shadow layers blend through the src-over fast path; byte-identical
+# with the generic operation-table loop.
+$bf1 = RunProbe -Name 'blend_fast_on' -Url $shadowUrl -Env @{ AGB_BLEND_FAST = '1'; AGB_SHADOW_CACHE = '1' } -Shot 'shot.bmp'
+$bf0 = RunProbe -Name 'blend_fast_off' -Url $shadowUrl -Env @{ AGB_BLEND_FAST = '0'; AGB_SHADOW_CACHE = '1' } -Shot 'shot.bmp'
+Check 'blend_fast: probes exit 0 with screenshots' ($bf1.Code -eq 0 -and $bf0.Code -eq 0 -and (Test-Path $bf1.Shot) -and (Test-Path $bf0.Shot)) "codes $($bf1.Code)/$($bf0.Code)"
+if ((Test-Path $bf1.Shot) -and (Test-Path $bf0.Shot)) {
+    $h1 = (Get-FileHash $bf1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $bf0.Shot -Algorithm SHA256).Hash
+    Check 'blend_fast: inline pixels == generic-loop pixels' ($h1 -eq $h0) "hashes differ"
 }
 
 if ($failures -gt 0) {

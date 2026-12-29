@@ -1678,15 +1678,42 @@ public:
                 incp = -4;
             }
 
-            do {
-                blender_type::blend_pix(m_blend_op, pdst,
-                                        psrc[src_order::R],
-                                        psrc[src_order::G],
-                                        psrc[src_order::B],
-                                        (value_type)alpha_mul(psrc[src_order::A], m_alpha_factor), cover);
-                psrc += incp;
-                pdst += incp;
-            } while (--len);
+            /* The generic path dispatches through a function-pointer table per
+             * pixel.  Pixels from cached shadow layers and other alpha images
+             * almost always use plain source-over, so inline the exact same
+             * premultiply + src-over arithmetic directly for that operation.
+             * Fully transparent pixels are left untouched (src-over is a no-op
+             * for them).  AGB_BLEND_FAST=0 returns to the old generic loop. */
+            static const bool fast = !(getenv("AGB_BLEND_FAST") && !strcmp(getenv("AGB_BLEND_FAST"), "0"));
+            if (fast && m_blend_op == comp_op_src_over && cover == 255) {
+                enum {
+                    fshift = blender_type::base_shift,
+                    fmask = blender_type::base_mask
+                };
+                typedef typename blender_type::color_type dst_color_type;
+                typedef typename blender_type::order_type dst_order;
+                do {
+                    unsigned int sa = alpha_mul(psrc[src_order::A], m_alpha_factor);
+                    if (sa) {
+                        unsigned int sr = (psrc[src_order::R] * sa + fmask) >> fshift;
+                        unsigned int sg = (psrc[src_order::G] * sa + fmask) >> fshift;
+                        unsigned int sb = (psrc[src_order::B] * sa + fmask) >> fshift;
+                        composite_op_rgba_src_over<dst_color_type, dst_order>::blend_pix(pdst, sr, sg, sb, sa, 255);
+                    }
+                    psrc += incp;
+                    pdst += incp;
+                } while (--len);
+            } else {
+                do {
+                    blender_type::blend_pix(m_blend_op, pdst,
+                                            psrc[src_order::R],
+                                            psrc[src_order::G],
+                                            psrc[src_order::B],
+                                            (value_type)alpha_mul(psrc[src_order::A], m_alpha_factor), cover);
+                    psrc += incp;
+                    pdst += incp;
+                } while (--len);
+            }
         }
     }
 

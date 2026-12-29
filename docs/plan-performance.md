@@ -118,6 +118,18 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
 因此字节与重新计算逐字节一致，不改变像素语义；`AGB_SHADOW_CACHE=0` 仍可整体关闭
 对拍。`interfaces.h` 的 shadow 虚接口随之增加几何键与缓存查询入口。
 
+### 9. 阴影合成走内联 src-over 快路径（picasso）
+
+第 8 轮命中缓存后把缓存阴影层逐行 `blend_from` 到目标，但 `pixfmt_blender_rgba::blend_from`
+对每一个像素都要经函数指针表分派到通用 blend op，即便实际只是最常见的
+`comp_op_src_over`、cover=255。缓存阴影层命中帧的主成本就在这 20 万像素级的逐像素
+间接调用。
+
+现在 `blend_from` 在 `comp_op_src_over` + cover=255 时直接内联执行与表项完全相同的
+整数预乘与 source-over 公式，并跳过 alpha 为 0 的透明像素（src-over 下为恒等操作），
+其余合成模式仍走原分派；`AGB_BLEND_FAST=0` 可回退旧循环做逐字节对拍。该路径同样
+覆盖普通带 alpha 的图像/图案绘制。
+
 ## 结果（同机、同页、1000x700、Release）
 
 | 场景 | 改前 | 改后 | 倍数 |
@@ -133,6 +145,7 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
 | `perf_shadow_card.html` 卡片逐帧变色（带 box-shadow 区域重绘）paint 中位数 | 9.8–12.4 ms | **2.7 ms**（叠加第 6/7 轮；第 7 轮单独 5.7→2.7 ms） | ~3.6–4.6x（第 7 轮单独 ~2.1x） |
 | `perf_shadow_card.html` 带阴影卡片（第 8 轮几何键 LRU + 命中直合成） | 第 7 轮缓存命中 2.7 ms；`AGB_SHADOW_CACHE=0` 6.8–8.9 ms | **1.4–1.6 ms**（两次 40 帧中位数 1.6 / 1.4 ms） | 较第 7 轮 ~1.8x；较全量重算 ~4.3–6.4x |
 | `perf_shadow_card.html`（`AGB_SHADOW_CACHE=0`）路径裁剪 A/B | 10.1 ms | **6.9 ms**（`AGB_CLIP_SPANS=1`） | ~1.5x |
+| `perf_shadow_card.html?steps=40` 阴影缓存命中帧（第 9 轮内联 src-over 合成） | `AGB_BLEND_FAST=0` 1.4–1.5 ms | **1.2 ms**（两次 40 帧中位数均 1.2 ms） | ~1.2x；截图 SHA256 仍为 `94B2F0…` |
 | 圆角卡片纯背景重绘（无阴影，诊断页 `nosh_rad`） | 3.5 ms | **0.3 ms** | ~11.7x |
 
 像素一致性：
@@ -147,6 +160,8 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
   `shadow_cache` 项同时断言观察到多帧 556x336 带阴影区域重绘；
 - `perf_shadow_card.html?steps=40` 在 `AGB_CLIP_SPANS=1` / `=0`（关闭阴影缓存隔离变量）
   下截图逐字节一致，`clip_spans` 项断言两者像素完全相同。
+- `perf_shadow_card.html?steps=40` 在 `AGB_BLEND_FAST=1` / `=0`（缓存命中合成）下截图
+  逐字节一致，`blend_fast` 项断言内联与通用分派像素完全相同。
 
 说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
 数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
@@ -159,7 +174,7 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
 - 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
   （约 5 s，无时间敏感断言）。
 - 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`、
-  `AGB_REPAINT_COALESCE=0|1`、`AGB_SHADOW_CACHE=0|1`、`AGB_CLIP_SPANS=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
+  `AGB_REPAINT_COALESCE=0|1`、`AGB_SHADOW_CACHE=0|1`、`AGB_CLIP_SPANS=0|1`、`AGB_BLEND_FAST=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
 - 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color / shadow_card）。
 
 ## 下一轮候选
@@ -174,7 +189,8 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
    并按形状几何直接复用~~（已落地第 8 节：8 条 LRU、几何键命中直接合成，
    阴影卡片 2.7→1.4–1.6ms，截图哈希 `94B2F0…` 与第 7 轮一致）。当前命中帧剩余
    成本主要是把整块缓存阴影层 `blend_from` 到目标与卡片自身圆角背景，可再按
-   不透明范围裁剪或对透明区域跳过。
+   不透明范围裁剪或对透明区域跳过（第 9 轮已把 `blend_from` 的 src-over 快路径内联，
+   命中帧 1.4–1.5→1.2ms；仍可继续考虑阴影层外的盒内区域排除）。
 5. ~~路径裁剪逐像素 hit_test 开销~~（已落地：圆角卡片纯背景 3.5→0.3ms，
    带阴影卡片整体 5.7→2.7ms）。
 6. fixed/sticky 页面的滚动 blit 曾试配（整视口 memmove + 重绘固定头矩形），但当前
