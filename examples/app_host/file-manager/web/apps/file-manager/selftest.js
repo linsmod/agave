@@ -215,6 +215,25 @@ async function settle(app) {
   await Promise.resolve();
 }
 
+function nextFrame() {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+async function menuRect(app) {
+  await nextFrame();
+  await nextFrame();
+  const el = app.ctxMenu && app.ctxMenu._list;
+  assert(el && getComputedStyle(el).display !== 'none', '菜单列表应可见');
+  return el.getBoundingClientRect();
+}
+
+function assertMenuInViewport(r, label) {
+  assert(r.width > 0 && r.height > 0, `${label} 菜单尺寸为 0`);
+  assert(r.left >= 0 && r.top >= 0, `${label} 菜单位置越界：left=${r.left} top=${r.top}`);
+  assert(r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1,
+    `${label} 菜单超出视口：right=${r.right} bottom=${r.bottom} vp=${innerWidth}x${innerHeight}`);
+}
+
 /* ── 模型检查 ───────────────────────────────────────────────── */
 
 async function modelChecks() {
@@ -983,6 +1002,82 @@ async function uiChecks(app) {
     for (const id of DEFAULT_EXPANDED) {
       assert(saved.value.includes(id), `展开态缺少 ${id}`);
     }
+  });
+
+  await check('UI · 右键菜单：列表项/网格项/空白区/左栏树与空白都能打开且位置可见', async () => {
+    const fire = (el, x, y) => {
+      const ev = new MouseEvent('contextmenu', {
+        bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y,
+      });
+      el.dispatchEvent(ev);
+      return ev;
+    };
+    const close = () => { if (app.ctxMenu && app.ctxMenu.isOpen) app.ctxMenu._close('selftest'); };
+
+    app.navigate('f-workspace');
+    await settle(app);
+    close();
+
+    // 1) 列表行内的自定义节点（名字文本）右键
+    const row = rowsOf(app)[0];
+    assert(row, '需要至少一行');
+    const nameEl = row.querySelector('.fm-name-text') || row;
+    const evRow = fire(nameEl, 300, 200);
+    assert(evRow.defaultPrevented, '列表项右键应被控件消费');
+    assert(app.ctxMenu.isOpen, '列表项右键菜单未打开');
+    assert(app._ctx.kind === 'list' && app._ctx.id != null, `列表项右键上下文不对：${JSON.stringify(app._ctx)}`);
+    assert(app.ctxMenu._items.length >= 4, '列表项菜单项过少');
+    const rowRect = await menuRect(app);
+    assertMenuInViewport(rowRect, '列表项');
+    assert(rowRect.left >= 200 && rowRect.top >= 100, `列表项菜单未跟随右键位置：left=${rowRect.left} top=${rowRect.top}`);
+    close();
+
+    // 2) 列表视图空白区右键
+    const evBlank = fire(app._viewport, 400, 500);
+    assert(evBlank.defaultPrevented && app.ctxMenu.isOpen, '列表空白区右键菜单未打开');
+    assert(app._ctx.kind === 'list' && app._ctx.id == null, '列表空白区右键上下文不对');
+    assert(app.ctxMenu._items.some((b) => b.textContent.includes('新建文件夹')), '空白区菜单缺少新建文件夹');
+    assertMenuInViewport(await menuRect(app), '列表空白');
+    close();
+
+    // 3) 左栏树节点右键
+    const treeRoot = shadowOf(app.tree.el);
+    const treeRow = treeRoot ? treeRoot.querySelector('.tv-row[data-id="f-docs"]') : null;
+    assert(treeRow, '左树缺少 f-docs 行');
+    const evTree = fire(treeRow, 80, 160);
+    assert(evTree.defaultPrevented && app.ctxMenu.isOpen, '树节点右键菜单未打开');
+    assert(app._ctx.kind === 'tree' && app._ctx.id === 'f-docs', `树节点右键上下文不对：${JSON.stringify(app._ctx)}`);
+    assertMenuInViewport(await menuRect(app), '树节点');
+    close();
+
+    // 4) 左栏空白处右键
+    const evSide = fire(app._leftWrap, 60, 520);
+    assert(evSide.defaultPrevented && app.ctxMenu.isOpen, '左栏空白右键菜单未打开');
+    assert(app._ctx.kind === 'tree' && app._ctx.id == null, '左栏空白右键上下文不对');
+    assert(app.ctxMenu._items.some((b) => b.textContent.includes('展开全部')), '左栏空白菜单项不对');
+    assertMenuInViewport(await menuRect(app), '左栏空白');
+    close();
+
+    // 5) 网格单元格（自定义内容内节点）与网格空白区
+    clickSegmented(app, 'grid');
+    await settle(app);
+    const cell = cellsOf(app)[0];
+    assert(cell, '网格需要至少一个单元格');
+    const gcell = cell.querySelector('.fm-gcell') || cell;
+    const evGrid = fire(gcell, 300, 220);
+    assert(evGrid.defaultPrevented && app.ctxMenu.isOpen, '网格项右键菜单未打开');
+    assert(app._ctx.kind === 'grid' && app._ctx.id != null, `网格项右键上下文不对：${JSON.stringify(app._ctx)}`);
+    assertMenuInViewport(await menuRect(app), '网格项');
+    close();
+
+    fire(app._viewport, 420, 520);
+    assert(app.ctxMenu.isOpen && app._ctx.kind === 'grid' && app._ctx.id == null,
+      '网格空白区右键菜单未打开或上下文不对');
+    assertMenuInViewport(await menuRect(app), '网格空白');
+    close();
+
+    clickSegmented(app, 'list');
+    await settle(app);
   });
 
   await check('UI · 收尾：重置回种子，选择/日志/视图归位', async () => {

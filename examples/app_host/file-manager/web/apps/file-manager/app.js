@@ -1380,6 +1380,24 @@ export class FileManagerApp {
 
     /* 拖放到列表/网格里的文件夹项 */
     this._bindItemDrop();
+
+    /* 空白区右键：列表/网格视图下方的空白、左侧位置列表外的空白。
+       列表行/网格格和树节点自己的 contextmenu 会先 preventDefault 并走 action=menu，
+       这里只兜底没有被控件消费的右键事件。 */
+    this._viewport.addEventListener('contextmenu', (ev) => {
+      if (ev.defaultPrevented) return;
+      ev.preventDefault();
+      const kind = this._view === 'grid' ? 'grid' : 'list';
+      this._openContext({ id: null, ids: [], x: ev.clientX, y: ev.clientY }, kind);
+    }, { signal: this._ac.signal });
+
+    this._leftWrap.addEventListener('contextmenu', (ev) => {
+      if (ev.defaultPrevented) return;
+      const t = ev.target;
+      if (t && typeof t.closest === 'function' && t.closest('.fm-loc-list')) return;
+      ev.preventDefault();
+      this._openContext({ id: null, ids: [], x: ev.clientX, y: ev.clientY }, 'tree');
+    }, { signal: this._ac.signal });
   }
 
   _bindItemDrop() {

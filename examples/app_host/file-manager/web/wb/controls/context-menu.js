@@ -51,10 +51,9 @@ export class ContextMenu extends Control {
     const list = document.createElement('div');
     list.className = 'cm';
     list.setAttribute('role', 'menu');
-    list.hidden = true;
     this.shadow.append(list);
-
     this._list = list;
+    this._setListVisible(false);
     this._items = [];
     this._handle = null;
     this._returnFocus = null;
@@ -133,13 +132,24 @@ export class ContextMenu extends Control {
     };
   }
 
+  _setListVisible(visible) {
+    const list = this._list;
+    if (visible) {
+      if (typeof list.removeAttribute === 'function') list.removeAttribute('hidden');
+      list.style.display = 'block';
+    } else {
+      list.setAttribute('hidden', '');
+      list.style.display = 'none';
+    }
+  }
+
   /** 以坐标打开（右键菜单） */
   openAt(x, y) {
     if (this._handle) this._close('reopen');
     this._returnFocus = this.opts.returnFocusEl || document.activeElement;
 
     this._render();
-    this._list.hidden = false;
+    this._setListVisible(true);
 
     const overlay = this.opts.overlay || getOverlay();
     this._handle = overlay.open({
@@ -152,7 +162,7 @@ export class ContextMenu extends Control {
       returnFocus: true,
       returnFocusEl: this._returnFocus,
       onClose: () => {
-        this._list.hidden = true;
+        this._setListVisible(false);
         this._handle = null;
       },
     });

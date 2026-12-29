@@ -6,6 +6,7 @@
 > 验收结果：virtual 自测 35/35 通过；`tools/run_file_manager_example_test.ps1` native 自测 20/20 通过。
 > 实现补充：列表与网格均走行内重命名/新建；网格能力由通用控件 AssetGrid 扩展提供（`renderCell` 自定义格内容、`styleText` shadow 样式注入、`scrollTo` 虚拟窗口定位，与 ListView 对齐），闭包已从 `E:\gitee-repos\wb` 刷新并校验一致。
 > 主题：file-manager 在 `file-manager.css` 内以应用级作用域覆写 `--wb-*` 令牌为 Windows 11 浅色配色（白底 `#ffffff`、浅灰面板 `#f3f3f3`、系统蓝 `#0067c0`、深色文字 `#1b1b1b`），不改 wb 默认主题；文件类型图标同步改为浅底可读色。
+> 右键菜单：列表项/网格项/空白视图区、树节点与左栏空白均打开上下文菜单；wb 修复 overlay 在 agave 引擎下的定位（不再用同步改样式后量 rect 求包含块原点）与重开可见性（不移动已在容器内的浮层，菜单显隐用显式 display 而非 hidden 属性），闭包已刷新并校验一致。
 > 宿主若提供 `host.clipboard.writeFiles/readFiles` 则复制/剪切同步系统剪贴板，未提供时静默退回内部剪贴板。
 
 ## 1. 为什么要改
@@ -85,4 +86,4 @@ IDE/控制台而不是文件管理器：既不像 Windows 资源管理器，也�
 - 标签页（Windows 11 多标签）、预览窗格。
 - 原生系统标题栏（`window.frame: system`）与 Snap 布局，仍用自绘外框 + 自绘窗口按钮。
 - 外部（Explorer/桌面）拖入拖出、回收站、搜索子文件夹（搜索范围条只表达当前目录）。
-- 不改 wb 仓库控件源码；如确需控件能力，记录到 `issues/INDEX.md` 另立项。
+- 控件能力变更统一落 `E:\gitee-repos\wb` 通用控件，并通过 dist-app 刷新 file-manager 闭包；不在示例里单独分裂实现控件。

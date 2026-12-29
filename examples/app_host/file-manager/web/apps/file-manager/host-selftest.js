@@ -609,6 +609,47 @@ export async function runHostSelfTest(app, host) {
       '跨位置移动后源目录仍显示文件');
   });
 
+  await run('context menu opens on rows/blank area and is positioned in viewport', async () => {
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const fire = (el, x, y) => {
+      const ev = new MouseEvent('contextmenu', {
+        bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y,
+      });
+      el.dispatchEvent(ev);
+      return ev;
+    };
+    const close = () => { if (app.ctxMenu && app.ctxMenu.isOpen) app.ctxMenu._close('selftest'); };
+    const checkMenu = async (label) => {
+      await frame();
+      const list = app.ctxMenu._list;
+      assert(list && getComputedStyle(list).display !== 'none', `${label}菜单不可见`);
+      const r = list.getBoundingClientRect();
+      assert(r.width > 0 && r.height > 0, `${label}菜单尺寸为 0`);
+      assert(r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1,
+        `${label}菜单超出视口：${JSON.stringify({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })}`);
+    };
+
+    await app.navigate('root');
+    await settleFor(app);
+    close();
+
+    const row = rowsOf(app).find((r) => r.dataset.id);
+    assert(row, '根目录没有列表行');
+    const nameEl = row.querySelector('.fm-name-text') || row;
+    const evRow = fire(nameEl, 300, 200);
+    assert(evRow.defaultPrevented && app.ctxMenu.isOpen, '行右键菜单未打开');
+    assert(app._ctx.kind === 'list' && app._ctx.id != null, '行右键上下文不对');
+    await checkMenu('行');
+    close();
+
+    const evBlank = fire(app._viewport, 400, 520);
+    assert(evBlank.defaultPrevented && app.ctxMenu.isOpen, '空白区右键菜单未打开');
+    assert(app._ctx.kind === 'list' && app._ctx.id == null, '空白区右键上下文不对');
+    assert(app.ctxMenu._items.some((b) => b.textContent.includes('新建文件夹')), '空白区菜单缺少新建文件夹');
+    await checkMenu('空白区');
+    close();
+  });
+
   await run('host sandbox rejects traversal/absolute paths', async () => {
     for (const rel of ['../', '..', 'a/../b', '/etc', 'C:/Windows', '..\\nothing']) {
       const r = await host.list(rel);

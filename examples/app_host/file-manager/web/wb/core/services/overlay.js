@@ -58,6 +58,38 @@ function coordsFor(side, align, r, w, h) {
   return { x, y };
 }
 
+/** position:fixed 的包含块：默认视口；祖先带 transform/filter/perspective 时是那个祖先 */
+function fixedContainingBlock(el) {
+  let node = el.parentNode;
+  while (node) {
+    if (node.nodeType === 11) { node = node.host || null; continue; }
+    if (node.nodeType === 1) {
+      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null;
+      const transform = cs && cs.transform;
+      const filter = cs && cs.filter;
+      const perspective = cs && cs.perspective;
+      if ((transform && transform !== 'none')
+        || (filter && filter !== 'none')
+        || (perspective && perspective !== 'none')) {
+        const r = node.getBoundingClientRect();
+        const bw = parseFloat(cs.borderLeftWidth) || 0;
+        const bt = parseFloat(cs.borderTopWidth) || 0;
+        const sx = node.offsetWidth ? r.width / node.offsetWidth : 1;
+        const sy = node.offsetHeight ? r.height / node.offsetHeight : 1;
+        return {
+          left: r.left + bw * (sx || 1),
+          top: r.top + bt * (sy || 1),
+          sx: sx || 1,
+          sy: sy || 1,
+        };
+      }
+      node = node.parentNode; continue;
+    }
+    break;
+  }
+  return null;
+}
+
 /**
  * 定位 + 翻边。先按声明的边/对齐找能完整放下的组合，找不到再钳进视口。
  * 返回实际使用的 placement（写进 el.dataset.placement，供调试与测试断言）。
@@ -66,23 +98,20 @@ function place(el, anchor, placement, centered) {
   const vw = document.documentElement.clientWidth;
   const vh = document.documentElement.clientHeight;
   el.style.position = 'fixed';
-  // 浮层挂在控件的 shadow root 里；若祖先带 transform（如 WideScreen 的
-  // surface），position:fixed 会相对该祖先而不是视口定位。先用 (0,0) 量出
-  // 实际包含块原点/缩放，再把视口坐标换算回包含块坐标。
-  el.style.left = '0px';
-  el.style.top = '0px';
-  const origin = el.getBoundingClientRect();
-  const ox = origin.left;
-  const oy = origin.top;
-  const sx = el.offsetWidth ? origin.width / el.offsetWidth : 1;
-  const sy = el.offsetHeight ? origin.height / el.offsetHeight : 1;
+  // 先读尺寸强制完成布局：agave 引擎里刚改完样式就读 getBoundingClientRect
+  // 可能拿到旧布局，因此不能靠把元素移到 (0,0) 再量 rect 来求包含块原点，
+  // 否则右键菜单会按旧坐标定位甚至跑到视口外。
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  const cb = fixedContainingBlock(el);
+  const ox = cb ? cb.left : 0;
+  const oy = cb ? cb.top : 0;
+  const sx = cb ? cb.sx : 1;
+  const sy = cb ? cb.sy : 1;
   const apply = (x, y) => {
     el.style.left = `${Math.round((x - ox) / (sx || 1))}px`;
     el.style.top = `${Math.round((y - oy) / (sy || 1))}px`;
   };
-
-  const w = el.offsetWidth;
-  const h = el.offsetHeight;
 
   if (centered) {
     const x = Math.max(MARGIN, Math.round((vw - w) / 2));
@@ -245,6 +274,14 @@ export function createOverlay({ root = null, zIndex = 900 } = {}) {
     const depth = stack.length;
     const z = customZ != null ? customZ : zIndex + depth * 10;
     const host = container || root || document.body;
+    // 浮层本来就在目标容器里（例如菜单的 shadow root）时不要移动/移除重插：
+    // 引擎对 shadow 上 remove + insertBefore 后的布局/样式可能失效，菜单重开时会变成 0 尺寸。
+    // agave 的 shadowRoot 偶尔以宿主元素代理 parentNode，这里把两种形态都视为“已在容器内”。
+    const parent = el.parentNode;
+    const sameContainer = parent === host
+      || !!(host && host.host && parent === host.host)
+      || !!(parent && parent.host && parent.host === (host && (host.host || host)));
+    const moved = !sameContainer;
     const state = {
       el,
       anchor,
@@ -269,7 +306,7 @@ export function createOverlay({ root = null, zIndex = 900 } = {}) {
       state.scrim = scrim;
     }
 
-    host.append(el);
+    if (moved) host.append(el);
     el.style.zIndex = String(z);
     el.style.maxWidth = `calc(100vw - ${MARGIN * 2}px)`;
     // 没有可聚焦子节点时，让容器本身接焦点，焦点陷阱才有落点
@@ -296,11 +333,13 @@ export function createOverlay({ root = null, zIndex = 900 } = {}) {
       cancelRaf(state.frame);
       state.ac.abort();
       if (state.scrim && state.scrim.parentNode) state.scrim.remove();
-      if (el.parentNode) el.remove();
+      if (moved) {
+        if (el.parentNode) el.remove();
+      }
       if (typeof onClose === 'function') onClose(reason);
       // 放回原处。不判断"是否还在文档里"：控件可能整体还没 mount（比如提示气泡
       // 先建后挂），放回它自己的 shadow 才不会把 aria 引用的节点弄丢。
-      if (home && el.parentNode !== home) {
+      if (moved && home && el.parentNode !== home) {
         const before = homeNext && homeNext.parentNode === home ? homeNext : null;
         home.insertBefore(el, before);
       }
