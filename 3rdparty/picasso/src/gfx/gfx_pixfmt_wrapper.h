@@ -11,7 +11,7 @@
 
 #include "gfx_mask_layer.h"
 #include "gfx_image_accessors.h"
-#include "gfx_field_mask.h"
+#include "gfx_repaint_mask.h"
 
 namespace gfx {
 
@@ -177,7 +177,7 @@ public:
         if (m_colorkey && m_colorkey == c) {
             return;
         }
-        if (field_mask_active() && field_mask_skip(x, y)) {
+        if (repaint_mask_active() && repaint_mask_skip(x, y)) {
             return;
         }
 

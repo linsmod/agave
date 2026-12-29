@@ -975,9 +975,9 @@ inline void gfx_painter<Pixfmt>::apply_shadow(abstract_raster_adapter* rs,
 
     {
         // Rasterize the shadow shape/blur into the offscreen layer with the
-        // destination field mask suspended: those pixels use shadow-local
+        // destination repaint mask suspended: those pixels use shadow-local
         // coordinates. The final blend below respects the destination mask.
-        FieldMaskSuspend noMask;
+        RepaintMaskSuspend noMask;
         if (ras->raster_method() & raster_fill) {
             gfx_render_scanlines(ras->fill_impl(), m_scanline_p, ren);
         }

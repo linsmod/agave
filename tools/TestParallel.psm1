@@ -362,12 +362,12 @@ function Start-TestProbe {
         Set-TestEnvValue 'AGB_CLIPBOARD_FILE' $clip $saved
         Set-TestEnvValue 'AGB_VIEW_BACKEND' $(if ($Backend) { $Backend } else { $null }) $saved
         if ($RenderTag) { Set-TestEnvValue 'AGB_RENDER_TAG' $RenderTag $saved }
-        # Pixel-comparison suites expect complete frames; field-driven tile16
-        # page backgrounds progressively update tiles across frames. Disable
-        # it by default for tests; the dedicated background_field suite opts
-        # back in explicitly with AGB_BACKGROUND_FIELD=1.
-        if (-not $Env.ContainsKey('AGB_BACKGROUND_FIELD')) {
-            Set-TestEnvValue 'AGB_BACKGROUND_FIELD' '0' $saved
+        # Pixel-comparison suites expect complete frames; tile16 progressive
+        # repaint updates page-background tiles across frames. Disable it by
+        # default for tests; the dedicated progressive_background suite opts
+        # back in explicitly with AGB_PROGRESSIVE_BACKGROUND=1.
+        if (-not $Env.ContainsKey('AGB_PROGRESSIVE_BACKGROUND')) {
+            Set-TestEnvValue 'AGB_PROGRESSIVE_BACKGROUND' '0' $saved
         }
         foreach ($key in $Env.Keys) {
             Set-TestEnvValue $key $Env[$key] $saved

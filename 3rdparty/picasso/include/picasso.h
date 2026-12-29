@@ -1637,32 +1637,34 @@ typedef enum _ps_filter {
 PEXPORT ps_filter PICAPI ps_set_filter(ps_context* ctx, ps_filter filter);
 
 /**
- * \brief Scalar field mask for canvas-cpp's CPU backend.
+ * \brief Progressive repaint mask.
  *
- * A field function returns a scalar f(x, y, t). A pixel is drawn only when
- * f(x, y, t) > threshold. There is no fixed phase/K cycle: the field decides
- * which pixels are drawn, and the same pixel may be selected on any number of
- * consecutive frames. A spatially constant (flat) field is rejected with a
- * warning because it degenerates to an all-or-nothing fill.
+ * The selector function returns a scalar f(x, y, t) for each destination
+ * pixel. A pixel is repainted only when f(x, y, t) > threshold; skipped
+ * pixels keep their previous contents, so a large repaint can be spread
+ * across frames. There is no fixed cycle: the selector decides which pixels
+ * are drawn, and the same pixel may be selected on any number of consecutive
+ * frames. A spatially constant (flat) selector is rejected with a warning
+ * because it degenerates to an all-or-nothing fill.
  */
-typedef float (PICAPI *ps_field_func)(int x, int y, double t, void* user);
+typedef float (PICAPI *ps_repaint_mask_func)(int x, int y, double t, void* user);
 
-typedef struct _ps_field_mask {
-    ps_field_func func;  /**< scalar field f(x, y, t); NULL clears the mask */
-    void* user;          /**< opaque pointer passed to func */
-    double t;            /**< current field time / frame value */
-    float threshold;     /**< draw pixel iff func(x, y, t) > threshold */
-    int width;           /**< canvas/sample width for flat-field check; 0 uses default */
-    int height;          /**< canvas/sample height for flat-field check; 0 uses default */
-} ps_field_mask;
+typedef struct _ps_repaint_mask {
+    ps_repaint_mask_func func;  /**< pixel selector f(x, y, t); NULL clears the mask */
+    void* user;                 /**< opaque pointer passed to func */
+    double t;                   /**< current time / frame value */
+    float threshold;            /**< repaint pixel iff func(x, y, t) > threshold */
+    int width;                  /**< sample width for flat-selector check; 0 uses default */
+    int height;                 /**< sample height for flat-selector check; 0 uses default */
+} ps_repaint_mask;
 
 /**
- * \brief Install or clear the scalar field mask.
+ * \brief Install or clear the progressive repaint mask.
  *
  * Pass NULL or a descriptor with func == NULL to clear the mask. The mask
  * applies to subsequent drawing until changed or cleared.
  */
-PEXPORT void PICAPI ps_set_field_mask(const ps_field_mask* mask);
+PEXPORT void PICAPI ps_set_repaint_mask(const ps_repaint_mask* mask);
 
 /**
  * \brief Fill rules for graphics.

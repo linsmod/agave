@@ -1,15 +1,15 @@
 <!DOCTYPE html>
 <html>
-<!-- Canvas 2D tile16 field-mask edge cases (docs/ref-canvas-field.md).
+<!-- Canvas 2D tile16 progressive repaint edge cases (docs/ref-progressive-repaint.md).
      ?mode=odd      canvas 650x430 (not a multiple of 16), full masked fill
      ?mode=clip     masked full fill under a clip rect(50,50,300,300)
      ?mode=subrect  masked fillRect(30,20,600,410): pattern stays canvas-anchored
      ?mode=overlay  masked full fill followed by a small solid overlay in-frame
-     ?mode=alpha    masked full fill at globalAlpha=0.5 (blends only field pixels)
+     ?mode=alpha    masked full fill at globalAlpha=0.5 (blends only repainted pixels)
      The #N hash is the number of masked frames to run before stopping. -->
 <head>
 <meta charset="utf-8">
-<title>canvas field tile16 edges</title>
+<title>canvas progressive repaint tile16 edges</title>
 <style>
   html, body { margin: 0; padding: 0; background: #ffffff; }
   #cnv { position: absolute; left: 0; top: 0; width: 650px; height: 430px; }

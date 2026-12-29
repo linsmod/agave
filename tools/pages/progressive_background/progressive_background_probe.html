@@ -1,14 +1,14 @@
 <!DOCTYPE html>
-<!-- CSS background tile16 field-mask fixture (docs/ref-canvas-field.md).
+<!-- CSS background tile16 progressive repaint fixture (docs/ref-progressive-repaint.md).
      The effective root/body background covers the >320x480 viewport, so the
-     whole-page tile16 mask is enabled by default. A small moving square forces
+     whole-page tile16 repaint mask is enabled by default. A small moving square forces
      one repaint per animation frame; the background itself stays unchanged, so
-     the first paint is full and later frames are masked (see AGB_BG_FIELD_LOG
+     the first paint is full and later frames are masked (see AGB_PROGRESSIVE_LOG
      output). #N stops after N frames so --shot captures a settled frame. -->
 <html>
 <head>
 <meta charset="utf-8">
-<title>background field tile16</title>
+<title>background progressive repaint tile16</title>
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
   body { background: #ff0000; }
