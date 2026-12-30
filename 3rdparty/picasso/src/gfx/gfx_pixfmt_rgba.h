@@ -9,7 +9,7 @@
 
 #include "common.h"
 #include "gfx_rendering_buffer.h"
-#include "gfx_repaint_mask.h"
+#include "gfx_field_mask.h"
 
 namespace gfx {
 
@@ -1432,7 +1432,7 @@ public:
 
     void blend_pixel(int x, int y, const color_type& c, uint8_t cover)
     {
-        if (repaint_mask_active() && repaint_mask_skip(x, y)) {
+        if (field_mask_active() && field_mask_skip(x, y)) {
             return;
         }
         blender_type::blend_pix(m_blend_op,
@@ -1474,11 +1474,11 @@ public:
         value_type* p = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
 
-        if (repaint_mask_active()) {
-            RepaintMaskSnapshot fm = repaint_mask_snapshot();
+        if (field_mask_active()) {
+            FieldMaskSnapshot fm = field_mask_snapshot();
             value_type* base = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
             for (unsigned int i = 0; i < len; ++i) {
-                if (!repaint_mask_skip(fm, x + (int)i, y)) {
+                if (!field_mask_skip(fm, x + (int)i, y)) {
                     blender_type::blend_pix(m_blend_op, base + (i << 2), c.r, c.g, c.b, alpha, cover);
                 }
             }
@@ -1508,10 +1508,10 @@ public:
     void blend_vline(int x, int y, unsigned int len, const color_type& c, uint8_t cover)
     {
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
-        RepaintMaskSnapshot fm = repaint_mask_snapshot();
+        FieldMaskSnapshot fm = field_mask_snapshot();
         bool masked = fm.func != 0;
         do {
-            if (!masked || !repaint_mask_skip(fm, x, y)) {
+            if (!masked || !field_mask_skip(fm, x, y)) {
                 blender_type::blend_pix(m_blend_op,
                                         (value_type*)m_buffer->row_ptr(x, y, 1) + (x << 2),
                                         c.r, c.g, c.b, alpha, cover);
@@ -1524,11 +1524,11 @@ public:
     {
         value_type* p = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
-        if (repaint_mask_active()) {
-            RepaintMaskSnapshot fm = repaint_mask_snapshot();
+        if (field_mask_active()) {
+            FieldMaskSnapshot fm = field_mask_snapshot();
             value_type* base = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
             for (unsigned int i = 0; i < len; ++i) {
-                if (!repaint_mask_skip(fm, x + (int)i, y)) {
+                if (!field_mask_skip(fm, x + (int)i, y)) {
                     blender_type::blend_pix(m_blend_op, base + (i << 2), c.r, c.g, c.b, alpha, covers[i]);
                 }
             }
@@ -1544,10 +1544,10 @@ public:
     void blend_solid_vspan(int x, int y, unsigned int len, const color_type& c, const uint8_t* covers)
     {
         _REGISTER_ value_type alpha = (value_type)alpha_mul(c.a, m_alpha_factor);
-        RepaintMaskSnapshot fm = repaint_mask_snapshot();
+        FieldMaskSnapshot fm = field_mask_snapshot();
         bool masked = fm.func != 0;
         do {
-            if (!masked || !repaint_mask_skip(fm, x, y)) {
+            if (!masked || !field_mask_skip(fm, x, y)) {
                 blender_type::blend_pix(m_blend_op,
                                         (value_type*)m_buffer->row_ptr(x, y, 1) + (x << 2),
                                         c.r, c.g, c.b, alpha, *covers);
@@ -1586,11 +1586,11 @@ public:
                            const color_type* colors, const uint8_t* covers, uint8_t cover)
     {
         value_type* p = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
-        if (repaint_mask_active()) {
-            RepaintMaskSnapshot fm = repaint_mask_snapshot();
+        if (field_mask_active()) {
+            FieldMaskSnapshot fm = field_mask_snapshot();
             value_type* base = (value_type*)m_buffer->row_ptr(x, y, len) + (x << 2);
             for (unsigned int i = 0; i < len; ++i) {
-                if (!repaint_mask_skip(fm, x + (int)i, y)) {
+                if (!field_mask_skip(fm, x + (int)i, y)) {
                     const color_type* c = colors + i;
                     blender_type::blend_pix(m_blend_op, base + (i << 2),
                                             c->r, c->g, c->b,
@@ -1615,10 +1615,10 @@ public:
     void blend_color_vspan(int x, int y, unsigned int len,
                            const color_type* colors, const uint8_t* covers, uint8_t cover)
     {
-        RepaintMaskSnapshot fm = repaint_mask_snapshot();
+        FieldMaskSnapshot fm = field_mask_snapshot();
         bool masked = fm.func != 0;
         do {
-            if (!masked || !repaint_mask_skip(fm, x, y)) {
+            if (!masked || !field_mask_skip(fm, x, y)) {
                 blender_type::blend_pix(m_blend_op,
                                         (value_type*)m_buffer->row_ptr(x, y, 1) + (x << 2),
                                         colors->r,

@@ -1335,8 +1335,10 @@
       __agbFramePostMessage(message, targetOrigin == null ? '' : String(targetOrigin));
     } catch (e) {}
   };
-  /* requestAnimationFrame / cancelAnimationFrame are installed natively by
-   * AntRuntime on each realm's global object (see docs/arch-raf.md). */
+  if (typeof g.requestAnimationFrame === 'undefined') {
+    g.requestAnimationFrame = function (cb) { return setTimeout(function () { cb((new Date()).getTime()); }, 16); };
+    g.cancelAnimationFrame = function (id) { clearTimeout(id); };
+  }
   /* Minimal MutationObserver: the generic ctor stub below leaves instances
    * with no methods, and defensive scripts then die on .observe() (deepseek's
    * main.js). A real implementation needs engine DOM-mutation hooks; this one

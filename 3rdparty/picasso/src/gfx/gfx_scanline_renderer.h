@@ -8,7 +8,6 @@
 #define _GFX_SCANLINE_RENDERER_H_
 
 #include "common.h"
-#include "gfx_repaint_mask.h"
 
 namespace gfx {
 
@@ -97,49 +96,6 @@ public:
         unsigned int num_spans = sl.num_spans();
         typename Scanline::const_iterator span = sl.begin();
 
-        if (repaint_mask_tile_active()) {
-            const int tw = g_repaint_tile_width;
-            const int xmask = g_repaint_tile_xmask;
-            const unsigned char* row = g_repaint_tile_bits
-                + (y & g_repaint_tile_ymask) * tw;
-            RepaintMaskSuspend suspend;
-            for (;;) {
-                int sx = span->x;
-                int slen = span->len;
-                int len = slen < 0 ? -slen : slen;
-                int cur = sx;
-                int end = sx + len;
-                int col = sx & xmask;
-                while (cur < end) {
-                    while (cur < end && !row[col]) {
-                        ++cur;
-                        col = (col + 1) & xmask;
-                    }
-                    int start = cur;
-                    while (cur < end && row[col]) {
-                        ++cur;
-                        col = (col + 1) & xmask;
-                    }
-                    int run = cur - start;
-                    if (run > 0) {
-                        if (slen > 0) {
-                            m_ren->blend_solid_hspan(start, y, (unsigned int)run,
-                                                     m_color, span->covers + (start - sx));
-                        } else {
-                            m_ren->blend_hline(start, y, start + run - 1, m_color, *(span->covers));
-                        }
-                    }
-                }
-
-                if (--num_spans == 0) {
-                    break;
-                }
-
-                ++span;
-            }
-            return;
-        }
-
         for (;;) {
             int x = span->x;
 
@@ -199,41 +155,9 @@ void gfx_render_scanlines_aa(Rasterizer& ras, Scanline& sl, Renderer& ren,
                 }
 
                 typename Renderer::color_type* colors = alloc.allocate(len);
+                span_gen.generate(colors, x, y, len);
 
-                if (repaint_mask_tile_active()) {
-                    /* Tile fast path: split the span into visible runs and draw
-                     * them with the mask suspended so only the visible runs do
-                     * gradient/pattern generation and blending work. */
-                    const int tw = g_repaint_tile_width;
-                    const int xmask = g_repaint_tile_xmask;
-                    const unsigned char* row = g_repaint_tile_bits
-                        + (y & g_repaint_tile_ymask) * tw;
-                    RepaintMaskSuspend suspend;
-                    int cur = x;
-                    int end = x + len;
-                    int col = x & xmask;
-                    while (cur < end) {
-                        while (cur < end && !row[col]) {
-                            ++cur;
-                            col = (col + 1) & xmask;
-                        }
-                        int start = cur;
-                        while (cur < end && row[col]) {
-                            ++cur;
-                            col = (col + 1) & xmask;
-                        }
-                        int run = cur - start;
-                        if (run > 0) {
-                            span_gen.generate(colors, start, y, (unsigned int)run);
-                            ren.blend_color_hspan(start, y, run, colors,
-                                                  (span->len < 0) ? 0 : covers + (start - x),
-                                                  *covers);
-                        }
-                    }
-                } else {
-                    span_gen.generate(colors, x, y, len);
-                    ren.blend_color_hspan(x, y, len, colors, (span->len < 0) ? 0 : covers, *covers);
-                }
+                ren.blend_color_hspan(x, y, len, colors, (span->len < 0) ? 0 : covers, *covers);
 
                 if (--num_spans == 0) {
                     break;

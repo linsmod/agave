@@ -1,11 +1,11 @@
-# tools/run_progressive_canvas_tests.ps1
+# tools/run_canvas_field_tests.ps1
 #
-# Canvas 2D progressive repaint (docs/ref-progressive-repaint.md).
+# Canvas 2D field-driven progressive fill (docs/ref-canvas-field.md).
 #
-# With AGB_PROGRESSIVE_CANVAS=tile16, the first large fillRect of each browser frame
-# is masked by the tile16 repaint mask (odd tiles rotated 90 degrees, cell order
+# With AGB_CANVAS_FIELD=tile16, the first large fillRect of each browser frame
+# is masked by the 16x16 tile field (odd tiles rotated 90 degrees, cell order
 # 0 5 9 C F A 6 3 7 B E D 8 4 1 2, step 4 -> 4 frames/cycle at this size).
-# tools/pages/progressive_canvas/progressive_canvas_probe.html draws red in full on frame 0
+# tools/pages/canvas_field/canvas_field_probe.html draws red in full on frame 0
 # and then blue on the following #N frames, so one screenshot per N proves:
 #
 #   N=1: ranks 0..3 (cells 0,5,9,C) turn blue, the rest stays red
@@ -13,7 +13,7 @@
 #   N=4: all 16 cells are blue (one complete cycle)
 #   off: without the env var the first blue fillRect is immediate (all blue)
 #
-# progressive_canvas_edges.html adds tile16 edge cases under the same env:
+# canvas_field_edges.html adds tile16 edge cases under the same env:
 #   ?mode=odd      non-multiple-of-16 canvas (650x430), pattern clamped
 #   ?mode=clip     masked fill under a clip rect
 #   ?mode=subrect  masked fillRect with a non-zero origin (canvas-anchored)
@@ -21,8 +21,8 @@
 #   ?mode=alpha    masked fill with globalAlpha=0.5
 #
 # Usage:
-#   pwsh -File tools/run_progressive_canvas_tests.ps1
-#   pwsh -File tools/run_progressive_canvas_tests.ps1 -BuildDir build-zig-native
+#   pwsh -File tools/run_canvas_field_tests.ps1
+#   pwsh -File tools/run_canvas_field_tests.ps1 -BuildDir build-zig-native
 
 param(
     [string]$BuildDir = 'build-zig-native'
@@ -33,14 +33,14 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root $BuildDir
 $exe = Join-Path $build 'agave_shell.exe'
-$page = Join-Path $root 'tools/pages/progressive_canvas/progressive_canvas_probe.html'
+$page = Join-Path $root 'tools/pages/canvas_field/canvas_field_probe.html'
 $pixelCheck = Join-Path $root 'tools/pixel_check.py'
 
 if (-not (Test-Path $exe)) { throw "agave_shell.exe not found: $exe" }
 if (-not (Test-Path $page)) { throw "page not found: $page" }
 
 Import-Module (Join-Path $PSScriptRoot 'TestParallel.psm1') -Force -DisableNameChecking
-$run = New-TestRun -Suite 'progressive_canvas'
+$run = New-TestRun -Suite 'canvas_field'
 $shotDir = Join-Path $run.Dir 'shots'
 New-Item -ItemType Directory -Force -Path $shotDir | Out-Null
 
@@ -83,20 +83,20 @@ function VerifyShot {
     Check $Case.Name ($LASTEXITCODE -eq 0) $px
 }
 
-$progressiveEnv = @{ AGB_PROGRESSIVE_CANVAS = 'tile16' }
-$c1 = StartShot -Name 'tile16_f1' -Frames 1 -Env $progressiveEnv
-$c2 = StartShot -Name 'tile16_f2' -Frames 2 -Env $progressiveEnv
-$c4 = StartShot -Name 'tile16_f4' -Frames 4 -Env $progressiveEnv
-$off = StartShot -Name 'progressive_off' -Frames 1 -Env @{}
+$fieldEnv = @{ AGB_CANVAS_FIELD = 'tile16' }
+$c1 = StartShot -Name 'tile16_f1' -Frames 1 -Env $fieldEnv
+$c2 = StartShot -Name 'tile16_f2' -Frames 2 -Env $fieldEnv
+$c4 = StartShot -Name 'tile16_f4' -Frames 4 -Env $fieldEnv
+$off = StartShot -Name 'field_off' -Frames 1 -Env @{}
 
-$edgesPage = Join-Path $root 'tools/pages/progressive_canvas/progressive_canvas_edges.html'
+$edgesPage = Join-Path $root 'tools/pages/canvas_field/canvas_field_edges.html'
 if (-not (Test-Path $edgesPage)) { throw "page not found: $edgesPage" }
 $baseUrl = "file:///$($edgesPage -replace '\\','/')"
-$edgeOdd = StartShot -Name 'edge_odd' -Frames 1 -Env $progressiveEnv -Query '?mode=odd'
-$edgeClip = StartShot -Name 'edge_clip' -Frames 1 -Env $progressiveEnv -Query '?mode=clip'
-$edgeSubrect = StartShot -Name 'edge_subrect' -Frames 1 -Env $progressiveEnv -Query '?mode=subrect'
-$edgeOverlay = StartShot -Name 'edge_overlay' -Frames 1 -Env $progressiveEnv -Query '?mode=overlay'
-$edgeAlpha = StartShot -Name 'edge_alpha' -Frames 1 -Env $progressiveEnv -Query '?mode=alpha'
+$edgeOdd = StartShot -Name 'edge_odd' -Frames 1 -Env $fieldEnv -Query '?mode=odd'
+$edgeClip = StartShot -Name 'edge_clip' -Frames 1 -Env $fieldEnv -Query '?mode=clip'
+$edgeSubrect = StartShot -Name 'edge_subrect' -Frames 1 -Env $fieldEnv -Query '?mode=subrect'
+$edgeOverlay = StartShot -Name 'edge_overlay' -Frames 1 -Env $fieldEnv -Query '?mode=overlay'
+$edgeAlpha = StartShot -Name 'edge_alpha' -Frames 1 -Env $fieldEnv -Query '?mode=alpha'
 
 # Cell positions in the unrotated (even parity) tile at (0,0):
 #   0 rank0 (2,2), 5 rank1 (5,5), 9 rank2 (5,9), C rank3 (1,13),
@@ -120,11 +120,11 @@ VerifyShot $off @(
 )
 
 # Edge cases on 650x430 (not a multiple of 16):
-#   odd     - last partial row/column still receives the repaint mask;
-#   clip    - outside the clip stays red, inside follows the repaint mask;
+#   odd     - last partial row/column still receives the field mask;
+#   clip    - outside the clip stays red, inside follows the field;
 #   subrect - fillRect(30,20,600,410) keeps the canvas-anchored tile pattern;
-#   overlay - a same-frame solid overlay stays green over repaint-masked blue;
-#   alpha   - globalAlpha=0.5 blends blue over red only on repainted pixels (80007f).
+#   overlay - a same-frame solid overlay stays green over field-painted blue;
+#   alpha   - globalAlpha=0.5 blends blue over red only on field pixels (80007f).
 VerifyShot $edgeOdd @(
     '640,417,0000ff', '644,420,0000ff', '644,424,0000ff', '100,100,0000ff',
     '649,421,ff0000', '645,429,ff0000', '13,13,ff0000'
@@ -148,8 +148,8 @@ VerifyShot $edgeAlpha @(
 Remove-TestRun -Run $run -Failures $failures
 
 if ($failures -gt 0) {
-    Write-Host ("{0} progressive canvas check(s) failed" -f $failures)
+    Write-Host ("{0} canvas field check(s) failed" -f $failures)
     exit 1
 }
-Write-Host 'all progressive canvas checks passed'
+Write-Host 'all canvas field checks passed'
 exit 0

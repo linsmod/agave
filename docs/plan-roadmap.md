@@ -959,13 +959,12 @@
   ⚠ 判据不是 `IsWindowVisible`：探针窗口永远是隐藏的，但它必须照常出像素（`--shot`），所以开关必须是
   宿主明确给出的 Page Visibility，而不是 OS 可见性。判据：`tools/run_hidden_view_tests.ps1`（隐藏期
   `[loop] paints=` 冻结、`skips=` 增长，定时器照跑，显示后首帧重绘）。
-- 已修（2026-12-29）：**`requestAnimationFrame` 不再是 `setTimeout(16)` 垫片**。现在是宿主渲染帧的原生钩子
-  （接口与队列都在 C++）：可见 view 的 `macross_view_update()` 在布局/绘制前调用
-  `AntRuntime::runAnimationFrames()`，按刷新间隔（默认显示器 `VREFRESH` 整毫秒，`AGB_FRAME_MS` 覆盖）
-  合并帧，隐藏 view 不执行并在恢复可见后继续；页面队列挂在 `DocumentRuntime`（`rafQueue`/`rafRunning`），
-  导航/iframe teardown 随 runtime 释放。详情见 [arch-raf.md](arch-raf.md)。
-  判据：`tools/run_raf_tests.ps1`（语义 + 首帧改色像素）、`run_hidden_view_tests.ps1`（隐藏时 rAF 冻结、
-  显示后恢复）、`run_process_backend_tests.ps1` 全通过。
+- 已知缺口（下一步，便宜的第二个点）：**`requestAnimationFrame` 是 `setTimeout(16)` 垫片**
+  （`prelude.js`），所以隐藏 tab 的 rAF 循环仍在跑 JS（浏览器会把隐藏 tab 的 rAF 停掉/限速）。
+  绘制已经跳过，但 JS 还在烧引擎线程：后台动画页（css3test 那类 rAF 写样式的）依然会拖慢当前 tab。
+  动作：把 `requestAnimationFrame` 换成宿主的真 rAF（帧泵里按可见 view 出帧），或在垫片里按
+  `document.hidden` 把回调排队、`visibilitychange` 恢复时补发；判据：隐藏 tab 的 rAF 计数停止增长，
+  显示后恢复，`run_hidden_view_tests.ps1` 加一条。
 - 已修（2026-11-09，R157）：**导航期间提交的宿主命令不再静默消失**。命令按"发出时的文档代数"盖章，
   跨代就丢弃并回调 `on_command_dropped(view, kind, reason, user)`；本地后端用 `submit` 返回 0 表达同一件事，
   远端后端回 `COMMAND_DROPPED` 事件（`AGB_VIEW_EVENT_DOCUMENT` 保证静态页面提交后宿主也学得到新代数）。

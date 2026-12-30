@@ -973,24 +973,18 @@ inline void gfx_painter<Pixfmt>::apply_shadow(abstract_raster_adapter* rs,
     gfx_renderer_scanline_aa_solid<gfx_renderer<pixfmt_rgba32> > ren(m_shadow_base);
     ren.color(c);
 
-    {
-        // Rasterize the shadow shape/blur into the offscreen layer with the
-        // destination repaint mask suspended: those pixels use shadow-local
-        // coordinates. The final blend below respects the destination mask.
-        RepaintMaskSuspend noMask;
-        if (ras->raster_method() & raster_fill) {
-            gfx_render_scanlines(ras->fill_impl(), m_scanline_p, ren);
-        }
+    if (ras->raster_method() & raster_fill) {
+        gfx_render_scanlines(ras->fill_impl(), m_scanline_p, ren);
+    }
 
-        if (ras->raster_method() & raster_stroke) {
-            gfx_render_scanlines(ras->stroke_impl(), m_scanline_p, ren);
-        }
+    if (ras->raster_method() & raster_stroke) {
+        gfx_render_scanlines(ras->stroke_impl(), m_scanline_p, ren);
+    }
 
-        if (blur > FLT_TO_SCALAR(0.0f)) {
-            stack_blur<rgba8> b;
-            b.set_shading(rgba8(c));
-            b.blur(m_shadow_fmt, uround(blur * FLT_TO_SCALAR(40.0f)));
-        }
+    if (blur > FLT_TO_SCALAR(0.0f)) {
+        stack_blur<rgba8> b;
+        b.set_shading(rgba8(c));
+        b.blur(m_shadow_fmt, uround(blur * FLT_TO_SCALAR(40.0f)));
     }
 
     //Note: shadow need a no clip render base.

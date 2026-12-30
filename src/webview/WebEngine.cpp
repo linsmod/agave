@@ -25,7 +25,7 @@
 #include "PlatformScrollBar.h"
 #include "PopupMenu.h"
 #include "WebView.h"
-#include "ProgressiveRepaint.h"
+#include "CanvasField.h"
 #include "InternalPages.h"
 #include "Settings.h"
 #include "CookieJar.h"
@@ -152,9 +152,9 @@ static void pumpViewWork(MaCrossView* view)
 {
 	AntRuntime::activateContext(view->jscontext);
 
-	/* One browser frame elapses per pump: progressive repaint uses this
+	/* One browser frame elapses per pump: Canvas2D's tile16 field uses this
 	 * boundary to decide whether a large fill already ran in this frame. */
-	WebCore::progressiveRepaintAdvanceFrame();
+	WebCore::canvasFieldAdvanceFrame();
 
 	/* The legacy loader never delivers didReceiveTitle on this port, so hosts
 	 * never saw a page title. Poll document.title once per frame instead. */
@@ -191,10 +191,6 @@ MC_STATUS macross_view_update(MaCrossView* view, const MC_RECT* rc)
 		return MC_STATUS_FAILED;
 
 	AntRuntime::activateContext(view->jscontext);
-
-	/* Coalesced rendering frame: rAF callbacks mutate the DOM here, before
-	 * paintView() lays out and paints, so their changes reach this frame. */
-	AntRuntime::runAnimationFrames();
 
 	if (rc) {
 		view->view->setDirtyRect(rc->x, rc->y, rc->w, rc->h);

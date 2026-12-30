@@ -350,8 +350,7 @@ console.log('realm=' + i.realm.toString(16) + ' doc=' + i.document.toString(16) 
 | Realm 绑定 | `AGB_REALM_CHECK=1` | 写入类 API（`document.title`/`document.write`/`location`/`history.pushState` 等）的 self 文档与当前 binding 不一致时打一行 `[evt] realm-mismatch <api> self=<url> current=<url>`（每个 api 一次）。正常应为 0；`run_realm_tests.ps1` 已强制开启并把它当作失败 |
 | 脚本编码 | `AGB_SCRIPT_CHARSET=1` | 每个脚本打印 `[script-charset] <编码> doc=<文档编码>`（排查乱码/重复日志） |
 | 绘制诊断 | `AGB_PAINT_FULL=1` | 每帧整屏重绘（忽略脏矩形）；用来区分"失效/裁剪错"和"布局错"（见 §4） |
-| 画布渐进重绘 | `AGB_PROGRESSIVE_CANVAS=tile16` | Canvas2D 渐进式重绘：每帧首个大 `fillRect`（>600×400）按 16×16 tile16 调度更新，未选中像素保留旧值。见 [ref-progressive-repaint.md](ref-progressive-repaint.md) |
-| 背景渐进重绘 | `AGB_PROGRESSIVE_BACKGROUND=0`（关闭）/ `AGB_PROGRESSIVE_LOG=1` | 页面级（根/`body`）背景在视口 >320×480 时默认 tile16 整帧重绘掩码：纯色/渐变/背景图首帧及背景/尺寸/滚动变化整帧绘制，后续帧按 tile16 调度更新并补帧；关闭开关或看 `[progressive] full|mask view=... scroll=... frame=... tile=...` 日志排查。像素测试默认注入 `AGB_PROGRESSIVE_BACKGROUND=0`。见 [ref-progressive-repaint.md](ref-progressive-repaint.md) |
+| 画布填充 | `AGB_CANVAS_FIELD=tile16` | Opt-in 画布场函数渐进填充：每帧首个大 `fillRect`（>600×400）按 16×16 瓷砖场更新未选中像素保留旧值；兼容别名 `CANVAS_CPU_FIELD`。见 [ref-canvas-field.md](ref-canvas-field.md) |
 | 页面 | `AGB_TITLE_DEBUG=1` / `AGB_SCRIPT_DEBUG=1` | `document.title` 轮询 / tokenizer 脚本加载 |
 | CSS/布局 | `AGB_CSS_DEBUG=1` / `AGB_LAYOUT_DEBUG=1` / `AGB_BG_DEBUG=1` | 未实现 CSS 属性日志 / 布局 / 背景层 |
 | flex | `AGB_FLEX_DEBUG=1` | 每个 `RenderFlexibleBox` 的 `[flex] lines`（inner/wrap/行数）、每子项 `base/min/max/final/extra`，以及 `block-end` 的 `w=/over=`（两者不一致 = 子项被当普通块重排过，R81） |
@@ -372,7 +371,6 @@ console.log('realm=' + i.realm.toString(16) + ' doc=' + i.document.toString(16) 
 | 网络 | `AGB_SKIPRES=<file>` | 资源跳过表（默认读 `skipres.txt`） |
 | 字体 | `AGB_FONT_LOG=1` | `[fontsel] src[i] ... supported=0/1` 与 `[font] beginLoad/data` |
 | 控件 | `AGB_LOOP_DEBUG=1` / `AWG_CTX_DEBUG=1` | 控件帧循环 / 引擎上下文切换 |
-| rAF | `AGB_FRAME_MS=<1..1000>` / `AGB_RAF_LOG=1` | 覆盖 `requestAnimationFrame` 的帧间隔（默认按主显示器刷新率的整毫秒，60Hz≈16）；`AGB_RAF_LOG=1` 在某个 realm 的 rAF runner 调用出错时打 `[raf] view=... doc=...`。见 [arch-raf.md](arch-raf.md) |
 | JS 文件 | `AGB_PRELUDE` / `AGB_POLYFILLS` | 指向别处的 `prelude.js` / `polyfills.js` 副本 |
 | 注入脚本 | `AGB_INSPECTOR` | 覆盖外壳「注入 inspector.js」读取的路径（默认 exe 同目录的 `inspector.js`）。vConsole 固定读 exe 旁的 `vconsole.min.js` |
 | profile | `AGB_USERDATA` | 整个 profile 根（cookies/localStorage/模块缓存/HTTP 缓存/shell state）。`--probe` 默认 `%LOCALAPPDATA%\Agave\probe`，`--userdata` 等价 |

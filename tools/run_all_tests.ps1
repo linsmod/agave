@@ -46,7 +46,7 @@
 #   pwsh -File tools/run_all_tests.ps1 -Skip run_layout_tests,run_media_tests
 #   pwsh -File tools/run_all_tests.ps1 -IncludeNetwork -IncludeReal
 #
-# Expected duration: docs/dev-tests.md §1 (29 suites ≈ 30 s wall clock on a
+# Expected duration: docs/dev-tests.md §1 (26 suites ≈ 25 s wall clock on a
 # 16-core machine; -Sequential runs the suites one at a time, ≈2 minutes).
 
 param(
@@ -74,7 +74,6 @@ $suites = @(
     'run_shell_ui_tests',
     'run_nav_tests',
     'run_hidden_view_tests',
-    'run_raf_tests',
     'run_realm_tests',
     'run_script_mode_tests',
     'run_binding_semantics_tests',
@@ -93,8 +92,7 @@ $suites = @(
     'run_image_tests',
     'run_layout_tests',
     'run_hidpi_tests',
-    'run_progressive_canvas_tests',
-    'run_progressive_background_tests',
+    'run_canvas_field_tests',
     'run_selection_tests',
     'run_media_tests'
 )

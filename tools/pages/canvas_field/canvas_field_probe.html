@@ -1,14 +1,14 @@
 <!DOCTYPE html>
-<!-- Canvas 2D tile16 progressive repaint fixture (docs/ref-progressive-repaint.md).
+<!-- Canvas 2D tile16 field-mask fixture (docs/ref-canvas-field.md).
      Frame 0 fills the 640x480 canvas red in full (the first appearance is the
      complete base layer). Each following animation frame fills the same rect
-     blue, which becomes the progressive repaint update. The #N hash sets how
+     blue, which becomes the progressive field update. The #N hash sets how
      many masked blue frames to run, then the page stops so --shot can inspect
      the deterministic intermediate pattern. -->
 <html>
 <head>
 <meta charset="utf-8">
-<title>canvas progressive repaint tile16</title>
+<title>canvas field tile16</title>
 <style>
   html, body { margin: 0; padding: 0; background: #ffffff; }
   #cnv { position: absolute; left: 0; top: 0; width: 640px; height: 480px; }

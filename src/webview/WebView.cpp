@@ -18,12 +18,7 @@
 #include "HTMLNames.h"
 #include "Document.h"
 #include "Node.h"
-#include "HTMLElement.h"
 #include "RenderObject.h"
-#include "RenderStyle.h"
-#include "CSSGradientValue.h"
-#include "CachedImage.h"
-#include "ProgressiveRepaint.h"
 #include <stdio.h>
 #include "FrameTree.h"
 #include "FrameView.h"
@@ -68,119 +63,6 @@ extern ps_context* getGlobalContext(void);
 
 namespace MaCross {
 
-static unsigned bgProgressiveMix(unsigned hash, unsigned value)
-{
-    return (hash ^ value) * 16777619u;
-}
-
-static unsigned bgProgressiveHashPtr(unsigned hash, const void* ptr)
-{
-    return bgProgressiveMix(hash, static_cast<unsigned>(reinterpret_cast<size_t>(ptr)));
-}
-
-static bool bgLayersHavePaint(const Color& color, const BackgroundLayer* layer)
-{
-    if (color.isValid() && color.alpha() > 0)
-        return true;
-    for (const BackgroundLayer* l = layer; l; l = l->next()) {
-        if (l->backgroundImage() || l->backgroundGradient())
-            return true;
-    }
-    return false;
-}
-
-// Mirrors RenderBox::paintRootBoxDecorations: the canvas background comes
-// from the root style, or from <body> when the root has no background.
-static bool effectivePageBackground(Document* doc, const RenderStyle*& style,
-                                    Color& color, const BackgroundLayer*& layer)
-{
-    if (!doc)
-        return false;
-    RenderObject* root = doc->renderer();
-    if (!root || !root->style())
-        return false;
-    style = root->style();
-    color = style->backgroundColor();
-    layer = style->backgroundLayers();
-    if (doc->isHTMLDocument() && !style->hasBackground()) {
-        HTMLElement* body = doc->body();
-        RenderObject* bodyObject = (body && body->hasLocalName(HTMLNames::bodyTag)) ? body->renderer() : 0;
-        if (bodyObject && bodyObject->style()) {
-            style = bodyObject->style();
-            color = style->backgroundColor();
-            layer = style->backgroundLayers();
-        }
-    }
-    return true;
-}
-
-// Returns true when the page background is large enough for tile16 and fills
-// `key` with everything that must invalidate the progressive repaint cycle
-// when it changes.
-static bool pageBackgroundProgressiveKey(Document* doc, int viewWidth, int viewHeight,
-                                   int scrollX, int scrollY, unsigned& key)
-{
-    const RenderStyle* style = 0;
-    Color color;
-    const BackgroundLayer* layer = 0;
-    if (!effectivePageBackground(doc, style, color, layer))
-        return false;
-    if (!bgLayersHavePaint(color, layer))
-        return false;
-    if (static_cast<long long>(viewWidth) * static_cast<long long>(viewHeight) <= 320LL * 480LL)
-        return false;
-
-    unsigned h = 2166136261u;
-    h = bgProgressiveHashPtr(h, doc);
-    h = bgProgressiveHashPtr(h, style);
-    h = bgProgressiveMix(h, color.isValid() ? color.rgb() : 0u);
-    h = bgProgressiveMix(h, color.isValid() ? 1u : 0u);
-    h = bgProgressiveMix(h, static_cast<unsigned>(viewWidth));
-    h = bgProgressiveMix(h, static_cast<unsigned>(viewHeight));
-    h = bgProgressiveMix(h, static_cast<unsigned>(scrollX));
-    h = bgProgressiveMix(h, static_cast<unsigned>(scrollY));
-
-    float zoom = style ? style->effectiveZoom() : 1.0f;
-    for (const BackgroundLayer* l = layer; l; l = l->next()) {
-        h = bgProgressiveHashPtr(h, l);
-        CachedImage* image = l->backgroundImage();
-        h = bgProgressiveHashPtr(h, image);
-        if (image) {
-            h = bgProgressiveMix(h, image->isLoaded() ? 1u : 0u);
-            h = bgProgressiveMix(h, image->errorOccurred() ? 1u : 0u);
-            h = bgProgressiveMix(h, image->canRender(zoom) ? 1u : 0u);
-            IntSize imageSize = image->imageSize(zoom);
-            h = bgProgressiveMix(h, static_cast<unsigned>(imageSize.width()));
-            h = bgProgressiveMix(h, static_cast<unsigned>(imageSize.height()));
-        }
-        const CSSGradientValue* gradient = l->backgroundGradient();
-        h = bgProgressiveHashPtr(h, gradient);
-        if (gradient) {
-            const Vector<CSSGradientValue::Stop>& stops = gradient->stops();
-            h = bgProgressiveMix(h, static_cast<unsigned>(stops.size()));
-            h = bgProgressiveMix(h, gradient->isRadial() ? 1u : 0u);
-            h = bgProgressiveMix(h, static_cast<unsigned>(gradient->angle() * 1000.0f));
-            for (unsigned i = 0; i < stops.size(); ++i) {
-                h = bgProgressiveMix(h, static_cast<unsigned>(stops[i].offset * 1000.0f));
-                h = bgProgressiveMix(h, stops[i].color.rgb());
-            }
-        }
-        h = bgProgressiveMix(h, static_cast<unsigned>(l->backgroundRepeat()));
-        h = bgProgressiveMix(h, l->backgroundAttachment() ? 1u : 0u);
-        h = bgProgressiveMix(h, static_cast<unsigned>(l->backgroundClip()));
-        h = bgProgressiveMix(h, static_cast<unsigned>(l->backgroundOrigin()));
-        h = bgProgressiveMix(h, static_cast<unsigned>(l->backgroundComposite()));
-        h = bgProgressiveMix(h, l->isBackgroundSizeSet() ? 1u : 0u);
-        if (l->isBackgroundSizeSet()) {
-            const LengthSize size = l->backgroundSize();
-            h = bgProgressiveMix(h, static_cast<unsigned>(size.width.value() * 100.0f));
-            h = bgProgressiveMix(h, static_cast<unsigned>(size.height.value() * 100.0f));
-        }
-    }
-    key = h;
-    return true;
-}
-
 static void garbageRelease(void)
 {
 	WebCore::gcController().garbageCollectSoon();
@@ -192,9 +74,6 @@ public:
 	WebViewPrivate(struct _mc_view* v, unsigned char* buf, int w, int h, int p)
 		: m_view(v), m_buffer(buf), m_width(w), m_height(h), m_mode(0), m_txtanti(false)
 		, m_canvas(0), m_context(0), m_drawRect(0, 0, 0, 0), m_minLayoutSize(0, 0), m_oldLayoutSize(0, 0)
-		, m_bgProgressiveKey(0), m_bgProgressiveLastFrame(0), m_bgProgressiveNextTile(0), m_bgProgressiveMaskTile(0)
-		, m_bgProgressiveStarted(false), m_bgProgressiveMasked(false)
-		, m_bgProgressiveExternalDirty(false), m_bgProgressiveCycleDirty(false), m_bgProgressiveInFollowup(false)
 		, m_activePopup(0), m_swallowNextText(false)
 		, m_clickCount(0), m_lastClickTime(0), m_lastClickPos(0, 0), m_pressedButton(MOUSE_BTN_NONE)
 	{
@@ -246,18 +125,6 @@ public:
 	// webkit object
 	IntRect m_drawRect;
 	Vector<IntRect> m_dirtyRects;
-	// Page-background tile16 state: whole-frame progressive repaint mask on
-	// the view backing store, keyed by effective root/body background +
-	// geometry.
-	unsigned m_bgProgressiveKey;
-	unsigned m_bgProgressiveLastFrame;
-	unsigned char m_bgProgressiveNextTile;
-	unsigned char m_bgProgressiveMaskTile;
-	bool m_bgProgressiveStarted;
-	bool m_bgProgressiveMasked;
-	bool m_bgProgressiveExternalDirty;
-	bool m_bgProgressiveCycleDirty;
-	bool m_bgProgressiveInFollowup;
 	IntSize m_minLayoutSize;
 	IntSize m_oldLayoutSize;
     RefPtr<Frame> m_frame;
@@ -373,11 +240,6 @@ void WebView::resizeView(unsigned char* buffer, int width, int height, int pitch
 		d->resizeView(buffer, width, height, pitch);
 		ps_set_text_antialias(d->m_context, isTextAntialias() ? True : False);
 		d->m_txtanti = isTextAntialias();
-		d->m_bgProgressiveStarted = false;
-		d->m_bgProgressiveMasked = false;
-		d->m_bgProgressiveNextTile = 0;
-		d->m_bgProgressiveCycleDirty = false;
-		d->m_bgProgressiveExternalDirty = false;
 	}
     d->m_frameView->resize(width, height);
     /* The resize event is NOT sent here: this runs before the layout has picked
@@ -489,8 +351,6 @@ void WebView::updateRect(int x, int y, int width, int height)
 
 	d->m_drawRect.unite(rect);
 	d->addDirtyRect(rect);
-	if (!d->m_bgProgressiveInFollowup)
-		d->m_bgProgressiveExternalDirty = true;
 	if (getenv("AGB_RECTS_LOG")) {
 		const char* we = dirtyOriginWhichEl();
 		fprintf(stderr, "[dr] %d,%d %dx%d el=%s reason=%d\n", rect.x(), rect.y(), rect.width(), rect.height(), (we && we[0]) ? we : "?", dirtyOriginReason());
@@ -513,7 +373,6 @@ void WebView::setDirtyRect(int x, int y, int width, int height)
 {
 	IntRect rect(x, y, width, height);
 	d->m_drawRect.unite(rect);
-	d->m_bgProgressiveExternalDirty = true;
 	rect.intersect(IntRect(0, 0, d->m_width, d->m_height));
 	if (!rect.isEmpty())
 		d->addDirtyRect(rect);
@@ -586,8 +445,6 @@ void WebView::paintView(void)
 		imageDecodeStatsBeginFrame();
 
 		d->m_frameView->layoutIfNeededRecursive();
-		bool hadExternalDirty = d->m_bgProgressiveExternalDirty;
-		d->m_bgProgressiveExternalDirty = false;
 
 		QueryPerformanceCounter(&t1);
 		/* AGB_PAINT_FULL=1 repaints the whole viewport instead of the
@@ -619,74 +476,6 @@ void WebView::paintView(void)
 			if (clips.isEmpty())
 				clips.append(painted);
 			clipCount = (int)clips.size();
-			/* Page-background tile16: when the effective root/body background
-			 * (solid, gradient or image) covers more than 320x480 pixels, the
-			 * whole page paint uses the progressive repaint mask. Masking the complete paint
-			 * (background + content) rather than only background fills is
-			 * required: skipped tiles keep last frame's full composite, so
-			 * translucent shadows do not accumulate and moved content is
-			 * cleanly erased when its tile comes up. First paint and any
-			 * background/geometry/scroll change stay unmasked and complete;
-			 * a masked frame requests follow-ups until the 4/8-frame cycle
-			 * finishes. */
-			bool maskFrame = false;
-			unsigned maskTile = 0;
-			Document* pageDoc = d->m_frame ? d->m_frame->document() : 0;
-			int scrollX = 0;
-			int scrollY = 0;
-			if (FrameView* fv = d->m_frame ? d->m_frame->view() : 0) {
-				scrollX = fv->contentsX();
-				scrollY = fv->contentsY();
-			}
-			unsigned bgProgressiveKey = 0;
-			bool bgProgressiveCandidate = progressiveBackgroundTile16Enabled()
-				&& pageBackgroundProgressiveKey(pageDoc, d->m_width, d->m_height, scrollX, scrollY, bgProgressiveKey);
-			if (bgProgressiveCandidate) {
-				if (d->m_bgProgressiveKey != bgProgressiveKey) {
-					d->m_bgProgressiveKey = bgProgressiveKey;
-					d->m_bgProgressiveStarted = false;
-					d->m_bgProgressiveLastFrame = 0;
-					d->m_bgProgressiveNextTile = 0;
-					d->m_bgProgressiveMasked = false;
-					d->m_bgProgressiveCycleDirty = false;
-				}
-				unsigned frame = progressiveRepaintFrame();
-				if (d->m_bgProgressiveLastFrame != frame) {
-					d->m_bgProgressiveLastFrame = frame;
-					if (!d->m_bgProgressiveStarted) {
-						d->m_bgProgressiveStarted = true;
-						d->m_bgProgressiveMasked = false;
-					} else {
-						int period = progressiveRepaintTile16Period(d->m_width, d->m_height);
-						d->m_bgProgressiveMaskTile = d->m_bgProgressiveNextTile;
-						if (period > 0)
-							d->m_bgProgressiveNextTile = static_cast<unsigned char>((d->m_bgProgressiveNextTile + 1) % period);
-						d->m_bgProgressiveMasked = true;
-					}
-				}
-				maskFrame = d->m_bgProgressiveMasked;
-				maskTile = d->m_bgProgressiveMaskTile;
-				if (!maskFrame || maskTile == 0) {
-					// Full frame or the start of a masked cycle covers every
-					// tile; dirty accumulated before it is satisfied here.
-					d->m_bgProgressiveCycleDirty = false;
-				} else if (hadExternalDirty) {
-					// A content invalidation arrived after tile 0 of this
-					// cycle was painted; repeat a cycle after tile N so the
-					// already-passed tiles are updated too.
-					d->m_bgProgressiveCycleDirty = true;
-				}
-				if (getenv("AGB_PROGRESSIVE_LOG"))
-					fprintf(stderr, "[progressive] %s view=%dx%d scroll=%d,%d frame=%u tile=%u\n",
-					        maskFrame ? "mask" : "full", d->m_width, d->m_height,
-					        scrollX, scrollY, frame, maskFrame ? maskTile : 0u);
-			} else {
-				d->m_bgProgressiveStarted = false;
-				d->m_bgProgressiveMasked = false;
-				d->m_bgProgressiveCycleDirty = false;
-			}
-			if (maskFrame)
-				progressiveRepaintBeginTile16Mask(maskTile, d->m_width, d->m_height);
 			for (unsigned ci = 0; ci < clips.size(); ++ci) {
 				const IntRect& clip = clips[ci];
 				clipArea += (long long)clip.width() * clip.height();
@@ -695,16 +484,6 @@ void WebView::paintView(void)
 				gc.clip(clip);
 				d->m_frameView->paint(&gc, clip);
 				gc.restore();
-			}
-			if (maskFrame) {
-				progressiveRepaintEndTile16Mask();
-				if (d->m_bgProgressiveExternalDirty)
-					d->m_bgProgressiveCycleDirty = true;
-				if (d->m_bgProgressiveNextTile != 0 || d->m_bgProgressiveCycleDirty) {
-					d->m_bgProgressiveInFollowup = true;
-					updateRect(painted.x(), painted.y(), painted.width(), painted.height());
-					d->m_bgProgressiveInFollowup = false;
-				}
 			}
 		} else {
 			d->m_dirtyRects.clear();

@@ -23,7 +23,6 @@
 | [arch-memory-baseline.md](arch-memory-baseline.md) | **内存基线调查**：`agave_app`/Argus 的 PRIV/WS/memmap/heap/cage/JIT 分桶、诊断结论与未归因项 | 查内存占用、优化前定基线、解释 97.6MB/63.8MB 口径 |
 | [arch-rendering.md](arch-rendering.md) | **内核渲染管线**：DOM → 样式 → 渲染树 → 布局 → 绘制；布局内部、几何读取、症状→文件 | 布局/间距/0×0/命中不对，或第一次改 WebCore 渲染 |
 | [arch-module-loading.md](arch-module-loading.md) | 模块加载与求值：三条泳道时序图 + 代码锚点 | 改模块加载/解析时序 |
-| [arch-raf.md](arch-raf.md) | **requestAnimationFrame**：宿主帧钩子调用链、刷新节拍节流、隐藏 view 冻结、C++ 原生接口与 per-DocumentRuntime 队列、锚点与回归 | 改帧泵/JS 帧调度/页面 rAF 行为 |
 | [arch-downloads.md](arch-downloads.md) | 下载子系统：决策点、所有权、状态机、三层 API、线程模型、面板 | 改下载 / 加下载 UI |
 | [arch-embedding.md](arch-embedding.md) | 宿主接入契约：控件 API、线程模型、多控件 | 集成 agave / 写宿主 |
 | [arch-capability-gaps.md](arch-capability-gaps.md) | JS/DOM/CSS 不支持/半实现清单：实测值、影响、复测命令 | 页面用了某 API 行为不对 / 评估工作量 |
@@ -46,7 +45,7 @@
 | [dev-build-and-run.md](dev-build-and-run.md) | 工具链、构建路径、改什么重编什么、产物拓扑、环境坑 | 编不动 / 跑不起来 |
 | [dev-exe-cli.md](dev-exe-cli.md) | **各 exe 命令行参考**：`agave_shell` / `agave_app` / `agave_view_host` / `agave_render_host` / `agave_multiview_probe` / `agave` 启动器 / 辅助探针的参数、退出码、环境变量速查 | 想查某个 exe 支持哪些参数 |
 | [dev-debugging.md](dev-debugging.md) | 无头探针、日志、环境变量全表、cdb、噪音对照、A/B、Chrome 对拍 | 页面不对、崩了、卡住、想查 Chrome 怎么算 |
-| [dev-tests.md](dev-tests.md) | **测试清单**：29 个 `run_*.ps1` 套件的覆盖/依赖/判据、改动→该跑哪些、加回归页的写法、fixture 在哪 | 改完代码要验证 / 想知道有没有现成测试 |
+| [dev-tests.md](dev-tests.md) | **测试清单**：27 个 `run_*.ps1` 套件的覆盖/依赖/判据、改动→该跑哪些、加回归页的写法、fixture 在哪 | 改完代码要验证 / 想知道有没有现成测试 |
 | [dev-conventions.md](dev-conventions.md) | 提交信息、回归页、文档更新、代码风格 | 提交前 |
 | [hist-lessons.md](hist-lessons.md) | R 系列经验库：现象 → 根因 → 修法 → 验证 | 遇到眼熟的 bug、想推翻旧结论 |
 | [plan-roadmap.md](plan-roadmap.md) | 待办与验收标准（P0/P1/P2） | 想知道"接下来做什么" |
@@ -67,7 +66,7 @@
 | [ref-virtpass-browser.md](ref-virtpass-browser.md) | **virtpass_browser v1**（跨仓库接口规格，交付 RVVM 侧）：两跳拓扑、共享控制块、ecall 表、中断/帧搬运、RVVM 侧待实现清单、验收 | 做 S3 B3（RVVM 渲染后端）/ 与 RVVM 侧对接 |
 | [ref-ant-engine.md](ref-ant-engine.md) | ant/桥接**哪份是真的**、改引擎链路、ant 的反直觉 | 碰到 JS 引擎、桥接、worker、wasm |
 | [ref-code-index.md](ref-code-index.md) | 函数/机制锚点索引 | 知道机制名、要找函数 |
-| [ref-progressive-repaint.md](ref-progressive-repaint.md) | 渐进式重绘（progressive repaint，tile16）：Canvas2D 与 CSS 背景的开关、行为、代码锚点、限制、回归 | 改 Canvas/背景渐进重绘、用 `AGB_PROGRESSIVE_CANVAS` / `AGB_PROGRESSIVE_BACKGROUND` |
+| [ref-canvas-field.md](ref-canvas-field.md) | Canvas2D tile16 场函数渐进填充：开关、行为、代码锚点、限制、回归 | 改 Canvas 渐进填充 / 用 `AGB_CANVAS_FIELD` |
 
 ## 常见路径
 

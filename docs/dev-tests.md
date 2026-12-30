@@ -17,7 +17,7 @@
 ### 全部跑一遍
 
 ```powershell
-pwsh -File tools/run_all_tests.ps1                          # 29 个离线套件，默认全并行 ≈30 s，退出码 0 = 全绿
+pwsh -File tools/run_all_tests.ps1                          # 27 个离线套件，默认全并行 ≈30 s，退出码 0 = 全绿
 pwsh -File tools/run_all_tests.ps1 -Sequential              # 套件一个一个跑（≈2 min，调试输出用）
 pwsh -File tools/run_all_tests.ps1 -Parallel 8              # 套件间并发度（1..32，缺省=逻辑核数）
 pwsh -File tools/run_all_tests.ps1 -Only process            # 名字含 process 的
@@ -26,7 +26,7 @@ pwsh -File tools/run_all_tests.ps1 -IncludeNetwork -IncludeReal   # 加上真站
 pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件的 stdout/stderr
 ```
 
-默认**全并行**（`-Parallel` 缺省 = 本机逻辑核数，上限 16）：29 个套件同时起，每个套件是独立的
+默认**全并行**（`-Parallel` 缺省 = 本机逻辑核数，上限 16）：27 个套件同时起，每个套件是独立的
 
 > ⚠ **16 路并发下的时序抖动**（2026-11-10 实测）：`run_window_tests`（process 命名 target）、
 > `run_process_backend_tests`（early-eval-after-load-html）、`run_hidden_view_tests`、`run_image_tests` 偶尔各失败 1 条，
@@ -85,9 +85,9 @@ pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件
 | `run_form_control_tests` | 2 s | `run_binding_semantics_tests` | 3 s |
 | `run_selection_tests` | 8 s | `run_webp_tests` | 2 s |
 | `run_shadow_tests` | 2 s | `run_hidpi_tests` | 3 s |
-| `run_progressive_canvas_tests` | 3 s | `run_progressive_background_tests` | 3 s |
-| `run_raf_tests` | 3 s | `run_singleton_tests` | 2 s |
-| **29 套件整批（默认并行）** | **~28 s** | **`-Sequential`（套件逐个）** | **~2 min** |
+| `run_canvas_field_tests` | 3 s | | |
+| `run_singleton_tests` | 2 s | | |
+| **27 套件整批（默认并行）** | **~25 s** | **`-Sequential`（套件逐个）** | **~2 min** |
 
 规则（软基线，靠人/Agent 判断，不做程序化对比）：集中跑时除了看 PASS，还看每套件秒数——
 **单套件比基线慢 30 s 以上、或整批慢于 ~45 s 就在对话里提示**（AGENTS rule 9），顺带查一下是
@@ -126,13 +126,11 @@ pwsh -File tools/run_all_tests.ps1 -KeepLogs                # 保留每个套件
 | `run_window_tests.ps1` | 窗口生命周期（R158），**local 与 process 两个后端各跑一遍**：普通链接同 tab 跳转；`target="_blank"` 开新 tab 并加载出标题、主 tab 不变；`window.open(url)` 同样开 tab、页面拿到窗口对象；具名 target 点两次只开**一个**窗口，第二次导航它并回调 `on_activate_view`（宿主切 tab）；popup 里 `window.close()` 到达宿主。每例后不得残留**自己 tag 的** renderer（`AGB_RENDER_TAG`，别人的壳不受影响，R159） | 无（`tools/pages/window_*.html`） | `ALL WINDOW CHECKS PASSED` |
 | `run_singleton_tests.ps1` | 单实例壳的**逻辑**（不是 UI，`design-shell-singleton.md`；全部 `--probe`，经 `TestParallel.psm1` 并行）：profile 身份（`X`/`X\`/`X\.` 同一 key、不同目录不同 key）、接力决策（无 URL → focus、裸 URL/`--new-tab` → new-tab、`--new-window` → new-window）、ack 处理（ok / `starting` 重试 / error → exit 3 / 无 ack 快速失败）；运行中的壳用 `AGB_HANDOFF_MOCK_DIR` 文件 mock（与 `AGB_CLIPBOARD_FILE` 同一手法），不创建任何窗口/控制台/壳进程。真 WM_COPYDATA/多窗口 UI 路径不在此套件（见设计记录 §9） | 无 | `SINGLETON=PASS`，约 2 s |
 | `run_shell_ui_tests.ps1` | shell chrome 的无头离屏渲染（`design-shell-ui.md`）：亮色 / 暗色 / 150% DPI / 暗色+自绘菜单 / 暗色+焦点胶囊五份 PNG；`--ui-shot` 自报 34–61 项断言——标签/关闭/`+`/后退/菜单/地址胶囊/查找按钮/**窗口 min-max-close** 命中、DOWN+UP 回调（`ID_BACK`/切换/关闭/新标签/最大化/关闭窗口）、hover、按钮/标签/内容区几何不重叠、亮暗与 DPI 的像素/度量（tabstrip 40/60、toolbar 44/66、活动标签 surface、状态栏 surface_alt）、**暗色层次**（strip < toolbar、胶囊 < toolbar、hover > 活动标签、焦点环 `#A8C7FA`）、**自绘菜单**（`--ui-menu`：锚定/宽度、子菜单翻转、行/分隔行命中、方向键跳过禁用/分隔行、Right/Left 进出子菜单、点选/点外取消、hover/背景像素、圆形工具栏 hover）、**焦点环**（`--ui-focus`：胶囊填充 + 环像素）；**窗口框架的 NC 点击**不在离屏测试里（需真实 HWND，用 `AGB_SHELL_HIDDEN=1` 手工发 `WM_NCHITTEST`/`WM_NCLBUTTONDOWN`/`WM_LBUTTONUP` 验证；菜单宿主的真实 HWND 路径同理用 `tools/check_shell_menu.ps1`） | 无（不建窗口/引擎/profile；子进程 `AGB_SHELL_OPS=mock`） | `ALL SHELL UI CHECKS PASSED`；每份约 1.2–1.5 s，五份并行 ≈1.5 s |
-| `run_hidden_view_tests.ps1` | 隐藏 view（后台 tab / 最小化窗口）跳过布局与绘制（R150）：`--hide-after` 后定时器继续跑、`document.hidden`/`visibilitychange` 正确、`AGB_LOOP_DEBUG` 的 `[loop] paints=/skips=` 证明 paint 冻结而 skip 增长；无隐藏的对照跑 paint 持续增长；`--hide-after`+`--show-after`+`--shot` 证明回到可见后首帧整幅重绘（隐藏期间改色的方块在截图里必须是新色）；**rAF 随可见性冻结/恢复**：隐藏期间页面 rAF 计数停止，显示后继续增长 | 无（`tools/pages/cap_hidden_view.html`） | `ALL HIDDEN VIEW CHECKS PASSED` |
-| `run_raf_tests.ps1` | 真 `requestAnimationFrame`（`arch-raf.md`）：回调 `this===window`、数值单调时间戳、`cancelAnimationFrame` 可取消待执行回调、异常回调不阻断同帧其他回调、回调内注册的 rAF 进下一帧、帧按刷新间隔合并（不是每个引擎循环迭代一帧）；首帧 rAF 改色在 `--shot` 中可见（`AGB_FRAME_MS=16`，关闭渐进式背景） | 无（`tools/pages/cap_raf.html`） | `ALL RAF CHECKS PASSED`；2 例并行约 3 s |
+| `run_hidden_view_tests.ps1` | 隐藏 view（后台 tab / 最小化窗口）跳过布局与绘制（R150）：`--hide-after` 后定时器继续跑、`document.hidden`/`visibilitychange` 正确、`AGB_LOOP_DEBUG` 的 `[loop] paints=/skips=` 证明 paint 冻结而 skip 增长；无隐藏的对照跑 paint 持续增长；`--hide-after`+`--show-after`+`--shot` 证明回到可见后首帧整幅重绘（隐藏期间改色的方块在截图里必须是新色） | 无（`tools/pages/cap_hidden_view.html`） | `ALL HIDDEN VIEW CHECKS PASSED` |
 | `run_sticky_tests.ps1` | `position:sticky`：视口/内层滚动容器/containing block 边界、命中跟随（R82），几何 + 像素 | 无（期望值来自 Chrome） | `STICKY=PASS` |
 | `run_form_control_tests.ps1` | **解析期 attach 的布局安全**（R198）：`tools/pages/form/slider_attach_parse.html` 是 MiniShell settings 的 Display 形状（`<style>` 的 `.row{display:flex}` + 多个 section + flex 行里的 `<input type=range>`）——页面样式在首布局前还没进 selector，旧代码从 `RenderSlider::updateFromElement()` 强制布局，会让首布局 detach/re-attach 整棵子树、在已释放的 renderer 上继续跑（修前 4/4 `0xC0000005`）。断言：加载不崩、滑块布局 220x19、`value=99 max=10` 布局后钳成 `10`、运行期 `value=100` 保留、脚本创建的滑块同样布局并钳值 | 无（`tools/pages/form/slider_attach_parse.html`） | `FORM CONTROLS=PASS`；单探针约 2 s |
 | `run_hidpi_tests.ps1` | **显示 DPI**（`design-hidpi.md`，R194）：`--device-scale 150` 下 `window.devicePixelRatio`=1.5、`innerWidth` 734（1100/1.5）、CSS 矩形仍是 100x100（DOM 报 CSS px）、`-webkit-min-device-pixel-ratio` 的**样式表规则**与 `matchMedia` 一致；`--zoom 200 --device-scale 150` 时两者相乘（dpr 3、dpr>=2 规则生效），证明缩放与 DPI 互不覆盖；`--shot` 断言同一张图里 100 CSS px 的方块占 **150 设备像素**、CSS `left:200px` 从设备 300 开始（是按 DPI 布局而不是整数倍拉伸）；`--shot-rect 200,0,120,60` 产出 180x90 裁图（CSS→设备换算含 dpr）；多一个 `--backend process` 用例证明命令跨控件/渲染进程边界 | 无（`tools/pages/hidpi/hidpi_probe.html`） | `ALL HIDPI CHECKS PASSED`；6 例并行约 3 s |
-| `run_progressive_canvas_tests.ps1` | Canvas2D tile16 渐进式重绘（`ref-progressive-repaint.md`）：`AGB_PROGRESSIVE_CANVAS=tile16` 下 640x480 画布首帧红底、后续蓝底逐帧遮罩，验证帧 1 rank 0..3 / 帧 2 rank 4..7 / 帧 4 全亮、奇数瓷砖旋转 90°、未设开关时立即全蓝（4 个 `--shot` 像素断言）；`progressive_canvas_edges.html` 另测非 16 倍数画布（650x430）、`clip()`、非零原点 `fillRect`、同帧实色叠加、`globalAlpha=0.5`（`?mode=odd|clip|subrect|overlay|alpha#1`，5 个像素断言） | 无（`tools/pages/progressive_canvas/`） | `all progressive canvas checks passed`；9 例并行约 3 s |
-| `run_progressive_background_tests.ps1` | CSS 页面背景 tile16 默认接入（`ref-progressive-repaint.md`）：根/`body` 纯色/渐变/背景图首帧 `full`、后续 `mask` 且像素正确；视口 320x480 不触发、321x480 触发；`AGB_PROGRESSIVE_BACKGROUND=0` 关闭；`--resize 700x500` 整帧重绘无旧 tile/品牌底色（7 个并行无头探针，日志 + `pixel_check.py`；显式设 `AGB_PROGRESSIVE_BACKGROUND=1`，其他像素测试由 `TestParallel.psm1` 默认设为 `0`）；`perf` 例用 `progressive_background_perf.html` 全视口 overlay 每帧变化测渐变背景 `[dirty] paint=` 中位数，要求 tile16 开启 < 关闭的 0.80 且日志有 `mask` 帧 | 无（`tools/pages/progressive_background/`） | `all progressive background checks passed`；8 例并行约 3 s |
+| `run_canvas_field_tests.ps1` | Canvas2D tile16 场函数渐进填充（`ref-canvas-field.md`）：`AGB_CANVAS_FIELD=tile16` 下 640x480 画布首帧红底、后续蓝底逐帧遮罩，验证帧 1 rank 0..3 / 帧 2 rank 4..7 / 帧 4 全亮、奇数瓷砖旋转 90°、未设开关时立即全蓝（4 个 `--shot` 像素断言）；`canvas_field_edges.html` 另测非 16 倍数画布（650x430）、`clip()`、非零原点 `fillRect`、同帧实色叠加、`globalAlpha=0.5`（`?mode=odd|clip|subrect|overlay|alpha#1`，5 个像素断言） | 无（`tools/pages/canvas_field/`） | `all canvas field checks passed`；9 例并行约 3 s |
 | `run_image_tests.ps1` | 图片解码（R136–R140）：切片解码与一次性解码**逐字节同像素**（JPEG + PNG）、**工作线程解出的帧与内联帧逐字节一致**且 paint 里不再解码、大图不再单帧停摆（paint 上限 / rAF gap）、L3 缩放解码的加速比、**拆文档时进行中的解码不崩且队列排空**、**零字节图片资源（204 / `Content-Length: 0` / 截断头）只算坏图不崩、且不会每帧重解**、`AGB_IMG_DECODE_MS=0`/`AGB_IMG_NO_SCALE`/`AGB_IMG_SAMPLE_MAX` 开关有效 | 无（脚本自己用 System.Drawing 生成 4000×3000 JPEG / 3000×2000 PNG 到 `build-zig-native/img_test`；零字节那组自起 `tools/empty_image_server.py`，随机空闲端口） | `IMAGE=PASS` |
 | `run_media_tests.ps1` | 媒体元素 API/几何/传输（play → timeupdate → ended）；有 ffmpeg 走真解码，没有则内部 ticker | 无（ffmpeg 可选） | `MEDIA=PASS` |
 | `run_media_live_tests.ps1` | 直播/RTSP live 语义：`tools/rtsp_test_server.py` 夹具（随机端口 18600–18900，结束清理对应 ffmpeg）；`cap_media_live_state.js` 测 `real`/无时长/主时钟前进/暂停冻结/currentTime 赋值忽略/无 seeking/playbackRate 不影响 live 时钟/恢复；`cap_media_live_error.js` 测对端断链 `error.code=2`、`ended=0`、`src` 保留、`load()+play()` 重连恢复；`streamMode="finite"` 由 `cap_media_finite_state.js`（节流时钟、暂停冻结/恢复、数据未断不 ended/error）与 `cap_media_finite_end.js`（解码器 EOF → `ended`、无 error、`src` 保留）覆盖（共 23 项） | ffmpeg/ffprobe、python | `MEDIA-LIVE=PASS (0 skipped)`，整轮约几十秒 |

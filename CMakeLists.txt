@@ -182,7 +182,7 @@ if (OPT_SHELL AND WIN32)
     add_executable(agave_render_host ${PROJ_ROOT}/examples/render_host/main.c)
     target_include_directories(agave_render_host PRIVATE ${PROJ_ROOT}/include ${PROJ_OUT})
     target_compile_definitions(agave_render_host PRIVATE AGW_USE_DLL)
-    target_link_libraries(agave_render_host PRIVATE ${LIB_NAME} user32 gdi32 winmm)
+    target_link_libraries(agave_render_host PRIVATE ${LIB_NAME} user32 gdi32)
 
     # S3 acceptance harness: two views in one host. One page spins in
     # while(true), the other must still answer - local serialises them, the

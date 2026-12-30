@@ -12,7 +12,6 @@
  */
 
 #include <windows.h>
-#include <mmsystem.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2787,11 +2786,6 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
         return 0;
     }
 
-    /* 60Hz rendering frames need 1ms timer resolution: the default Windows
-     * sleep granularity is ~15.6ms, which quantizes the 6ms loop to two wakeups
-     * per frame and leaves requestAnimationFrame running at ~33Hz. */
-    timeBeginPeriod(1);
-
     for (;;) {
         int i;
         int active = 0;
@@ -2971,7 +2965,7 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
          * have run) and after this iteration's paint (refs are dropped). */
         agwReapViews();
 
-        Sleep(active ? 3 : 12);
+        Sleep(active ? 6 : 12);
     }
 
     /* Shutdown: views the host retired but nobody reaped yet go through the
@@ -3000,7 +2994,6 @@ static DWORD WINAPI agwEngineThread(LPVOID param)
 
     if (g_processBackend)
         g_processBackend->processShutdown();
-    timeEndPeriod(1);
     return 0;
 }
 

@@ -31,7 +31,7 @@
 #include "AffineTransform.h"
 #include "CSSParser.h"
 #include "CachedImage.h"
-#include "ProgressiveRepaint.h"
+#include "CanvasField.h"
 #include "CanvasGradient.h"
 #include "CanvasPattern.h"
 #include "CanvasStyle.h"
@@ -192,9 +192,9 @@ static Font canvasFontForString(const String& spec)
 CanvasRenderingContext2D::CanvasRenderingContext2D(HTMLCanvasElement* canvas)
     : m_canvas(canvas)
     , m_stateStack(1)
-    , m_progressiveStarted(false)
-    , m_progressiveTileFrame(0)
-    , m_progressiveLastDrawFrame(0)
+    , m_fieldStarted(false)
+    , m_fieldTileFrame(0)
+    , m_fieldLastDrawFrame(0)
 {
 }
 
@@ -202,9 +202,9 @@ void CanvasRenderingContext2D::reset()
 {
     m_stateStack.resize(1);
     m_stateStack.first() = State();
-    m_progressiveStarted = false;
-    m_progressiveTileFrame = 0;
-    m_progressiveLastDrawFrame = 0;
+    m_fieldStarted = false;
+    m_fieldTileFrame = 0;
+    m_fieldLastDrawFrame = 0;
 }
 
 CanvasRenderingContext2D::State::State()
@@ -823,11 +823,11 @@ void CanvasRenderingContext2D::clearRect(float x, float y, float width, float he
         ec = INDEX_SIZE_ERR;
         return;
     }
-    // Progressive repaint keeps pixels the current repaint mask skipped, so a
-    // full-canvas clear between frames would erase the previous layer the
+    // Field-driven progressive fills keep pixels the current field skipped, so
+    // a full-canvas clear between frames would erase the previous layer the
     // mask is supposed to reveal. The first full-canvas fill of the frame
     // replaces the old pixels progressively instead.
-    if (progressiveCanvasTile16Enabled() && m_canvas
+    if (canvasFieldTile16Enabled() && m_canvas
             && x <= 0 && y <= 0 && x + width >= m_canvas->width() && y + height >= m_canvas->height())
         return;
     GraphicsContext* c = drawingContext();
@@ -854,26 +854,26 @@ void CanvasRenderingContext2D::fillRect(float x, float y, float width, float hei
     willDraw(rect);
     c->save();
 
-    bool repaintMasked = false;
-    if (progressiveCanvasTile16Enabled() && width > 0 && height > 0) {
+    bool fieldMasked = false;
+    if (canvasFieldTile16Enabled() && width > 0 && height > 0) {
         IntSize backing = m_canvas->backingSize();
         float sx = m_canvas->width() > 0 ? static_cast<float>(backing.width()) / m_canvas->width() : 1.0f;
         float sy = m_canvas->height() > 0 ? static_cast<float>(backing.height()) / m_canvas->height() : 1.0f;
         bool largeFill = (width * sx) * (height * sy) > 600.0f * 400.0f;
-        unsigned frame = progressiveRepaintFrame();
-        if (largeFill && m_progressiveLastDrawFrame != frame) {
-            m_progressiveLastDrawFrame = frame;
-            if (!m_progressiveStarted) {
+        unsigned frame = canvasFieldFrame();
+        if (largeFill && m_fieldLastDrawFrame != frame) {
+            m_fieldLastDrawFrame = frame;
+            if (!m_fieldStarted) {
                 // First appearance is drawn in full so the base layer is
-                // complete; later frames only update the selected subset.
-                m_progressiveStarted = true;
-                m_progressiveTileFrame = 0;
+                // complete; later frames only update the field's subset.
+                m_fieldStarted = true;
+                m_fieldTileFrame = 0;
             } else {
-                int period = progressiveRepaintTile16Period(backing.width(), backing.height());
-                progressiveRepaintBeginTile16Mask(m_progressiveTileFrame, backing.width(), backing.height());
+                int period = canvasFieldTile16Period(backing.width(), backing.height());
+                canvasFieldBeginTile16Mask(m_fieldTileFrame, backing.width(), backing.height());
                 if (period > 0)
-                    m_progressiveTileFrame = (m_progressiveTileFrame + 1) % period;
-                repaintMasked = true;
+                    m_fieldTileFrame = (m_fieldTileFrame + 1) % period;
+                fieldMasked = true;
             }
         }
     }
@@ -887,8 +887,8 @@ void CanvasRenderingContext2D::fillRect(float x, float y, float width, float hei
         } else 
             c->fillRect(rect, c->fillColor());
     }
-    if (repaintMasked)
-        progressiveRepaintEndTile16Mask();
+    if (fieldMasked)
+        canvasFieldEndTile16Mask();
     c->restore();
 }
 
