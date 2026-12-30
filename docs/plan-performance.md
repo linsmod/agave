@@ -187,6 +187,25 @@ blur、阴影层矩形以及当前裁剪（`clip_none / clip_content / clip_devi
 SHA256 均 `94B2F086…` 逐字节一致。`perf_shadow_move.html?steps=40` 0.4 → 0.3 ms，
 截图仍为 `5F1C0689…`。
 
+### 13. 裁剪外的字形提前跳过（picasso）
+
+第 4 轮的 AA 字形覆盖缓存让整页文字重绘大幅下降，但局部重绘（窄竖条、光标/滚动条区域、
+小脏矩形）仍会把**整行**文字逐个字形送进 `render_glyph_gray`：每个字形都设置
+alpha/composite/颜色并遍历序列化扫描线，再由 `gfx_renderer` 在像素层按 clip 裁剪掉，
+裁剪外的字形白做了一遍准备与扫描线开销。
+
+现在 `gfx_renderer::clip_intersects_rect(x1,y1,x2,y2)` 提供按包围盒的快速相交判断：
+无路径裁剪时直接与 `m_clip_rect` 比较；有路径裁剪时只检查字形覆盖的行（复用第 7 轮的
+行级非零覆盖 span 缓存 `prepare_clip_row`）判断是否存在重叠 span。
+`gfx_painter::apply_gray_text_fill()` 在遍历扫描线前先 `rewind_scanlines()` 取得字形
+包围盒，完全落在当前 clip 外就直接返回，不再设置绘制状态、不再走扫描线。
+整页重绘所有字形都在 clip 内，行为不变。`AGB_GLYPH_CLIP=0` 可关闭该判断做 A/B 对拍。
+
+新增场景页 `tools/pages/perf/perf_text_clip.html`（120 段密集文字 + 一条 8x700 的竖条
+逐帧切换颜色，每帧脏区只有 8x700=5600 px 的窄条）。同机 1000x700 Release 实测
+40 帧中位数（两次重复）：`AGB_GLYPH_CLIP=0` 0.6 ms，`=1` **0.4 ms**
+（约 1.3–1.5x）；开/关截图 SHA256 均 `B7F42ABB…` 逐字节一致。
+
 ## 结果（同机、同页、1000x700、Release）
 
 | 场景 | 改前 | 改后 | 倍数 |
@@ -206,6 +225,7 @@ SHA256 均 `94B2F086…` 逐字节一致。`perf_shadow_move.html?steps=40` 0.4 
 | `perf_shadow_move.html?steps=40` 阴影卡片逐帧平移（第 10 轮形状相对缓存复用） | `AGB_SHADOW_REUSE=0` 1.4 ms（`AGB_SHADOW_CACHE=0` 1.3 ms） | **0.4 ms**（两次 40 帧中位数均 0.4 ms） | ~3.5x；截图 SHA256 均 `5F1C0689…` |
 | `perf_shadow_move.html?steps=40` 变换脏矩形（第 11 轮） | `AGB_TRANSFORM_RECT=0` 脏面积 31524→60384 px（均 45954），均帧 paint 0.41 ms | **恒定 31524 px，均帧 paint 0.37 ms** | 脏面积不随位移增长；截图一致 `5F1C0689…` |
 | `perf_shadow_card.html?steps=40` 阴影合成避开自身不透明背景区（第 12 轮） | `AGB_SHADOW_OCCLUDE=0` 1.1–1.2 ms | **0.6–0.7 ms**（两次均 0.6/0.7 ms） | 约 1.8x；截图 SHA256 仍为 `94B2F0…` |
+| `perf_text_clip.html?steps=40` 窄竖条裁剪下密集文字重绘（第 13 轮） | `AGB_GLYPH_CLIP=0` 0.5–0.6 ms | **0.4 ms**（两次 40 帧中位数均 0.4 ms） | 约 1.3–1.5x；截图 SHA256 均 `B7F42A…` |
 | 圆角卡片纯背景重绘（无阴影，诊断页 `nosh_rad`） | 3.5 ms | **0.3 ms** | ~11.7x |
 
 像素一致性：
@@ -228,6 +248,8 @@ SHA256 均 `94B2F086…` 逐字节一致。`perf_shadow_move.html?steps=40` 0.4 
 - `perf_shadow_card.html?steps=40` 在 `AGB_SHADOW_OCCLUDE=1` / `=0` 下截图逐字节
   一致，`shadow_occlude` 项断言跳过遮挡区合成与完整合成像素完全相同。
 
+- `perf_text_clip.html?steps=40` 在 `AGB_GLYPH_CLIP=1` / `=0` 下截图逐字节一致，
+  `glyph_clip` 项同时断言窄竖条（`clipsum=5600`）局部重绘连续出现；
 说明：滚动场景 headless 探针里的 rAF fps 受基线 `setTimeout(16)` 垫片的定时相位影响，
 数值会随循环耗时变化而抖动；因此滚动场景以每帧 paint 时间、裁剪面积和引擎 update
 累计耗时为判据，像素一致性由 `run_perf_regression_tests.ps1` 单独断言。
@@ -237,12 +259,12 @@ SHA256 均 `94B2F086…` 逐字节一致。`perf_shadow_move.html?steps=40` 0.4 
 - 复现基线/测量：`tools/pages/perf/perf_drive.js` + 三个 perf 页面，
   `AGB_DIRTY_LOG=1` 解析 `[dirty]` 行的 `paint=` / `clipsum=` / `kinds=`。
 - 像素/dirty 回归：`pwsh -File tools/run_perf_regression_tests.ps1 -BuildDir build-perf`
-  （约 52 s，无时间敏感断言）。
+  （约 67 s，无时间敏感断言）。
 - 手工像素对拍：`AGB_SCROLL_BLIT=0|1`、`AGB_GRADIENT_BAND=0|1`、`AGB_GLYPH_CACHE=0|1`、
   `AGB_REPAINT_COALESCE=0|1`、`AGB_SHADOW_CACHE=0|1`、`AGB_SHADOW_REUSE=0|1`、
   `AGB_CLIP_SPANS=0|1`、`AGB_BLEND_FAST=0|1`、`AGB_TRANSFORM_RECT=0|1`、
-  `AGB_SHADOW_OCCLUDE=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
-- 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color / shadow_card / shadow_move）。
+  `AGB_SHADOW_OCCLUDE=0|1`、`AGB_GLYPH_CLIP=0|1` 配合 `--shot`；滚动条/固定层/弹层路径回退整帧重绘。
+- 场景页：`tools/pages/perf/`（scroll / gradient_overlay / text_move / inherit_color / shadow_card / shadow_move / text_clip）。
 
 ## 下一轮候选
 
@@ -250,8 +272,9 @@ SHA256 均 `94B2F086…` 逐字节一致。`perf_shadow_move.html?steps=40` 0.4 
    并给滚动暴露条以外的局部更新加 tile 级脏集。
 2. 静态层离屏缓存（页面背景/固定头/滚动容器），滚动与变换动画只改合成参数。
 3. ~~文字整页重绘的 glyph 位图缓存~~、~~整页继承色变化的逐节点失效开销~~（已落地：
-   paint 7.8→1.3ms，recalc 7–13→0.3–0.6ms；剩余为逐字形 `render_glyph_gray` 调用开销，
-   可考虑字形合并 span 或命中后直接 blit 的整行缓存）。
+   paint 7.8→1.3ms，recalc 7–13→0.3–0.6ms；第 13 节已提前跳过裁剪外字形，
+   窄竖条局部重绘 0.6→0.4ms）。剩余为逐字形 `render_glyph_gray` 调用开销，可考虑
+   字形合并 span 或命中后直接 blit 的整行缓存。
 4. ~~盒阴影缓存目前只保留最近一条，且命中时仍会重新光栅化形状；可扩展为多条 LRU
    并按形状几何直接复用~~（已落地第 8 节：8 条 LRU、几何键命中直接合成，
    阴影卡片 2.7→1.4–1.6ms，截图哈希 `94B2F0…` 与第 7 轮一致）。第 9 轮内联

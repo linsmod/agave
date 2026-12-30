@@ -105,6 +105,30 @@ public:
         m_clip_row_num = 0;
     }
 
+    /* Cheap reject for an item whose bounding box does not touch the current
+     * clip at all. Without a path clip the bounding clip rect decides; with a
+     * path clip inspect only the rows the item covers using the same cached
+     * per-row spans as the span fill paths. */
+    bool clip_intersects_rect(int x1, int y1, int x2, int y2)
+    {
+        if (x2 < m_clip_rect.x1 || x1 > m_clip_rect.x2 ||
+            y2 < m_clip_rect.y1 || y1 > m_clip_rect.y2)
+            return false;
+        if (!m_is_path_clip)
+            return true;
+        int ya = y1 > m_clip_rect.y1 ? y1 : m_clip_rect.y1;
+        int yb = y2 < m_clip_rect.y2 ? y2 : m_clip_rect.y2;
+        for (int y = ya; y <= yb; ++y) {
+            if (!prepare_clip_row(y))
+                continue;
+            const gfx_scanline_bin::span* sp = m_clip_row.begin();
+            for (unsigned int i = 0; i < m_clip_row_num; i++, sp++) {
+                if (sp->x <= x2 && sp->x + sp->len - 1 >= x1)
+                    return true;
+            }
+        }
+        return false;
+    }
     void reset_clipping(bool visibility)
     {
         m_clip_rect = rect(0, 0, width() - 1, height() - 1);

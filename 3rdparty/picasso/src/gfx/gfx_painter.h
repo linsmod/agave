@@ -618,6 +618,21 @@ template <typename Pixfmt>
 inline void gfx_painter<Pixfmt>::apply_gray_text_fill(void* storage)
 {
     gfx_serialized_scanlines_adaptor_aa_u8* storage_aa = (gfx_serialized_scanlines_adaptor_aa_u8*)storage;
+    /* Reject glyphs wholly outside the current clip (rect or path) before
+     * walking their scanlines. Whole-page repaints are unaffected; clipped
+     * text repaints (scroll strips, small dirty rects, overlays) skip every
+     * glyph outside the damaged area. AGB_GLYPH_CLIP=0 disables the reject
+     * for A/B pixel and timing checks. */
+    static int clip_reject = -1;
+    if (clip_reject < 0) {
+        const char* env = getenv("AGB_GLYPH_CLIP");
+        clip_reject = (env && env[0] == '0') ? 0 : 1;
+    }
+    if (clip_reject && storage_aa->rewind_scanlines()) {
+        if (!m_rb.clip_intersects_rect(storage_aa->min_x(), storage_aa->min_y(),
+                                       storage_aa->max_x(), storage_aa->max_y()))
+            return;
+    }
     renderer_solid_type ren_solid(m_rb);
     ren_solid.color(m_font_fill_color);
     gfx_serialized_scanlines_adaptor_aa_u8::embedded_scanline sl;

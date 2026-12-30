@@ -13,6 +13,9 @@
 #   glyph_cache    AGB_GLYPH_CACHE=1 and =0 must render the same text within
 #                  antialias rounding (per-channel delta <= 32 on < 2% of pixels)
 #                  after a full-page text repaint.
+#   glyph_clip     AGB_GLYPH_CLIP=1 and =0 must render identical pixels for a
+#                  narrow dirty strip over dense text; the dirty log must show
+#                  the small strip clip and glyph rejection skips the rest.
 #   repaint_coalesce  AGB_REPAINT_COALESCE=1 and =0 must render identical pixels
 #                  after an inherited body-color change, and coalescing must fold
 #                  the descendant repaints into the single full-view dirty rect.
@@ -51,6 +54,7 @@ if (-not (Test-Path $exe)) { throw "agave_shell.exe not found: $exe" }
 $scrollUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_scroll.html') -replace '\\', '/')
 $gradUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_gradient_overlay.html') -replace '\\', '/')
 $textUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_text_move.html') -replace '\\', '/') + '#full'
+$textClipUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_text_clip.html') -replace '\\', '/') + '?steps=40'
 $inheritUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_inherit_color.html') -replace '\\', '/')
 $shadowUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_shadow_card.html') -replace '\\', '/') + '?steps=40'
 $moveUrl = 'file:///' + ((Join-Path $root 'tools/pages/perf/perf_shadow_move.html') -replace '\\', '/') + '?steps=40'
@@ -144,6 +148,21 @@ if ((Test-Path $g1.Shot) -and (Test-Path $g0.Shot)) {
     }
 }
 
+# --- glyph_clip ---------------------------------------------------------------
+# A narrow vertical damage strip over dense text: only glyphs intersecting the
+# clip need to be drawn; rejecting wholly clipped glyphs must be byte-identical
+# and the dirty log must show the small strip clip.
+$gc1 = RunProbe -Name 'glyph_clip_on' -Url $textClipUrl -Env @{ AGB_GLYPH_CLIP = '1'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+$gc0 = RunProbe -Name 'glyph_clip_off' -Url $textClipUrl -Env @{ AGB_GLYPH_CLIP = '0'; AGB_DIRTY_LOG = '1' } -Shot 'shot.bmp'
+Check 'glyph_clip: probes exit 0 with screenshots' ($gc1.Code -eq 0 -and $gc0.Code -eq 0 -and (Test-Path $gc1.Shot) -and (Test-Path $gc0.Shot)) "codes $($gc1.Code)/$($gc0.Code)"
+if ((Test-Path $gc1.Shot) -and (Test-Path $gc0.Shot)) {
+    $h1 = (Get-FileHash $gc1.Shot -Algorithm SHA256).Hash
+    $h0 = (Get-FileHash $gc0.Shot -Algorithm SHA256).Hash
+    Check 'glyph_clip: rejected-glyph pixels == full-draw pixels' ($h1 -eq $h0) "hashes differ"
+}
+$gcLines = @([regex]::Matches($gc1.Log, '\[dirty\][^\r\n]*') | ForEach-Object { $_.Value })
+$gcStrip = @($gcLines | Where-Object { $_ -match 'clipsum=5600' })
+Check 'glyph_clip: narrow text strip repaint frames observed' ($gcStrip.Count -ge 5) "strip repaint frames: $($gcStrip.Count)"
 # --- repaint_coalesce ---------------------------------------------------------
 # Inherited body color change: body invalidates the full view; coalescing must
 # skip the ~240 descendant repaint() calls (few dirty rects, same final pixels).
