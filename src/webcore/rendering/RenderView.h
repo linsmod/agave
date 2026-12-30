@@ -103,6 +103,12 @@ public:
     bool hasStickyContent() const { return m_hasStickyContent; }
     void setHasStickyContent(bool b) { m_hasStickyContent = b; }
 
+    /* Set when the view itself has been invalidated (e.g. html/body style
+     * change): the whole viewport is queued for repaint, so descendant
+     * repaint() calls in the same batch are redundant until the next paint. */
+    bool fullRepaintPending() const { return m_fullRepaintPending; }
+    void setFullRepaintPending(bool b) { m_fullRepaintPending = b; }
+
     void pushLayoutState(RenderBox* renderer, const IntSize& offset)
     {
         if (m_layoutStateDisableCount || m_frameView->needsFullRepaint())
@@ -153,6 +159,7 @@ private:
     int m_truncatorWidth;
     bool m_forcedPageBreak;
     bool m_hasStickyContent;
+    bool m_fullRepaintPending;
     IntSize m_layoutDelta;
     LayoutState* m_layoutState;
     unsigned m_layoutStateDisableCount;

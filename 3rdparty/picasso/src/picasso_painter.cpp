@@ -19,6 +19,104 @@
 
 namespace picasso {
 
+template <typename T>
+static inline void shadow_hash_pod(unsigned long long& h, const T& v)
+{
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(&v);
+    for (size_t i = 0; i < sizeof(T); ++i) {
+        h ^= (unsigned long long)p[i];
+        h *= 1099511628211ULL;
+    }
+}
+
+static inline void shadow_hash_path(unsigned long long& h, const graphic_path& path)
+{
+    unsigned int n = path.total_vertices();
+    shadow_hash_pod(h, n);
+    for (unsigned int i = 0; i < n; ++i) {
+        scalar x = 0, y = 0;
+        unsigned int cmd = path.vertex(i, &x, &y);
+        shadow_hash_pod(h, cmd);
+        shadow_hash_pod(h, x);
+        shadow_hash_pod(h, y);
+    }
+}
+
+static bool shadow_reuse_enabled()
+{
+    static int env = -1;
+    if (env < 0) {
+        const char* e = getenv("AGB_SHADOW_REUSE");
+        env = (e && e[0] == '0') ? 0 : 1;
+    }
+    return env != 0;
+}
+
+static unsigned long long shadow_cache_key(const context_state* state, const graphic_path& p,
+                                           const trans_affine& mtx, unsigned int method,
+                                           const rect_s& rect, bool include_clip)
+{
+    unsigned long long h = 1469598103934665603ULL;
+
+    shadow_hash_pod(h, method);
+    if (include_clip) {
+        shadow_hash_pod(h, rect.x1);
+        shadow_hash_pod(h, rect.y1);
+        shadow_hash_pod(h, rect.x2);
+        shadow_hash_pod(h, rect.y2);
+    } else {
+        //Reusable layer: absolute position is supplied at blend time; only
+        //the bitmap size matters together with the shape-relative matrix.
+        shadow_hash_pod(h, rect.x2 - rect.x1);
+        shadow_hash_pod(h, rect.y2 - rect.y1);
+    }
+    shadow_hash_pod(h, mtx.sx());
+    shadow_hash_pod(h, mtx.sy());
+    shadow_hash_pod(h, mtx.shx());
+    shadow_hash_pod(h, mtx.shy());
+    shadow_hash_pod(h, mtx.tx());
+    shadow_hash_pod(h, mtx.ty());
+    shadow_hash_path(h, p);
+
+    if (method & raster_fill) {
+        shadow_hash_pod(h, state->brush.rule);
+    }
+    if (method & raster_stroke) {
+        shadow_hash_pod(h, state->pen.width);
+        shadow_hash_pod(h, state->pen.miter_limit);
+        shadow_hash_pod(h, state->pen.cap);
+        shadow_hash_pod(h, state->pen.join);
+        shadow_hash_pod(h, state->pen.inner);
+        shadow_hash_pod(h, state->pen.is_dash);
+        shadow_hash_pod(h, state->pen.ndashes);
+        shadow_hash_pod(h, state->pen.dstart);
+        if (state->pen.is_dash && state->pen.dashes) {
+            for (unsigned int i = 0; i < state->pen.ndashes; ++i)
+                shadow_hash_pod(h, state->pen.dashes[i]);
+        }
+    }
+
+    shadow_hash_pod(h, state->shadow.color.r);
+    shadow_hash_pod(h, state->shadow.color.g);
+    shadow_hash_pod(h, state->shadow.color.b);
+    shadow_hash_pod(h, state->shadow.color.a);
+    shadow_hash_pod(h, state->shadow.blur);
+
+    if (include_clip) {
+        shadow_hash_pod(h, state->clip.type);
+        if (state->clip.type == clip_content) {
+            shadow_hash_pod(h, state->clip.rule);
+            shadow_hash_path(h, state->clip.path);
+        } else if (state->clip.type == clip_device) {
+            shadow_hash_pod(h, state->clip.rect.x1);
+            shadow_hash_pod(h, state->clip.rect.y1);
+            shadow_hash_pod(h, state->clip.rect.x2);
+            shadow_hash_pod(h, state->clip.rect.y2);
+        }
+    }
+    return h;
+}
+
 painter::painter(pix_fmt fmt)
 {
     m_impl = get_system_device()->create_painter(fmt);
@@ -249,16 +347,28 @@ void painter::render_shadow(context_state* state, const graphic_path& p, bool fi
         trans_affine mtx = state->world_matrix;
         mtx.translate(-x1, -y1); // translate to (0,0) of shadow layer.
 
+        m_impl->set_alpha(state->alpha);
+        m_impl->set_composite(state->composite);
+
+        bool reuse = shadow_reuse_enabled();
+        if (state->shadow.use_occluder)
+            m_impl->set_shadow_occlusion(state->shadow.occ_x1, state->shadow.occ_y1,
+                                         state->shadow.occ_x2, state->shadow.occ_y2);
+        else
+            m_impl->set_shadow_occlusion(0, 0, -1, -1);
+        unsigned long long cache_key = shadow_cache_key(state, p, mtx, method, rect, !reuse);
+        if (m_impl->try_apply_shadow_cache(rect, state->shadow.x_offset,
+                                           state->shadow.y_offset, cache_key)) {
+            return;
+        }
+
         if (m_impl->begin_shadow(rect)) { //switch to shadow layer.
 
             raster_adapter shadow_raster;
 
             init_raster_data(state, method, shadow_raster, p, mtx);
 
-            m_impl->set_alpha(state->alpha);
-            m_impl->set_composite(state->composite);
-
-            if (state->clip.type != clip_none) { // need clip
+            if (!reuse && state->clip.type != clip_none) { // legacy: clip layer before blur
                 m_impl->clear_clip(); // clear old clip.
 
                 if (state->clip.type == clip_content) {
@@ -270,7 +380,8 @@ void painter::render_shadow(context_state* state, const graphic_path& p, bool fi
 
             shadow_raster.commit();
             m_impl->apply_shadow(shadow_raster.impl(), rect,
-                                 state->shadow.color, state->shadow.x_offset, state->shadow.y_offset, state->shadow.blur);
+                                 state->shadow.color, state->shadow.x_offset,
+                                 state->shadow.y_offset, state->shadow.blur, cache_key);
 
             shadow_raster.reset();
         }
@@ -326,6 +437,16 @@ void painter::render_glyphs_raster(context_state* state, raster_adapter& raster,
         m_impl->apply_text_fill(raster.impl(), (text_style)style);
         raster.reset();
     }
+}
+
+void painter::render_glyph_gray(context_state* state, const font_adapter* font)
+{
+    m_impl->set_alpha(state->alpha);
+    m_impl->set_composite(state->composite);
+    m_impl->set_font_fill_color(state->font_fcolor);
+
+    gray_storage& gray = const_cast<font_adapter*>(font)->gray_adaptor();
+    m_impl->apply_gray_text_fill(gray.get_storage());
 }
 
 }

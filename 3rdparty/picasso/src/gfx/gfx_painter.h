@@ -30,6 +30,169 @@
 
 namespace gfx {
 
+/* Bounded LRU cache of blurred box-shadow layers. The shadow layer format is
+ * always pixfmt_rgba32, so one cache can be shared by every target format.
+ * Entries are keyed by the caller-computed geometry/color/blur hash (the
+ * layer is rasterized unclipped and clipped while compositing, so a moving
+ * damage rect can reuse the same layer), so a hit can skip shadow allocation,
+ * shape rasterization, blurring and the shape buffer copy entirely and blend
+ * the cached layer straight into the target. AGB_SHADOW_CACHE=0 disables both
+ * lookup and insertion. */
+struct gfx_shadow_cache_entry {
+    byte* buf;
+    size_t cap;
+    unsigned int w;
+    unsigned int h;
+    unsigned long long key;
+    unsigned long long stamp;
+};
+
+struct gfx_shadow_cache {
+    enum {
+        max_entries = 8,
+        per_entry_cap = 4 * 1024 * 1024,
+        total_cap = 8 * 1024 * 1024
+    };
+    gfx_shadow_cache_entry entries[max_entries];
+    size_t total;
+    unsigned long long clock;
+
+    gfx_shadow_cache() : total(0), clock(1)
+    {
+        memset(entries, 0, sizeof(entries));
+    }
+
+    gfx_shadow_cache_entry* find(unsigned long long key, unsigned int w, unsigned int h)
+    {
+        for (int i = 0; i < max_entries; ++i) {
+            gfx_shadow_cache_entry* e = &entries[i];
+            if (e->buf && e->key == key && e->w == w && e->h == h) {
+                e->stamp = ++clock;
+                return e;
+            }
+        }
+        return 0;
+    }
+
+    void evict_one(const gfx_shadow_cache_entry* keep)
+    {
+        gfx_shadow_cache_entry* victim = 0;
+        for (int i = 0; i < max_entries; ++i) {
+            gfx_shadow_cache_entry* e = &entries[i];
+            if (!e->buf || e == keep)
+                continue;
+            if (!victim || e->stamp < victim->stamp)
+                victim = e;
+        }
+        if (victim) {
+            if (victim->cap <= total)
+                total -= victim->cap;
+            else
+                total = 0;
+            if (victim->buf)
+                mem_free(victim->buf);
+            victim->buf = 0;
+            victim->cap = 0;
+            victim->w = victim->h = 0;
+            victim->key = 0;
+            victim->stamp = 0;
+        }
+    }
+
+    void put(unsigned long long key, unsigned int w, unsigned int h,
+             const byte* data, size_t size)
+    {
+        if (!key || !data || !size || size > (size_t)per_entry_cap)
+            return;
+
+        gfx_shadow_cache_entry* e = 0;
+        for (int i = 0; i < max_entries; ++i) {
+            if (entries[i].buf && entries[i].key == key) {
+                e = &entries[i];
+                break;
+            }
+        }
+        if (!e) {
+            for (int i = 0; i < max_entries; ++i) {
+                if (!entries[i].buf) {
+                    e = &entries[i];
+                    break;
+                }
+            }
+        }
+        if (!e) {
+            e = &entries[0];
+            for (int i = 1; i < max_entries; ++i) {
+                if (entries[i].stamp < e->stamp)
+                    e = &entries[i];
+            }
+            if (e->cap <= total)
+                total -= e->cap;
+            else
+                total = 0;
+            if (e->buf)
+                mem_free(e->buf);
+            e->buf = 0;
+            e->cap = 0;
+        }
+
+        if (e->cap < size) {
+            while (total + size > (size_t)total_cap)
+                evict_one(e);
+            if (e->cap <= total)
+                total -= e->cap;
+            else
+                total = 0;
+            if (e->buf)
+                mem_free(e->buf);
+            e->buf = (byte*)mem_malloc(size);
+            e->cap = e->buf ? size : 0;
+            total += e->cap;
+        }
+        if (!e->buf)
+            return;
+
+        mem_copy(e->buf, data, size);
+        e->w = w;
+        e->h = h;
+        e->key = key;
+        e->stamp = ++clock;
+    }
+};
+
+inline bool gfx_shadow_cache_enabled(void)
+{
+    static int env = -1;
+    if (env < 0) {
+        const char* e = getenv("AGB_SHADOW_CACHE");
+        env = (e && e[0] == '0') ? 0 : 1;
+    }
+    return env != 0;
+}
+
+/* Default: cache the shadow layer as a translation-independent bitmap
+ * (rasterized/blurred without the current paint clip and keyed by the layer
+ * size plus shape-relative transform, not its absolute position) and apply
+ * the current paint clip while blending it into the target. Moving
+ * transform/shadow animations and partial scroll regions can then reuse one
+ * blurred layer and simply blit it at the new position. AGB_SHADOW_REUSE=0
+ * keeps the old per-clip, per-position clipped cache for A/B comparison. */
+inline bool gfx_shadow_reuse_enabled(void)
+{
+    static int env = -1;
+    if (env < 0) {
+        const char* e = getenv("AGB_SHADOW_REUSE");
+        env = (e && e[0] == '0') ? 0 : 1;
+    }
+    return env != 0;
+}
+
+inline gfx_shadow_cache& gfx_shared_shadow_cache(void)
+{
+    static gfx_shadow_cache cache;
+    return cache;
+}
+
 template <typename Pixfmt>
 class gfx_painter : public abstract_painter
 {
@@ -81,6 +244,11 @@ public:
         , m_draw_shadow(false)
         , m_shadow_area(0, 0, 0, 0)
         , m_shadow_buffer(0)
+        , m_occ_active(false)
+        , m_occ_x1(0)
+        , m_occ_y1(0)
+        , m_occ_x2(-1)
+        , m_occ_y2(-1)
     {
     }
 
@@ -109,6 +277,7 @@ public:
     virtual void apply_fill(abstract_raster_adapter* raster);
     virtual void apply_text_fill(abstract_raster_adapter* rs, text_style style);
     virtual void apply_mono_text_fill(void* storage);
+    virtual void apply_gray_text_fill(void* storage);
     virtual void apply_clear(const rgba& c);
     virtual void apply_clip_path(const vertex_source& v, int rule, const trans_affine* mtx);
     virtual void apply_clip_device(const rect_s& rc, scalar xoffset, scalar yoffset);
@@ -119,9 +288,13 @@ public:
 
     virtual void apply_blur(scalar blur);
 
+    virtual void set_shadow_occlusion(int x1, int y1, int x2, int y2);
     virtual bool begin_shadow(const rect_s& rc);
+    virtual bool try_apply_shadow_cache(const rect_s& r, scalar x, scalar y,
+                                        unsigned long long cache_key);
     virtual void apply_shadow(abstract_raster_adapter* rs, const rect_s& r,
-                              const rgba& c, scalar x, scalar y, scalar b);
+                              const rgba& c, scalar x, scalar y, scalar b,
+                              unsigned long long cache_key);
 
     virtual void copy_rect_from(abstract_rendering_buffer* src, const rect& rc, int x, int y);
 private:
@@ -234,6 +407,8 @@ private:
     renderer_base_type m_rb;
     //shadow
     bool m_draw_shadow;
+    bool m_occ_active;
+    int m_occ_x1, m_occ_y1, m_occ_x2, m_occ_y2;
     rect_s m_shadow_area;
     byte* m_shadow_buffer;
     gfx_rendering_buffer m_shadow_rb;
@@ -437,6 +612,31 @@ inline void gfx_painter<Pixfmt>::apply_mono_text_fill(void* storage)
     ren_solid.color(m_font_fill_color);
     gfx_serialized_scanlines_adaptor_bin::embedded_scanline sl;
     gfx_render_scanlines(*storage_bin, sl, ren_solid);
+}
+
+template <typename Pixfmt>
+inline void gfx_painter<Pixfmt>::apply_gray_text_fill(void* storage)
+{
+    gfx_serialized_scanlines_adaptor_aa_u8* storage_aa = (gfx_serialized_scanlines_adaptor_aa_u8*)storage;
+    /* Reject glyphs wholly outside the current clip (rect or path) before
+     * walking their scanlines. Whole-page repaints are unaffected; clipped
+     * text repaints (scroll strips, small dirty rects, overlays) skip every
+     * glyph outside the damaged area. AGB_GLYPH_CLIP=0 disables the reject
+     * for A/B pixel and timing checks. */
+    static int clip_reject = -1;
+    if (clip_reject < 0) {
+        const char* env = getenv("AGB_GLYPH_CLIP");
+        clip_reject = (env && env[0] == '0') ? 0 : 1;
+    }
+    if (clip_reject && storage_aa->rewind_scanlines()) {
+        if (!m_rb.clip_intersects_rect(storage_aa->min_x(), storage_aa->min_y(),
+                                       storage_aa->max_x(), storage_aa->max_y()))
+            return;
+    }
+    renderer_solid_type ren_solid(m_rb);
+    ren_solid.color(m_font_fill_color);
+    gfx_serialized_scanlines_adaptor_aa_u8::embedded_scanline sl;
+    gfx_render_scanlines(*storage_aa, sl, ren_solid);
 }
 
 template <typename Pixfmt>
@@ -943,6 +1143,24 @@ inline void gfx_painter<Pixfmt>::clear_masking(void)
 }
 
 template <typename Pixfmt>
+inline void gfx_painter<Pixfmt>::set_shadow_occlusion(int x1, int y1, int x2, int y2)
+{
+    if (x2 < x1 || y2 < y1) {
+        m_occ_active = false;
+        m_occ_x1 = 0;
+        m_occ_y1 = 0;
+        m_occ_x2 = -1;
+        m_occ_y2 = -1;
+        return;
+    }
+    m_occ_active = true;
+    m_occ_x1 = x1;
+    m_occ_y1 = y1;
+    m_occ_x2 = x2;
+    m_occ_y2 = y2;
+}
+
+template <typename Pixfmt>
 inline bool gfx_painter<Pixfmt>::begin_shadow(const rect_s& rc)
 {
     m_draw_shadow = true;
@@ -965,8 +1183,44 @@ inline bool gfx_painter<Pixfmt>::begin_shadow(const rect_s& rc)
 }
 
 template <typename Pixfmt>
+inline bool gfx_painter<Pixfmt>::try_apply_shadow_cache(const rect_s& r, scalar x, scalar y,
+                                                        unsigned long long cache_key)
+{
+    if (!cache_key || !gfx_shadow_cache_enabled())
+        return false;
+
+    unsigned int w = uround(r.x2 - r.x1);
+    unsigned int h = uround(r.y2 - r.y1);
+    gfx_shadow_cache_entry* e = gfx_shared_shadow_cache().find(cache_key, w, h);
+    if (!e)
+        return false;
+
+    gfx_rendering_buffer cached_rb;
+    cached_rb.init(e->buf, w, h, w * 4);
+    pixfmt_rgba32 cached_fmt;
+    cached_fmt.attach(cached_rb);
+
+    //Note: unclipped mode applies the current context clip from m_rb while
+    //blending; legacy clipped mode used a fresh unclipped renderer because
+    //the cached layer already contained the clip.
+    if (gfx_shadow_reuse_enabled()) {
+        if (m_occ_active)
+            m_rb.blend_from_skip_rect(cached_fmt, iround(x + r.x1), iround(y + r.y1),
+                                      m_occ_x1, m_occ_y1, m_occ_x2, m_occ_y2);
+        else
+            m_rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    } else {
+        renderer_base_type rb(m_fmt);
+        rb.blend_from(cached_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    }
+    return true;
+}
+
+template <typename Pixfmt>
 inline void gfx_painter<Pixfmt>::apply_shadow(abstract_raster_adapter* rs,
-                                              const rect_s& r, const rgba& c, scalar x, scalar y, scalar blur)
+                                              const rect_s& r, const rgba& c,
+                                              scalar x, scalar y, scalar blur,
+                                              unsigned long long cache_key)
 {
     gfx_raster_adapter* ras = static_cast<gfx_raster_adapter*>(rs);
 
@@ -981,16 +1235,44 @@ inline void gfx_painter<Pixfmt>::apply_shadow(abstract_raster_adapter* rs,
         gfx_render_scanlines(ras->stroke_impl(), m_scanline_p, ren);
     }
 
-    if (blur > FLT_TO_SCALAR(0.0f)) {
+    /* Blurring the shadow layer is expensive (two stack-blur passes over the
+     * whole shadow box). Repeating repaints of the same shadow -- animated
+     * siblings, scrolling pages, hover states -- produce byte-identical
+     * shadow layers. The caller passes a geometry + color + blur + clip hash;
+     * a cache hit was already handled in try_apply_shadow_cache() before the
+     * shape was rasterized, so this miss path blurs once and stores the
+     * result in the bounded LRU cache. AGB_SHADOW_CACHE=0 disables it. */
+    unsigned int shape_w = uround(m_shadow_area.x2 - m_shadow_area.x1);
+    unsigned int shape_h = uround(m_shadow_area.y2 - m_shadow_area.y1);
+    size_t shape_bytes = (size_t)shape_w * shape_h * 4;
+    unsigned int blur_radius = 0;
+    if (blur > FLT_TO_SCALAR(0.0f))
+        blur_radius = uround(blur * FLT_TO_SCALAR(40.0f));
+
+    if (blur_radius > 0) {
         stack_blur<rgba8> b;
         b.set_shading(rgba8(c));
-        b.blur(m_shadow_fmt, uround(blur * FLT_TO_SCALAR(40.0f)));
+        b.blur(m_shadow_fmt, blur_radius);
+
+        if (gfx_shadow_cache_enabled() && cache_key && shape_bytes > 0
+            && shape_bytes <= (size_t)gfx_shadow_cache::per_entry_cap) {
+            gfx_shared_shadow_cache().put(cache_key, shape_w, shape_h,
+                                          m_shadow_buffer, shape_bytes);
+        }
     }
 
-    //Note: shadow need a no clip render base.
-    renderer_base_type rb(m_fmt);
-    //blend shadow layer to base.
-    rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    //Apply the current paint clip while blending the cached/shadow layer.
+    if (gfx_shadow_reuse_enabled()) {
+        if (m_occ_active)
+            m_rb.blend_from_skip_rect(m_shadow_fmt, iround(x + r.x1), iround(y + r.y1),
+                                      m_occ_x1, m_occ_y1, m_occ_x2, m_occ_y2);
+        else
+            m_rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    } else {
+        //Note: legacy shadow layer already contained the clip.
+        renderer_base_type rb(m_fmt);
+        rb.blend_from(m_shadow_fmt, 0, iround(x + r.x1), iround(y + r.y1));
+    }
 
     if (m_shadow_buffer) {
         mem_free(m_shadow_buffer);

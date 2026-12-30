@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>perf scroll</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { background: #eef1f5; font: 14px/20px sans-serif; color: #222; }
+  .row { height: 40px; border-bottom: 1px solid #ccd2da; padding: 8px 16px; box-sizing: border-box; }
+  .row:nth-child(4n+1) { background: #e3ecf9; }
+  .row:nth-child(4n+2) { background: #f9efe3; }
+  .row:nth-child(4n+3) { background: #e8f6e8; }
+  .tag { display: inline-block; width: 46px; height: 20px; margin-right: 10px; vertical-align: middle; background: #4c7bd9; }
+  .row:nth-child(3n) .tag { background: #d9704c; }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<script>
+(function () {
+  var list = document.getElementById('list');
+  var html = '';
+  for (var i = 0; i < 260; i++)
+    html += '<div class="row"><span class="tag"></span>row ' + i +
+            ' — the quick brown fox jumps over the lazy dog 0123456789</div>';
+  list.innerHTML = html;
+  var m = /[?&]scroll=(\d+)/.exec(location.search);
+  if (m) window.scrollTo(0, parseInt(m[1], 10));
+  var steps = /[?&]steps=(\d+)/.exec(location.search);
+  if (steps) {
+    var left = parseInt(steps[1], 10), n = 0;
+    function step() {
+      n++;
+      window.scrollTo(0, 13 * n);
+      if (n < left) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>perf moving shadow card</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { background: #eef1f5; font: 14px/20px sans-serif; color: #222; }
+  #mover {
+    position: absolute; left: 100px; top: 180px; width: 180px; height: 120px;
+    background: #4c7bd9; color: #fff; border-radius: 10px;
+    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.3);
+  }
+  .row { position: absolute; left: 20px; color: #333; }
+</style>
+</head>
+<body>
+<div id="mover">moving</div>
+<script>
+(function () {
+  var rows = document.body;
+  for (var i = 0; i < 12; i++) {
+    var d = document.createElement('div');
+    d.className = 'row';
+    d.style.top = (12 + i * 36) + 'px';
+    d.textContent = 'static row ' + i + ' alpha beta gamma';
+    rows.appendChild(d);
+  }
+  var mover = document.getElementById('mover');
+  var q = /[?&]steps=(\d+)/.exec(location.search);
+  var steps = q ? parseInt(q[1], 10) : 40;
+  var n = 0;
+  function step() {
+    n++;
+    mover.style.transform = 'translate(' + (n * 5) + 'px,0px)';
+    if (n < steps) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>

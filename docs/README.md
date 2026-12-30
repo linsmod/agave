@@ -49,6 +49,7 @@
 | [dev-conventions.md](dev-conventions.md) | 提交信息、回归页、文档更新、代码风格 | 提交前 |
 | [hist-lessons.md](hist-lessons.md) | R 系列经验库：现象 → 根因 → 修法 → 验证 | 遇到眼熟的 bug、想推翻旧结论 |
 | [plan-roadmap.md](plan-roadmap.md) | 待办与验收标准（P0/P1/P2） | 想知道"接下来做什么" |
+| [plan-performance.md](plan-performance.md) | **渲染管线性能分支**：基于 `a0036735` 的 dirty 分类、滚动合成与渐变裁剪快路径，基线与前后数据、像素对拍入口 | 继续推进绘制/分层性能
 | [plan-argus-app.md](plan-argus-app.md) | **agave 承载 Argus 应用**：薄宿主/运行时链路、已关闭 UI 缺口、剩余项与验收入口 | 继续 Argus 兼容/收尾验收 |
 | [plan-app-host-api.md](plan-app-host-api.md) | **app_host 原生 API 体系改进计划**：新应用走全局 `host` + manifest 能力 + 句柄/服务/任务，Electron 兼容层保留；M0/M0.5 引擎硬关卡 + M1–M8 已落地验收，M9 待实现接口按 dyTest 电脑版需求驱动 | 实施/评审 app_host 新接口体系 |
 | [plan-app-virtual-origin.md](plan-app-virtual-origin.md) | **app_host 应用虚拟源（web origin）设计与实施记录**：`https://appassets.agave.invalid` 内部 HTTPS 源、引擎资源拦截钩子、`web.root` + `host.web.route`、dyTest 去环回/shim 适配（M10 已完成） | 做应用内虚拟源 / 把页面从 file://+环回迁到同源 HTTPS |

@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>perf text paint</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { background: #ffffff; font: 14px/21px sans-serif; color: #202124; padding: 16px; }
+  p { margin: 0 0 10px 0; width: 760px; }
+  #cursor { display: inline-block; width: 8px; height: 18px; background: #1a5fd0; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div id="cursor"></div>
+<div id="text"></div>
+<script>
+(function () {
+  var host = document.getElementById('text');
+  var out = '';
+  for (var i = 0; i < 120; i++)
+    out += '<p>Paragraph ' + i + ': The <span class="tok">quick brown fox</span> jumps over the lazy dog. ' +
+           'Performance work on the rendering pipeline needs measured baselines, ' +
+           'small dirty regions and cached layers to avoid rasterizing unchanged pixels.</p>';
+  host.innerHTML = out;
+})();
+</script>
+</body>
+</html>

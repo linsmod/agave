@@ -46,6 +46,11 @@ public:
     virtual void* create_storage(byte* buf, unsigned int len, scalar x, scalar y);
     virtual void destroy_storage(void*);
     virtual void translate_storage(void*, scalar x, scalar y);
+
+    virtual void* create_gray_storage(byte* buf, unsigned int len, scalar x, scalar y);
+    virtual void destroy_gray_storage(void*);
+    virtual bool rasterize_gray_glyph(const byte* path_data, unsigned int path_size,
+                                      byte** out_data, unsigned int* out_size);
 private:
     font_adapter_impl* m_impl;
 };

@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>perf shadow card</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { background: #eef1f5; font: 14px/20px sans-serif; color: #222; }
+  #card {
+    position: absolute; left: 80px; top: 70px; width: 520px; height: 300px;
+    background: #ffffff; border-radius: 12px; padding: 20px; box-sizing: border-box;
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+  }
+  #bar { height: 32px; background: #4c7bd9; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div id="card">
+  <div id="title">shadow repaint benchmark</div>
+  <div id="bar"></div>
+</div>
+<script>
+(function () {
+  var card = document.getElementById('card');
+  var bar = document.getElementById('bar');
+  var steps = /[?&]steps=(\d+)/.exec(location.search);
+  var left = steps ? parseInt(steps[1], 10) : 40;
+  var colors = ['#4c7bd9', '#d9704c'];
+  var n = 0;
+  function step() {
+    n++;
+    bar.style.background = colors[n & 1];
+    card.style.background = (n & 1) ? '#fbfbfb' : '#ffffff';
+    if (n < left) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>

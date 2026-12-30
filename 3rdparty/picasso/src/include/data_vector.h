@@ -363,6 +363,33 @@ public:
     void clear(void) { m_size = 0; }
     void remove_last(void) { if (m_size) --m_size; }
     void cut_at(unsigned int size) { if (size < m_size) m_size = size; }
+
+    // Reserve num elements that are contiguous in memory (used by the
+    // scanline cell storage). Returns the first index or -1 when the request
+    // spans more than one block.
+    int allocate_continuous_block(unsigned int num)
+    {
+        if (num == 0 || num > block_size) {
+            return -1;
+        }
+
+        unsigned int off = m_size & block_mask;
+        if (off + num > block_size) {
+            T zero = T();
+            unsigned int pad = block_size - off;
+            while (pad--) {
+                add(zero);
+            }
+        }
+
+        while (m_size + num > capacity()) {
+            allocate_block(m_num_blocks);
+        }
+
+        int idx = (int)m_size;
+        m_size += num;
+        return idx;
+    }
 private:
     void allocate_block(unsigned int num_block);
 

@@ -1708,6 +1708,37 @@ void RenderObject::paintBoxShadow(GraphicsContext* context, int tx, int ty, int 
     /* The spread radius grows (or shrinks) the shadow shape before the blur
      * is applied; the box itself is still cut out of the result. */
     int spread = s->boxShadow()->spread;
+    /* The element's own solid opaque background is painted right after this
+     * shadow and covers the interior of its rounded border box. Skip blending
+     * the blurred shadow layer over a safely inset rectangle of that interior;
+     * the pixels are overwritten by the background anyway. Only plain solid
+     * backgrounds clipped to the border box, with no background image and no
+     * group/element translucency, are eligible. AGB_SHADOW_OCCLUDE=0 disables
+     * the hint for A/B pixel comparison. */
+    static int occlude_enabled = -1;
+    if (occlude_enabled < 0) {
+        const char* env = getenv("AGB_SHADOW_OCCLUDE");
+        occlude_enabled = !(env && env[0] == '0');
+    }
+    if (occlude_enabled && begin && end && spread <= 0 && !isBody()
+        && s->opacity() >= 1.0f && s->backgroundClip() == BGBORDER
+        && s->backgroundLayers() && !s->backgroundLayers()->hasImage()) {
+        const Color& bg = s->backgroundColor();
+        if (bg.isValid() && bg.alpha() == 255) {
+            IntSize tl = s->borderTopLeftRadius();
+            IntSize tr = s->borderTopRightRadius();
+            IntSize bl = s->borderBottomLeftRadius();
+            IntSize br = s->borderBottomRightRadius();
+            s->scaledBorderRadii(w, h, tl, tr, bl, br);
+            int maxRx = max(max(tl.width(), tr.width()), max(bl.width(), br.width()));
+            int maxRy = max(max(tl.height(), tr.height()), max(bl.height(), br.height()));
+            int insetX = maxRx + 2;
+            int insetY = maxRy + 2;
+            IntRect inner(tx + insetX, ty + insetY, w - 2 * insetX, h - 2 * insetY);
+            if (inner.width() >= 8 && inner.height() >= 8)
+                context->setShadowOcclusion(inner);
+        }
+    }
     IntRect shadowRect(rect);
     if (spread)
         shadowRect.inflate(spread);
@@ -1904,6 +1935,18 @@ void RenderObject::repaint(bool immediate)
     RenderView* view = static_cast<RenderView*>(o);
     if (view->printing())
         return; // Don't repaint if we're printing.
+    /* Once the whole view is queued for repaint, invalidating individual
+     * descendants adds nothing: the full viewport is repainted from scratch.
+     * A color change inherited through a large subtree used to walk
+     * absoluteClippedOverflowRect() + dirty-rect bookkeeping for every
+     * descendant even though <body> had already invalidated the whole view. */
+    static const bool coalesce = !(getenv("AGB_REPAINT_COALESCE") && !strcmp(getenv("AGB_REPAINT_COALESCE"), "0"));
+    if (coalesce) {
+        if (this == view)
+            view->setFullRepaintPending(true);
+        else if (view->fullRepaintPending())
+            return;
+    }
     IntRect dbgR = absoluteClippedOverflowRect();
     if (getenv("AGB_DIRTY_LOG") && (long long)dbgR.width() * dbgR.height() > 60000) {
         WebCore::String cls; if (node() && node()->isElementNode()) cls = static_cast<WebCore::Element*>(node())->getAttribute("class");
@@ -1934,6 +1977,9 @@ void RenderObject::repaintRectangle(const IntRect& r, bool immediate)
     RenderView* view = static_cast<RenderView*>(o);
     if (view->printing())
         return; // Don't repaint if we're printing.
+    static const bool coalesce = !(getenv("AGB_REPAINT_COALESCE") && !strcmp(getenv("AGB_REPAINT_COALESCE"), "0"));
+    if (coalesce && this != view && view->fullRepaintPending())
+        return;
     IntRect absRect(r);
     computeAbsoluteRepaintRect(absRect);
     if (getenv("AGB_DIRTY_LOG") && (long long)absRect.width() * absRect.height() > 60000) {

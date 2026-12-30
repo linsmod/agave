@@ -98,6 +98,7 @@ public:
     picasso::graphic_path cur_font_path;
     gfx_scanline_storage_bin cur_font_scanlines_bin;
     gfx_serialized_scanlines_adaptor_bin cur_font_storage_bin;
+    gfx_serialized_scanlines_adaptor_aa_u8 cur_font_storage_gray;
     //kerning
     unsigned int num_kerning_pairs;
     unsigned int max_kerning_pairs;
@@ -581,6 +582,60 @@ void gfx_font_adapter::translate_storage(void* storage, scalar x, scalar y)
     int oy = sd->y();
     sd->setX(ox + SCALAR_TO_INT(x));
     sd->setY(oy + SCALAR_TO_INT(y));
+}
+
+void* gfx_font_adapter::create_gray_storage(byte* buf, unsigned int len, scalar x, scalar y)
+{
+    m_impl->cur_font_storage_gray.init(buf, len, SCALAR_TO_FLT(x), SCALAR_TO_FLT(y));
+    return (void*)&m_impl->cur_font_storage_gray;
+}
+
+void gfx_font_adapter::destroy_gray_storage(void*)
+{
+    // do nothing: the view points into the cached serialized scanlines
+}
+
+bool gfx_font_adapter::rasterize_gray_glyph(const byte* path_data, unsigned int path_size,
+                                            byte** out_data, unsigned int* out_size)
+{
+    if (!path_data || path_size <= sizeof(unsigned int) || !out_data || !out_size) {
+        return false;
+    }
+    unsigned int count = 0;
+    mem_copy(&count, path_data, sizeof(unsigned int));
+    graphic_path path;
+    path.serialize_from(count, const_cast<byte*>(path_data) + sizeof(unsigned int),
+                        path_size - sizeof(unsigned int));
+    if (!path.total_vertices()) {
+        *out_data = 0;
+        *out_size = 0;
+        return true;
+    }
+
+    gfx_rasterizer_scanline_aa<> rasterizer;
+    conv_curve curves(path);
+    trans_affine mtx;
+    conv_transform mt(curves, &mtx);
+    rasterizer.add_path(mt, 0);
+
+    gfx_scanline_storage_aa<uint8_t> storage;
+    gfx_scanline_u8 sl;
+    storage.prepare();
+    gfx_render_scanlines(rasterizer, sl, storage);
+    unsigned int size = storage.byte_size();
+    if (!size) {
+        *out_data = 0;
+        *out_size = 0;
+        return true;
+    }
+    byte* buf = (byte*)mem_malloc(size);
+    if (!buf) {
+        return false;
+    }
+    storage.serialize(buf);
+    *out_data = buf;
+    *out_size = size;
+    return true;
 }
 
 }

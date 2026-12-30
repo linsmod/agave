@@ -9,6 +9,7 @@
 
 #include "common.h"
 #include "graphic_helper.h"
+#include "gfx_scanline.h"
 
 namespace gfx {
 
@@ -24,6 +25,9 @@ public:
         : m_pixfmt(0)
         , m_clip_rect(1, 1, 0, 0)
         , m_is_path_clip(false)
+        , m_clip_row_y(0)
+        , m_clip_row_num(0)
+        , m_clip_row_valid(false)
     {
     }
 
@@ -31,6 +35,9 @@ public:
         : m_pixfmt(&fmt)
         , m_clip_rect(0, 0, fmt.width() - 1, fmt.height() - 1)
         , m_is_path_clip(false)
+        , m_clip_row_y(0)
+        , m_clip_row_num(0)
+        , m_clip_row_valid(false)
     {
     }
 
@@ -51,6 +58,8 @@ public:
         m_clip_rect = rect(0, 0, fmt.width() - 1, fmt.height() - 1);
         m_clip_path.reset();
         m_is_path_clip = false;
+        m_clip_row_valid = false;
+        m_clip_row_num = 0;
     }
 
     const rect& clip_rect(void) const { return m_clip_rect; }
@@ -92,23 +101,67 @@ public:
         rect cbi(SCALAR_TO_INT(cb.x1), SCALAR_TO_INT(cb.y1),
                  SCALAR_TO_INT(cb.x2), SCALAR_TO_INT(cb.y2));
         m_clip_rect.clip(cbi);
+        m_clip_row_valid = false;
+        m_clip_row_num = 0;
     }
 
+    /* Cheap reject for an item whose bounding box does not touch the current
+     * clip at all. Without a path clip the bounding clip rect decides; with a
+     * path clip inspect only the rows the item covers using the same cached
+     * per-row spans as the span fill paths. */
+    bool clip_intersects_rect(int x1, int y1, int x2, int y2)
+    {
+        if (x2 < m_clip_rect.x1 || x1 > m_clip_rect.x2 ||
+            y2 < m_clip_rect.y1 || y1 > m_clip_rect.y2)
+            return false;
+        if (!m_is_path_clip)
+            return true;
+        int ya = y1 > m_clip_rect.y1 ? y1 : m_clip_rect.y1;
+        int yb = y2 < m_clip_rect.y2 ? y2 : m_clip_rect.y2;
+        for (int y = ya; y <= yb; ++y) {
+            if (!prepare_clip_row(y))
+                continue;
+            const gfx_scanline_bin::span* sp = m_clip_row.begin();
+            for (unsigned int i = 0; i < m_clip_row_num; i++, sp++) {
+                if (sp->x <= x2 && sp->x + sp->len - 1 >= x1)
+                    return true;
+            }
+        }
+        return false;
+    }
     void reset_clipping(bool visibility)
     {
         m_clip_rect = rect(0, 0, width() - 1, height() - 1);
         m_clip_path.reset();
         m_is_path_clip = false;
+        m_clip_row_valid = false;
+        m_clip_row_num = 0;
     }
 
     void clear(const color_type& c)
     {
-        if (m_is_path_clip) { // copy for per pixel.
-            for (unsigned i = 0; i < height(); i++)
-                for (unsigned j = 0; j < width(); j++)
-                    if (pixel_in_path(j, i)) {
-                        m_pixfmt->copy_pixel(j, i, c);
+        if (m_is_path_clip) {
+            if (clip_spans_enabled()) {
+                int row_begin = m_clip_rect.y1 > 0 ? m_clip_rect.y1 : 0;
+                int row_end = m_clip_rect.y2 < (int)height() - 1 ? m_clip_rect.y2 : (int)height() - 1;
+                for (int y = row_begin; y <= row_end; y++) {
+                    if (!prepare_clip_row(y))
+                        continue;
+                    const gfx_scanline_bin::span* sp = m_clip_row.begin();
+                    for (unsigned int i = 0; i < m_clip_row_num; i++, sp++) {
+                        int a, b;
+                        if (clip_span_range(sp->x, sp->x + sp->len - 1,
+                                            sp->x, sp->x + sp->len - 1, a, b))
+                            m_pixfmt->copy_hline(a, y, b - a + 1, c);
                     }
+                }
+            } else { // copy for per pixel.
+                for (unsigned i = 0; i < height(); i++)
+                    for (unsigned j = 0; j < width(); j++)
+                        if (pixel_in_path(j, i)) {
+                            m_pixfmt->copy_pixel(j, i, c);
+                        }
+            }
         } else {
             int x = m_clip_rect.x1;
             int y = m_clip_rect.y1;
@@ -284,14 +337,80 @@ public:
         }
     }
 
+    /* Blend `from` at (dx, dy) like blend_from(), but leave the destination
+     * pixels inside the inclusive rectangle [ex1..ex2] x [ey1..ey2] untouched.
+     * Used to skip compositing a blurred shadow underneath the element's own
+     * opaque background, which is painted over those pixels right after.
+     * Path clipping falls back to the regular full blend. */
+    template <typename SrcPixelFormatRenderer>
+    void blend_from_skip_rect(const SrcPixelFormatRenderer& from, int dx, int dy,
+                              int ex1, int ey1, int ex2, int ey2)
+    {
+        if (m_is_path_clip) {
+            blend_from(from, 0, dx, dy);
+            return;
+        }
+
+        int sw = (int)from.width();
+        int sh = (int)from.height();
+        int x0 = dx > m_clip_rect.x1 ? dx : m_clip_rect.x1;
+        int x1 = dx + sw - 1 < m_clip_rect.x2 ? dx + sw - 1 : m_clip_rect.x2;
+        int y0 = dy > m_clip_rect.y1 ? dy : m_clip_rect.y1;
+        int y1 = dy + sh - 1 < m_clip_rect.y2 ? dy + sh - 1 : m_clip_rect.y2;
+        if (x0 > x1 || y0 > y1)
+            return;
+
+        for (int y = y0; y <= y1; y++) {
+            int sy = y - dy;
+            typename SrcPixelFormatRenderer::row_data rw = from.row(sy);
+            if (!rw.ptr)
+                continue;
+
+            int lx0 = x0;
+            int lx1 = x1;
+            int sx0 = lx0 - dx;
+            int sx1 = lx1 - dx;
+            if (rw.x1 > sx0) sx0 = rw.x1;
+            if (rw.x2 < sx1) sx1 = rw.x2;
+            if (sx0 > sx1)
+                continue;
+            lx0 = sx0 + dx;
+            lx1 = sx1 + dx;
+
+            if (y >= ey1 && y <= ey2 && ex1 <= lx1 && ex2 >= lx0) {
+                int le = ex1 - 1;
+                if (le > lx1) le = lx1;
+                if (le >= lx0)
+                    m_pixfmt->blend_from(from, lx0, y, lx0 - dx, sy, le - lx0 + 1, cover_full);
+                int rs = ex2 + 1;
+                if (rs < lx0) rs = lx0;
+                if (rs <= lx1)
+                    m_pixfmt->blend_from(from, rs, y, rs - dx, sy, lx1 - rs + 1, cover_full);
+            } else {
+                m_pixfmt->blend_from(from, lx0, y, lx0 - dx, sy, lx1 - lx0 + 1, cover_full);
+            }
+        }
+    }
+
     void blend_hline(int x1, int y, int x2, const color_type& c, cover_type cover)
     {
         normalize(x1, x2);
-        if (m_is_path_clip) { // blend for per pixel.
-            for (int i = 0; i < (x2 - x1) + 1; i++)
-                if (pixel_in_path(x1 + i, y)) {
-                    m_pixfmt->blend_pixel(x1 + i, y, c, cover);
-                }
+        if (m_is_path_clip) {
+            if (!clip_spans_enabled()) {
+                for (int i = 0; i < (x2 - x1) + 1; i++)
+                    if (pixel_in_path(x1 + i, y)) {
+                        m_pixfmt->blend_pixel(x1 + i, y, c, cover);
+                    }
+                return;
+            }
+            if (!prepare_clip_row(y))
+                return;
+            const gfx_scanline_bin::span* sp = m_clip_row.begin();
+            for (unsigned int i = 0; i < m_clip_row_num; i++, sp++) {
+                int a, b;
+                if (clip_span_range(sp->x, sp->x + sp->len - 1, x1, x2, a, b))
+                    m_pixfmt->blend_hline(a, y, b - a + 1, c, cover);
+            }
         } else {
             if (y > ymax() || y < ymin()) {
                 return;
@@ -316,10 +435,21 @@ public:
     void blend_solid_hspan(int x, int y, int len, const color_type& c, const cover_type* covers)
     {
         if (m_is_path_clip) {
-            for (int i = 0; i < len; i++)
-                if (pixel_in_path(x + i, y)) {
-                    m_pixfmt->blend_pixel(x + i, y, c, covers[i]);
-                }
+            if (!clip_spans_enabled()) {
+                for (int i = 0; i < len; i++)
+                    if (pixel_in_path(x + i, y)) {
+                        m_pixfmt->blend_pixel(x + i, y, c, covers[i]);
+                    }
+                return;
+            }
+            if (!prepare_clip_row(y))
+                return;
+            const gfx_scanline_bin::span* sp = m_clip_row.begin();
+            for (unsigned int i = 0; i < m_clip_row_num; i++, sp++) {
+                int a, b;
+                if (clip_span_range(sp->x, sp->x + sp->len - 1, x, x + len - 1, a, b))
+                    m_pixfmt->blend_solid_hspan(a, y, b - a + 1, c, covers + (a - x));
+            }
         } else {
             if (y > ymax() || y < ymin()) {
                 return;
@@ -350,10 +480,25 @@ public:
                            const cover_type* covers, cover_type cover = cover_full)
     {
         if (m_is_path_clip) {
-            for (int i = 0; i < len; i++)
-                if (pixel_in_path(x + i, y)) {
-                    m_pixfmt->blend_pixel(x + i, y, colors[i], covers[i]);
+            if (!clip_spans_enabled()) {
+                for (int i = 0; i < len; i++)
+                    if (pixel_in_path(x + i, y)) {
+                        m_pixfmt->blend_pixel(x + i, y, colors[i], covers[i]);
+                    }
+                return;
+            }
+            if (!prepare_clip_row(y))
+                return;
+            const gfx_scanline_bin::span* sp = m_clip_row.begin();
+            for (unsigned int i = 0; i < m_clip_row_num; i++, sp++) {
+                int a, b;
+                if (clip_span_range(sp->x, sp->x + sp->len - 1, x, x + len - 1, a, b)) {
+                    int off = a - x;
+                    m_pixfmt->blend_color_hspan(a, y, b - a + 1,
+                                                colors + off,
+                                                covers ? covers + off : 0, cover);
                 }
+            }
         } else {
             if (y > ymax() || y < ymin()) {
                 return;
@@ -386,6 +531,51 @@ public:
     }
 
 private:
+    static bool clip_spans_enabled()
+    {
+        static int env = -1;
+        if (env < 0) {
+            const char* e = getenv("AGB_CLIP_SPANS");
+            env = (e && e[0] == '0') ? 0 : 1;
+        }
+        return env != 0;
+    }
+
+    /* Resolve a path-clipped scanline to its inside x spans once per row.
+     * The previous implementation called m_clip_path.hit_test() for every
+     * pixel; hit_test() sweeps the row cells from the start for each x, so a
+     * full rounded-rect background fill did O(width^2) cell scans per row.
+     * sweep_scanline() emits the same non-zero coverage spans in one pass. */
+    bool prepare_clip_row(int y)
+    {
+        if (y < m_clip_rect.y1 || y > m_clip_rect.y2)
+            return false;
+        if (m_clip_row_valid && m_clip_row_y == y)
+            return m_clip_row_num > 0;
+        m_clip_row_valid = true;
+        m_clip_row_y = y;
+        m_clip_row_num = 0;
+        if (m_clip_rect.x1 > m_clip_rect.x2)
+            return false;
+        if (!m_clip_path.navigate_scanline(y))
+            return false;
+        m_clip_row.reset(m_clip_rect.x1, m_clip_rect.x2);
+        if (m_clip_path.sweep_scanline(m_clip_row) && m_clip_row.y() == y)
+            m_clip_row_num = m_clip_row.num_spans();
+        return m_clip_row_num > 0;
+    }
+
+    bool clip_span_range(int sx, int ex, int x1, int x2, int& a, int& b) const
+    {
+        a = sx > x1 ? sx : x1;
+        if (a < m_clip_rect.x1)
+            a = m_clip_rect.x1;
+        b = ex < x2 ? ex : x2;
+        if (b > m_clip_rect.x2)
+            b = m_clip_rect.x2;
+        return a <= b;
+    }
+
     void normalize(int& min, int& max)
     {
         if (min > max) {
@@ -464,6 +654,10 @@ private:
     rect m_clip_rect;
     bool m_is_path_clip;
     gfx_rasterizer_scanline_aa<> m_clip_path;
+    gfx_scanline_bin m_clip_row;
+    int m_clip_row_y;
+    unsigned int m_clip_row_num;
+    bool m_clip_row_valid;
 };
 
 }

@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>perf text clip strip</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #fff; }
+  body { font: 14px/21px sans-serif; color: #202124; padding: 16px; }
+  p { margin: 0 0 10px 0; width: 900px; }
+  #bar { position: absolute; left: 700px; top: 0; width: 8px; height: 700px; background: #1a5fd0; }
+</style>
+</head>
+<body>
+<div id="text"></div>
+<div id="bar"></div>
+<script>
+(function () {
+  var out = '';
+  for (var i = 0; i < 120; i++)
+    out += '<p>Paragraph ' + i + ': The quick brown fox jumps over the lazy dog. ' +
+           'Performance work on the rendering pipeline needs measured baselines, ' +
+           'small dirty regions and cached layers to avoid rasterizing unchanged pixels.</p>';
+  document.getElementById('text').innerHTML = out;
+  var bar = document.getElementById('bar');
+  var m = /[?&]steps=(\d+)/.exec(location.search);
+  var total = m ? parseInt(m[1], 10) : 40;
+  var n = 0;
+  function step() {
+    n++;
+    bar.style.background = (n & 1) ? '#c0392b' : '#1a5fd0';
+    if (n < total) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>

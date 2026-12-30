@@ -184,6 +184,52 @@ private:
     void* storage;
 };
 
+// antialias grayscale glyph coverage storage (serialized AA scanlines)
+class gray_storage
+{
+public:
+    gray_storage()
+        : font(0)
+        , storage(0)
+    {
+    }
+
+    ~gray_storage()
+    {
+        clear();
+    }
+
+    void clear(void)
+    {
+        if (storage && font) {
+            font->destroy_gray_storage(storage);
+        }
+
+        storage = font = 0;
+    }
+
+    void set_font(abstract_font_adapter* f)
+    {
+        font = f;
+    }
+
+    void serialize_from(byte* data, unsigned int size, scalar x, scalar y)
+    {
+        if (font) {
+            if (storage) {
+                font->destroy_gray_storage(storage);
+            }
+
+            storage = font->create_gray_storage(data, size, x, y);
+        }
+    }
+
+    void* get_storage(void) const { return storage; }
+private:
+    abstract_font_adapter* font;
+    void* storage;
+};
+
 // font adapter
 class font_adapter
 {
@@ -194,6 +240,7 @@ public:
         , m_impl(0)
         , m_prev_glyph(0)
         , m_last_glyph(0)
+        , m_gray_glyph_count(0)
     {
         m_cache->set_signature(signature);
         m_impl = get_system_device()->create_font_adapter(desc.name(), desc.charset(), desc.height(),
@@ -201,12 +248,17 @@ public:
 
         // for mono font
         m_mono_storage.set_font(m_impl);
+        // for antialias glyph coverage cache
+        m_gray_storage.set_font(m_impl);
+        memset(m_gray_glyphs, 0, sizeof(m_gray_glyphs));
     }
 
     ~font_adapter()
     {
         // for mono font
         m_mono_storage.clear();
+        m_gray_storage.clear();
+        clear_gray_glyphs();
 
         get_system_device()->destroy_font_adapter(m_impl);
         delete m_cache;
@@ -227,6 +279,16 @@ public:
     void add_kerning(scalar* x, scalar* y);
     graphic_path& path_adaptor(void) { return m_path_adaptor; }
     mono_storage& mono_adaptor(void) { return m_mono_storage; }
+    gray_storage& gray_adaptor(void) { return m_gray_storage; }
+
+    // Serve an outline glyph from the antialias coverage cache: the glyph is
+    // rasterized once at the glyph origin and replayed as a translated scanline
+    // fill. Only taken for integer device positions with no extra transform,
+    // so the fallback outline path stays authoritative for fractional/rotated text.
+    // Returns 1 when the gray storage is ready to draw, 0 when the glyph has
+    // nothing to draw (e.g. blank spacing glyph), and -1 when the caller must
+    // draw this glyph through the outline/mono path.
+    int prepare_gray_glyph(const glyph* g, scalar x, scalar y, scalar tx, scalar ty);
 public:
     void active(void);
     void deactive(void);
@@ -236,13 +298,28 @@ private:
     font_adapter(const font_adapter&);
     font_adapter& operator=(const font_adapter&);
 
+    enum { gray_glyph_buckets = 256, gray_glyph_max = 4096 };
+    struct gray_glyph_raster {
+        unsigned int code;
+        byte* data;
+        unsigned int size;
+        gray_glyph_raster* next;
+    };
+
+    gray_glyph_raster* find_gray_glyph(unsigned int code);
+    gray_glyph_raster* add_gray_glyph(unsigned int code, byte* data, unsigned int size);
+    void clear_gray_glyphs(void);
+
     font_desc m_desc;
     glyph_cache_manager* m_cache;
     abstract_font_adapter* m_impl;
     graphic_path m_path_adaptor;
     mono_storage m_mono_storage;
+    gray_storage m_gray_storage;
     const glyph* m_prev_glyph;
     const glyph* m_last_glyph;
+    gray_glyph_raster* m_gray_glyphs[gray_glyph_buckets];
+    unsigned int m_gray_glyph_count;
 };
 
 // font engine

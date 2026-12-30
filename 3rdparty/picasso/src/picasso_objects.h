@@ -392,6 +392,11 @@ public:
         , y_offset(FLT_TO_SCALAR(0.0f))
         , blur(FLT_TO_SCALAR(0.375f)) /* 0 ~ 1 */
         , color(0, 0, 0, FLT_TO_SCALAR(0.33f))
+        , use_occluder(false)
+        , occ_x1(0)
+        , occ_y1(0)
+        , occ_x2(-1)
+        , occ_y2(-1)
     {
     }
 
@@ -401,6 +406,11 @@ public:
         , y_offset(o.y_offset)
         , blur(o.blur)
         , color(o.color)
+        , use_occluder(o.use_occluder)
+        , occ_x1(o.occ_x1)
+        , occ_y1(o.occ_y1)
+        , occ_x2(o.occ_x2)
+        , occ_y2(o.occ_y2)
     {
     }
 
@@ -415,6 +425,11 @@ public:
         y_offset = o.y_offset;
         blur = o.blur;
         color = o.color;
+        use_occluder = o.use_occluder;
+        occ_x1 = o.occ_x1;
+        occ_y1 = o.occ_y1;
+        occ_x2 = o.occ_x2;
+        occ_y2 = o.occ_y2;
         return *this;
     }
 
@@ -423,6 +438,10 @@ public:
     scalar y_offset;
     scalar blur;
     rgba color;
+    /* Device pixel rectangle that will be painted over by an opaque background
+     * right after this shadow, so blending the shadow there is wasted. */
+    bool use_occluder;
+    int occ_x1, occ_y1, occ_x2, occ_y2;
 };
 
 // clip area object

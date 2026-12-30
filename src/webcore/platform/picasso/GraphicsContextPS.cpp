@@ -1022,6 +1022,25 @@ void GraphicsContext::clearShadow()
     ps_reset_shadow(m_data->context);
 }
 
+/* Hints that an opaque background will paint over `r` (document/user space)
+ * right after the pending shadow, so the shadow does not need to be composited
+ * there. Only pure translations are handled here; transforms with rotation or
+ * scale simply skip the hint and keep the full shadow blend. */
+void GraphicsContext::setShadowOcclusion(const IntRect& r)
+{
+    if (paintingDisabled())
+        return;
+    if (r.isEmpty())
+        return;
+    const AffineTransform& m = m_data->matrix;
+    if (m.b() != 0.0f || m.c() != 0.0f || m.a() != 1.0f || m.d() != 1.0f)
+        return;
+    int dx = (int)(m.e() < 0 ? m.e() - 0.5f : m.e() + 0.5f);
+    int dy = (int)(m.f() < 0 ? m.f() - 0.5f : m.f() + 0.5f);
+    ps_rect pr = { r.x() + dx, r.y() + dy, r.width(), r.height() };
+    ps_set_shadow_occlusion(m_data->context, &pr);
+}
+
 const AffineTransform & GraphicsContext::getMatrix(void) const
 {
     return m_data->matrix;

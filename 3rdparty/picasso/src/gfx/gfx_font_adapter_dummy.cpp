@@ -25,6 +25,10 @@ void gfx_font_adapter::write_glyph_to(byte* buffer) { }
 void* gfx_font_adapter::create_storage(byte* buf, unsigned int len, scalar x, scalar y) { return NULL; }
 void gfx_font_adapter::destroy_storage(void*) { }
 void gfx_font_adapter::translate_storage(void* storage, scalar x, scalar y) { }
+void* gfx_font_adapter::create_gray_storage(byte* buf, unsigned int len, scalar x, scalar y) { return 0; }
+void gfx_font_adapter::destroy_gray_storage(void*) { }
+bool gfx_font_adapter::rasterize_gray_glyph(const byte* path_data, unsigned int path_size,
+                                            byte** out_data, unsigned int* out_size) { return false; }
 scalar gfx_font_adapter::height(void) const { return 0; }
 scalar gfx_font_adapter::ascent(void) const { return 0; }
 scalar gfx_font_adapter::descent(void) const { return 0; }
